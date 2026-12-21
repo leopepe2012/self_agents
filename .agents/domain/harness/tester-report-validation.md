@@ -13,13 +13,10 @@ Validate canonical fenced PRE Markdown and final JSON report evidence before tes
 - Preseal validation stays before delivery revision/snapshot/state publication. Current-cycle identity, manifest coverage, failure classification and evidence checks continue through the existing validator, not a parallel acceptance path.
 - Every `not_executed` observation needs a stated nonblank readiness-exception reason. This semantic refusal names `pre_test_report.observations[<i>].reason` without a grammar line number.
 - Final failure file/artifact/stack-trace refs are exact paths. C0/DEL identifies the field/index and `U+XXXX`; nonexistent `file:line[:column]` with an existing regular file prefix is refused. Cite locations in probable cause or log excerpt, never trim a ref.
-- Harness-only correction retains original snapshots and facts, limits writes to the canonical report/manifest artifacts, and keeps the original cycle token. Outstanding or held correction blocks close; settled correction must pass the same delivery validator. It never permits executing tests or inventing evidence.
+- There is no tester return correction. A malformed or unsupported report is refused at close and keeps the original cycle token; a substituted cycle token never delivers. Never edit, execute tests for or invent evidence in a refused report.
 
-- Delivery sealing and correction eligibility share `tester_report_evidence_paths`. It collects PRE observation and non-null blocker evidence; final case evidence, origin evidence, failure stack-trace/file/artifact refs. The manifest is pinned separately; report dependency pointers are resolved in sorted order and rechecked before seal CAS. `tester_cycle_bindings` projects current-cycle identity only. Typed declarations do not grant runtime reuse. Require ordinary same-instance freshness.
-- Correction may classify original evidence as certainly unpinnable only when the exact required raw ref is non-POSIX or demonstrably absent. An unsafe/unreadable, reappeared or otherwise unproved ref stays uncertain; correction cannot fabricate a replacement. Mechanical normalization must preserve original facts and pass the existing delivery validator.
-
-- S keeps raw tester results (`failed`, `blocked`, missing) in state; `tests_passed` is an effective routing edge only when every remaining requirement passes and a current real POST execution exists. `baseline_ready` still needs the actual PRE report and manifest. Never synthesize a passing payload or receipt.
-- S also retains an unsealed failed POST report (`retain_preseal_failure`, action `inspect_s_correction`) for original-role correction, with the same cycle, plan and token pins as PRE. A sealed report is corrected only as an immutable `tester-delivery/v2` successor that links the committed correction and reproduces the sealed facts; it is not a new execution or cycle.
+- Delivery sealing uses `tester_report_evidence_paths`. It collects PRE observation and non-null blocker evidence; final case evidence, origin evidence, failure stack-trace/file/artifact refs. The manifest is pinned separately; report dependency pointers are resolved in sorted order and rechecked before seal CAS. `tester_cycle_bindings` projects current-cycle identity only. Typed declarations do not grant runtime reuse. Require ordinary same-instance freshness.
+- `baseline_ready` needs the actual PRE report and manifest; `tests_passed` needs a current real POST execution. Never synthesize a passing payload or receipt.
 
 ## Reasons and decisions
 
@@ -37,17 +34,19 @@ The offset-aware fence iterator is additive: existing fenced_parts consumers ret
 
 - `.agents/scripts/knowledge_stage_evidence.py`: pre_projection, yaml_scalar, yaml_ids, verify_pre_report, verify_final_report, tester_report_evidence_paths, validate_tester_delivery.
 - `.agents/scripts/check_knowledge_targets.py`: fenced_parts_with_offsets, fenced_parts, scalar, mapping_field, parse_fields.
-- `.agents/scripts/tester_stage.py`: close preseal consumer and outstanding-correction barrier.
-- `.agents/scripts/knowledge_delivery_revision.py` and `knowledge_return_correction.py`: S sealed successor links and POST preseal retention.
+- `.agents/scripts/tester_stage.py`: close preseal consumer and cycle-token check.
+- `.agents/scripts/knowledge_delivery_revision.py`: sealed delivery revision links.
 - `.agents/tests/test_pre_report_diagnostics.py` and `fixtures/pre_incident_n4/pre-test-report.md`: tester-owned diagnostics and original incident evidence.
 
 ## Not yet surveyed
 
-General YAML support, installed runner behavior and unrelated historical report formats are outside this change. Final tester owns fresh close/no-publication, exact-ref and correction acceptance checks. Harness correction remains staged with enrollment off; installed acceptance and default activation are separate approvals.
+General YAML support, installed runner behavior and unrelated historical report formats are outside this change. Final tester owns fresh close/no-publication and exact-ref checks; installed acceptance is a separate approval.
 
 Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/commit/3d12569c9918861fec68c4692475c36cda099a18): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
+
+- [Retired Harness and S return correction and S raw-versus-effective results](../../plans/2026-12-20-sessionless-phase2/).
 
 - [Kept S sealed delivery and removed cross-instance reuse authority](../../../.agents/plans/2026-12-16-retire-b-f/).
 

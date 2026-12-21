@@ -1,0 +1,126 @@
+cwd=F:\CodeSource\self_agents-sessionless-p2 head=f51627e tree=48e2143cc71db17746e75c2da7865a8f733f9653
+python=Python 3.12.10 exe=C:\Users\leope\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe
+status:
+ M .agents/plans/2026-12-20-sessionless-phase2/progress.md
+ M .agents/plans/2026-12-20-sessionless-phase2/verification-plan.md
+ M .agents/tests/inventory_cr010_vectors.py
+ M .agents/tests/test_advisor_reconciliation.mjs
+ M .agents/tests/test_advisor_reconciliation_runtime.py
+ M .agents/tests/test_advisor_reconciliation_stage2.mjs
+ M .agents/tests/test_capture_context_observation.py
+ M .agents/tests/test_contract_validators.py
+ M .agents/tests/test_knowledge_activation.py
+ M .agents/tests/test_knowledge_bootstrap.py
+ M .agents/tests/test_knowledge_candidate_integration.py
+ M .agents/tests/test_knowledge_candidate_routing.py
+ M .agents/tests/test_knowledge_core.py
+ M .agents/tests/test_knowledge_core_task_guard.mjs
+ M .agents/tests/test_knowledge_default_activation.py
+ M .agents/tests/test_knowledge_delivery.py
+ M .agents/tests/test_knowledge_recovery.py
+ M .agents/tests/test_knowledge_runtime.py
+ M .agents/tests/test_knowledge_worktree.py
+ M .agents/tests/test_runtime_state_schema.py
+ M .agents/tests/test_tester_stage.py
+ M .omp/config.yml
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-003-A02-baseline.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-004-A02-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-005-A03-A13-baseline.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-006-A03-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-007-A04-A05-baseline.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-008-A13-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-009-A04-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-010-A05-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-011-A06-baseline.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-012-A06-pre.log
+worktree-diff-sha256(tests)=900290ea6d76b93be832296fbe53eed5789ecaf3efcd21a3ae7f482d33657a7c
+$ python -m unittest discover -s .agents/tests -p 'test_advisor_reconciliation_runtime.py' -k 'checkpoint' -v
+test_checkpoint_bootstrap_publishes_a_checkpoint_mode_ledger (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_bootstrap_publishes_a_checkpoint_mode_ledger) ... FAIL
+test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) ... 
+  test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) (mode='observe', ledger='no ledger', stage='nonterminal') ... FAIL
+  test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) (mode='observe', ledger='no ledger', stage='terminal') ... FAIL
+  test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) (mode='observe', ledger='canonical ledger', stage='nonterminal') ... FAIL
+  test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) (mode='observe', ledger='canonical ledger', stage='terminal') ... FAIL
+  test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) (mode='enforce', ledger='no ledger', stage='nonterminal') ... FAIL
+  test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) (mode='enforce', ledger='no ledger', stage='terminal') ... FAIL
+  test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) (mode='enforce', ledger='canonical ledger', stage='nonterminal') ... FAIL
+test_checkpoint_rejects_unsafe_workflow_id (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_rejects_unsafe_workflow_id) ... ok
+test_checkpoint_requires_explicit_canonical_ledger (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_requires_explicit_canonical_ledger) ... ok
+test_checkpoint_wrong_ledger_path_rejected (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_wrong_ledger_path_rejected) ... ok
+test_nonterminal_checkpoint_remains_nonblocking (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_nonterminal_checkpoint_remains_nonblocking) ... ok
+test_p1_v010_checkpoint_is_workflow_scoped_and_enforce_is_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_p1_v010_checkpoint_is_workflow_scoped_and_enforce_is_retired) ... ok
+test_terminal_checkpoint_missing_receipt_fails_closed (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_terminal_checkpoint_missing_receipt_fails_closed) ... ok
+test_terminal_checkpoint_requires_a_valid_receipt (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_terminal_checkpoint_requires_a_valid_receipt) ... ok
+
+======================================================================
+FAIL: test_checkpoint_bootstrap_publishes_a_checkpoint_mode_ledger (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_bootstrap_publishes_a_checkpoint_mode_ledger)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_advisor_reconciliation_runtime.py", line 48, in test_checkpoint_bootstrap_publishes_a_checkpoint_mode_ledger
+    self.assertEqual(json.loads(ledgers[0]['bytes'])['mode'], 'checkpoint')
+AssertionError: 'observe' != 'checkpoint'
+- observe
++ checkpoint
+
+
+======================================================================
+FAIL: test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) (mode='observe', ledger='no ledger', stage='nonterminal')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_advisor_reconciliation_runtime.py", line 31, in test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired
+    self.assertTrue(problems, f'{mode} must not be an accepted advisor mode')
+AssertionError: [] is not true : observe must not be an accepted advisor mode
+
+======================================================================
+FAIL: test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) (mode='observe', ledger='no ledger', stage='terminal')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_advisor_reconciliation_runtime.py", line 31, in test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired
+    self.assertTrue(problems, f'{mode} must not be an accepted advisor mode')
+AssertionError: [] is not true : observe must not be an accepted advisor mode
+
+======================================================================
+FAIL: test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) (mode='observe', ledger='canonical ledger', stage='nonterminal')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_advisor_reconciliation_runtime.py", line 31, in test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired
+    self.assertTrue(problems, f'{mode} must not be an accepted advisor mode')
+AssertionError: [] is not true : observe must not be an accepted advisor mode
+
+======================================================================
+FAIL: test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) (mode='observe', ledger='canonical ledger', stage='terminal')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_advisor_reconciliation_runtime.py", line 31, in test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired
+    self.assertTrue(problems, f'{mode} must not be an accepted advisor mode')
+AssertionError: [] is not true : observe must not be an accepted advisor mode
+
+======================================================================
+FAIL: test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) (mode='enforce', ledger='no ledger', stage='nonterminal')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_advisor_reconciliation_runtime.py", line 32, in test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired
+    self.assertRegex(' '.join(problems), r'checkpoint')
+AssertionError: Regex didn't match: 'checkpoint' not found in 'enforce requires an explicit canonical ledger_ref'
+
+======================================================================
+FAIL: test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) (mode='enforce', ledger='no ledger', stage='terminal')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_advisor_reconciliation_runtime.py", line 32, in test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired
+    self.assertRegex(' '.join(problems), r'checkpoint')
+AssertionError: Regex didn't match: 'checkpoint' not found in 'enforce requires an explicit canonical ledger_ref'
+
+======================================================================
+FAIL: test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) (mode='enforce', ledger='canonical ledger', stage='nonterminal')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_advisor_reconciliation_runtime.py", line 31, in test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired
+    self.assertTrue(problems, f'{mode} must not be an accepted advisor mode')
+AssertionError: [] is not true : enforce must not be an accepted advisor mode
+
+----------------------------------------------------------------------
+Ran 9 tests in 0.263s
+
+FAILED (failures=8)
+exit=1

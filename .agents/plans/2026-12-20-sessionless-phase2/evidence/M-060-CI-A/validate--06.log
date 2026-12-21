@@ -1,0 +1,179 @@
+# job=validate step=6 name=Test active core bootstrap and scope
+# run:
+python -m unittest discover -s .agents/tests -p "test_knowledge_bootstrap.py" -v
+python -m unittest discover -s .agents/tests -p "test_knowledge_scope.py" -v
+python -m unittest discover -s .agents/tests -p "test_knowledge_plan_controls.py" -v
+
+# ---
+test_all_delivery_bootstrap_read_only (test_knowledge_bootstrap.BootstrapTests.test_all_delivery_bootstrap_read_only) ... ok
+test_fresh_advisor_completion_profile_is_pinned_on_bootstrap (test_knowledge_bootstrap.BootstrapTests.test_fresh_advisor_completion_profile_is_pinned_on_bootstrap) ... FAIL
+test_independent_initial_advisor_opt_in_is_preserved (test_knowledge_bootstrap.BootstrapTests.test_independent_initial_advisor_opt_in_is_preserved) ... ERROR
+test_policy_modes_and_invalid (test_knowledge_bootstrap.BootstrapTests.test_policy_modes_and_invalid) ... ok
+test_policy_only_conflict (test_knowledge_bootstrap.BootstrapTests.test_policy_only_conflict) ... ok
+test_policy_only_partial_publication (test_knowledge_bootstrap.BootstrapTests.test_policy_only_partial_publication) ... ERROR
+test_publish_retry_and_drift (test_knowledge_bootstrap.BootstrapTests.test_publish_retry_and_drift) ... ERROR
+test_refuse_nonfresh_excluded_and_legacy (test_knowledge_bootstrap.BootstrapTests.test_refuse_nonfresh_excluded_and_legacy) ... ok
+test_shared_checkout_hard_process_exit_requires_exact_lock_recovery_before_bootstrap_replay (test_knowledge_bootstrap.BootstrapTests.test_shared_checkout_hard_process_exit_requires_exact_lock_recovery_before_bootstrap_replay) ... ok
+test_shared_checkout_primary_and_linked_bootstrap_preserve_other_workflow (test_knowledge_bootstrap.BootstrapTests.test_shared_checkout_primary_and_linked_bootstrap_preserve_other_workflow) ... ok
+test_shared_checkout_replay_ignores_legacy_checkout_bytes (test_knowledge_bootstrap.BootstrapTests.test_shared_checkout_replay_ignores_legacy_checkout_bytes) ... ok
+test_shared_checkout_retained_cancelled_workflow_does_not_quarantine_successor (test_knowledge_bootstrap.BootstrapTests.test_shared_checkout_retained_cancelled_workflow_does_not_quarantine_successor) ... ok
+test_vp010_second_workflow_in_another_linked_worktree_is_admitted (test_knowledge_bootstrap.BootstrapTests.test_vp010_second_workflow_in_another_linked_worktree_is_admitted) ... ok
+test_vp010_vp040_bootstrap_is_unprofiled_without_identity_or_occupant (test_knowledge_bootstrap.BootstrapTests.test_vp010_vp040_bootstrap_is_unprofiled_without_identity_or_occupant) ... ok
+
+======================================================================
+ERROR: test_independent_initial_advisor_opt_in_is_preserved (test_knowledge_bootstrap.BootstrapTests.test_independent_initial_advisor_opt_in_is_preserved)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\tmp\p2\ci-A\.agents\tests\test_knowledge_bootstrap.py", line 99, in test_independent_initial_advisor_opt_in_is_preserved
+    result=publish(self.root,self.ref,self.digest())
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\tests\test_knowledge_bootstrap.py", line 25, in publish
+    return _impl(root, ref, expected)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\runtime_state_publication.py", line 65, in observed
+    return fn(root,*args,**kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_bootstrap.py", line 192, in publish
+    return _publish(root, ref, expected_state_sha256, checked=False)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_bootstrap.py", line 256, in _publish
+    link_result(root, state, proposal)
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_operations.py", line 313, in link_result
+    postimage = store(root, workflow, "operation-state", state)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_provenance.py", line 33, in store
+    ignored_runtime_ref(root,workflow,ref)
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 1519, in ignored_runtime_ref
+    refused = _pass_refuses(root, workflow, ref)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 1498, in _pass_refuses
+    snapshot = passes[key] = _prime_membership(root, workflow)
+                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 1463, in _prime_membership
+    tracked = set(git_paths(git(
+                            ^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 412, in git
+    raise CheckError(code, detail or f"git {args[0]} exited {result.returncode}")
+check_knowledge_targets.CheckError: fatal: not a git repository (or any of the parent directories): .git
+
+======================================================================
+ERROR: test_policy_only_partial_publication (test_knowledge_bootstrap.BootstrapTests.test_policy_only_partial_publication)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\tmp\p2\ci-A\.agents\tests\test_knowledge_bootstrap.py", line 340, in test_policy_only_partial_publication
+    self.assertEqual(publish(self.root, self.ref, self.digest())["outcome"], "ready")
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\tests\test_knowledge_bootstrap.py", line 25, in publish
+    return _impl(root, ref, expected)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\runtime_state_publication.py", line 65, in observed
+    return fn(root,*args,**kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_bootstrap.py", line 192, in publish
+    return _publish(root, ref, expected_state_sha256, checked=False)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_bootstrap.py", line 256, in _publish
+    link_result(root, state, proposal)
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_operations.py", line 313, in link_result
+    postimage = store(root, workflow, "operation-state", state)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_provenance.py", line 33, in store
+    ignored_runtime_ref(root,workflow,ref)
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 1519, in ignored_runtime_ref
+    refused = _pass_refuses(root, workflow, ref)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 1498, in _pass_refuses
+    snapshot = passes[key] = _prime_membership(root, workflow)
+                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 1463, in _prime_membership
+    tracked = set(git_paths(git(
+                            ^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 412, in git
+    raise CheckError(code, detail or f"git {args[0]} exited {result.returncode}")
+check_knowledge_targets.CheckError: fatal: not a git repository (or any of the parent directories): .git
+
+======================================================================
+ERROR: test_publish_retry_and_drift (test_knowledge_bootstrap.BootstrapTests.test_publish_retry_and_drift)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\tmp\p2\ci-A\.agents\tests\test_knowledge_bootstrap.py", line 323, in test_publish_retry_and_drift
+    result = publish(self.root, self.ref, initial)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\tests\test_knowledge_bootstrap.py", line 25, in publish
+    return _impl(root, ref, expected)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\runtime_state_publication.py", line 65, in observed
+    return fn(root,*args,**kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_bootstrap.py", line 192, in publish
+    return _publish(root, ref, expected_state_sha256, checked=False)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_bootstrap.py", line 256, in _publish
+    link_result(root, state, proposal)
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_operations.py", line 313, in link_result
+    postimage = store(root, workflow, "operation-state", state)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_provenance.py", line 33, in store
+    ignored_runtime_ref(root,workflow,ref)
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 1519, in ignored_runtime_ref
+    refused = _pass_refuses(root, workflow, ref)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 1498, in _pass_refuses
+    snapshot = passes[key] = _prime_membership(root, workflow)
+                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 1463, in _prime_membership
+    tracked = set(git_paths(git(
+                            ^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 412, in git
+    raise CheckError(code, detail or f"git {args[0]} exited {result.returncode}")
+check_knowledge_targets.CheckError: fatal: not a git repository (or any of the parent directories): .git
+
+======================================================================
+FAIL: test_fresh_advisor_completion_profile_is_pinned_on_bootstrap (test_knowledge_bootstrap.BootstrapTests.test_fresh_advisor_completion_profile_is_pinned_on_bootstrap)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\tmp\p2\ci-A\.agents\tests\test_knowledge_bootstrap.py", line 116, in test_fresh_advisor_completion_profile_is_pinned_on_bootstrap
+    result = publish(self.root, self.ref, self.digest())
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\tests\test_knowledge_bootstrap.py", line 25, in publish
+    return _impl(root, ref, expected)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\runtime_state_publication.py", line 65, in observed
+    return fn(root,*args,**kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_bootstrap.py", line 192, in publish
+    return _publish(root, ref, expected_state_sha256, checked=False)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_bootstrap.py", line 256, in _publish
+    link_result(root, state, proposal)
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_operations.py", line 313, in link_result
+    postimage = store(root, workflow, "operation-state", state)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\knowledge_provenance.py", line 33, in store
+    ignored_runtime_ref(root,workflow,ref)
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 1519, in ignored_runtime_ref
+    refused = _pass_refuses(root, workflow, ref)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 1498, in _pass_refuses
+    snapshot = passes[key] = _prime_membership(root, workflow)
+                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 1463, in _prime_membership
+    tracked = set(git_paths(git(
+                            ^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\check_knowledge_targets.py", line 412, in git
+    raise CheckError(code, detail or f"git {args[0]} exited {result.returncode}")
+check_knowledge_targets.CheckError: fatal: not a git repository (or any of the parent directories): .git
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\tmp\p2\ci-A\.agents\tests\test_knowledge_bootstrap.py", line 118, in test_fresh_advisor_completion_profile_is_pinned_on_bootstrap
+    self.fail("fresh advisor-completion/v1 enrollment was refused: " + str(exc))
+AssertionError: fresh advisor-completion/v1 enrollment was refused: fatal: not a git repository (or any of the parent directories): .git
+
+----------------------------------------------------------------------
+Ran 14 tests in 15.743s
+
+FAILED (failures=1, errors=3)
+
+# exit=1

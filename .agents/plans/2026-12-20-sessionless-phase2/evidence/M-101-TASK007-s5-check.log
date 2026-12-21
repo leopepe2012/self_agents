@@ -1,0 +1,31 @@
+TASK-007 slice 5 check; HEAD dcd04f6e87ffdf17eb0b24837a3727b76f8f0641 + working tree
+compile exit=0
+## test_knowledge_round2 -k SessionlessSuccessorTests
+Ran 5 tests in 107.254s
+OK
+## test_knowledge_recovery -k p2_v007
+FAIL: test_p2_v007_remediation_admits_only_original_role_phase_and_exact_receipt_path_union (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v007_remediation_admits_only_original_role_phase_and_exact_receipt_path_union)
+check_knowledge_targets.CheckError: Settle the integration debt of attempt 778bdd7b14921e10d6893b8cb9985a4cb3dcd9982b60bd5c5bb221fa134e7177 first
+knowledge_operations.OperationError: Settle the integration debt of attempt 778bdd7b14921e10d6893b8cb9985a4cb3dcd9982b60bd5c5bb221fa134e7177 first
+AssertionError: Phase 2 behavior missing: 'arm' refused with integrated_debt: Settle the integration debt of attempt 778bdd7b14921e10d6893b8cb9985a4cb3dcd9982b60bd5c5bb221fa134e7177 first
+FAIL: test_p2_v007_second_failed_remediation_accumulates_debt_and_needs_a_new_decision (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v007_second_failed_remediation_accumulates_debt_and_needs_a_new_decision)
+check_knowledge_targets.CheckError: Settle the integration debt of attempt 778bdd7b14921e10d6893b8cb9985a4cb3dcd9982b60bd5c5bb221fa134e7177 first
+knowledge_operations.OperationError: Settle the integration debt of attempt 778bdd7b14921e10d6893b8cb9985a4cb3dcd9982b60bd5c5bb221fa134e7177 first
+AssertionError: Phase 2 behavior missing: 'arm' refused with integrated_debt: Settle the integration debt of attempt 778bdd7b14921e10d6893b8cb9985a4cb3dcd9982b60bd5c5bb221fa134e7177 first
+Ran 9 tests in 242.043s
+FAILED (failures=2)
+## test_knowledge_recovery -k p2_v006
+FAIL: test_p2_v006_budget_successor_and_cancel_refuse_forged_user_decisions (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v006_budget_successor_and_cancel_refuse_forged_user_decisions)
+AssertionError: Phase 2 behavior missing: 'cancel' is not a host action: Select a supported action and revision
+FAIL: test_p2_v006_cancel_requires_user_decision_and_reaches_cancelled_without_delivery (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v006_cancel_requires_user_decision_and_reaches_cancelled_without_delivery)
+AssertionError: Phase 2 behavior missing: 'cancel' is not a host action: Select a supported action and revision
+Ran 8 tests in 254.620s
+FAILED (failures=2)
+## test_knowledge_recovery -k p1_v007
+Ran 11 tests in 162.322s
+OK
+## test_knowledge_core -k .
+Ran 59 tests in 11.543s
+OK
+## test_knowledge_candidate_integration -k .
+[timed out after 3600s in candidate_integration full suite; superseded by user test-strategy decision]

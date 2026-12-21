@@ -1,0 +1,746 @@
+head 7eb94eb313fd140ce7b7351dda2a8abe95b53904; OMP_SCOPE_AUTO_CONFIRM=unset; dirty:  M .agents/plans/2026-12-20-sessionless-phase2/progress.md  M .agents/scripts/knowledge-scope-guard.mjs  M .agents/scripts/knowledge_execution_units.py  M .agents/scripts/knowledge_recovery.py  M .agents/scripts/tester_stage.py  M .github/workflows/agent-contracts.yml  M .omp/config.yml ?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-052-A20-sweep.log ?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-053-AFix1-compile.log ?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-054-A20-sweep2.log ?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-055-scope-autoconfirm.log ?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-056-scope-autoconfirm-tests.log ?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-057-A20-sweep3.log ?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-058-CR001-managed-coord.log ?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-059-A20-sweep4.log ?? .agents/tests/test_knowledge_scope_autoconfirm.mjs 
+cwd=F:\CodeSource\self_agents-sessionless-p2 head=7eb94eb tree=924df6b10cccae5f770169f7be1e2d5bf995af55
+python=Python 3.12.10 exe=C:\Users\leope\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe
+status:
+ M .agents/plans/2026-12-20-sessionless-phase2/progress.md
+ M .agents/scripts/knowledge-scope-guard.mjs
+ M .agents/scripts/knowledge_execution_units.py
+ M .agents/scripts/knowledge_recovery.py
+ M .agents/scripts/tester_stage.py
+ M .github/workflows/agent-contracts.yml
+ M .omp/config.yml
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-052-A20-sweep.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-053-AFix1-compile.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-054-A20-sweep2.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-055-scope-autoconfirm.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-056-scope-autoconfirm-tests.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-057-A20-sweep3.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-058-CR001-managed-coord.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-059-A20-sweep4.log
+?? .agents/tests/test_knowledge_scope_autoconfirm.mjs
+worktree-diff-sha256(tests)=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+env PYTHON=python node=v22.22.0
+## A1
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_default_activation.py' -k 'test_active_feature_with_preparation' -v
+test_active_feature_with_preparation (test_knowledge_default_activation.DefaultActivationTests.test_active_feature_with_preparation) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 98.866s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_default_activation.py' -k 'test_active_bug' -v
+test_active_bug (test_knowledge_default_activation.DefaultActivationTests.test_active_bug) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 82.904s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_default_activation.py' -k 'test_active_quick' -v
+test_active_quick (test_knowledge_default_activation.DefaultActivationTests.test_active_quick) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 82.265s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_bootstrap.py' -k 'test_all_delivery_bootstrap_read_only' -v
+test_all_delivery_bootstrap_read_only (test_knowledge_bootstrap.BootstrapTests.test_all_delivery_bootstrap_read_only) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.766s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_candidate_integration.py' -k 'test_w04_sequential_explicit_units' -v
+test_w04_sequential_explicit_units (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04_sequential_explicit_units) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 64.670s
+
+OK
+exit=0
+## A2-py
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_recovery.py' -k 'p1_v007' -v
+test_p1_v007_blocked_refusal_resumes_without_charging_and_refusal_persists (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_blocked_refusal_resumes_without_charging_and_refusal_persists) ... ok
+test_p1_v007_pending_pre_refusal_publishes_blocked (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_pending_pre_refusal_publishes_blocked) ... ok
+test_p1_v007_publication_refuses_changed_evidence_and_retains_state (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_publication_refuses_changed_evidence_and_retains_state) ... ok
+test_p1_v007_refusal_evidence_cannot_publish_tests_passed_or_mix_recovery_resolution (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_refusal_evidence_cannot_publish_tests_passed_or_mix_recovery_resolution) ... ok
+test_p1_v007_stale_and_altered_publication_lock_not_excluded (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_stale_and_altered_publication_lock_not_excluded) ... ok
+test_p1_v007_state_and_evidence_uncertainty_matrix (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_state_and_evidence_uncertainty_matrix) ... ok
+test_p1_v007_uncertainty_precedes_refusal_and_own_lock_is_excluded (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_uncertainty_precedes_refusal_and_own_lock_is_excluded) ... ok
+test_p1_v007_partial_diagnostic_binds_exact_boundary_claim_lifecycle_and_changed_paths (test_knowledge_recovery.RecoveryTests.test_p1_v007_partial_diagnostic_binds_exact_boundary_claim_lifecycle_and_changed_paths)
+VP-002: a recorded partial mutation authorizes only its own retained delta, never a substitute. ... ok
+test_p1_v007_cleanup_pending_replacement_arm_and_claim_clean_before_admission (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v007_cleanup_pending_replacement_arm_and_claim_clean_before_admission) ... ok
+test_p1_v007_cleanup_pending_replay_removes_exact_markers_and_inspect_stays_readonly (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v007_cleanup_pending_replay_removes_exact_markers_and_inspect_stays_readonly) ... ok
+test_p1_v007_interrupted_retires_only_its_attempt_and_replacement_keeps_late_callback_original (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v007_interrupted_retires_only_its_attempt_and_replacement_keeps_late_callback_original) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 169.634s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_recovery.py' -k 'committed_lease' -v
+test_outstanding_blocks_committed_lease_recovery (test_knowledge_recovery.RecoveryTests.test_outstanding_blocks_committed_lease_recovery) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_core.py' -k 'p1_v011' -v
+test_p1_v011_completion_requires_current_review_evidence_without_release (test_knowledge_core.CoreBoundaryTests.test_p1_v011_completion_requires_current_review_evidence_without_release) ... ok
+test_p1_v011_completion_requires_pre_and_final_testing_gates (test_knowledge_core.CoreBoundaryTests.test_p1_v011_completion_requires_pre_and_final_testing_gates) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_activation.py' -k 'vp' -v
+test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts (test_knowledge_activation.ActivationTests.test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts)
+VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result ... ok
+test_vp017_failure_file_refs_are_exact (test_knowledge_activation.ActivationTests.test_vp017_failure_file_refs_are_exact) ... ok
+test_vp008_amended_schedule_prepares_arms_claims_and_commits_added_pre_retry (test_knowledge_activation.DefaultV6AmendedScheduleTests.test_vp008_amended_schedule_prepares_arms_claims_and_commits_added_pre_retry)
+VP-008: a verified amendment admits and settles the added PRE ID with approval unchanged. ... ok
+test_vp002_pre_observation_evidence_refs_must_be_existing_regular_workspace_files (test_knowledge_activation.DefaultV6PreReportDeliveryTests.test_vp002_pre_observation_evidence_refs_must_be_existing_regular_workspace_files)
+VP-002: an observation ref that is absent, absolute, a directory or carries a `:12` line ... ok
+test_vp002_pre_report_with_flow_mapping_observation_row_is_refused_and_state_unchanged (test_knowledge_activation.DefaultV6PreReportDeliveryTests.test_vp002_pre_report_with_flow_mapping_observation_row_is_refused_and_state_unchanged)
+VP-002: a flow-mapping observation row is not canonical PRE grammar; delivery is refused and ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 13.503s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_core.py' -k 'vp002' -v
+test_vp002_case_evidence_refs_must_be_existing_regular_workspace_files (test_knowledge_core.CoreBoundaryTests.test_vp002_case_evidence_refs_must_be_existing_regular_workspace_files)
+VP-002 (strict pinned evidence retained from the retired correction suite): a final report ... ok
+test_vp002_dispatch_schedule_order_and_writer_role_do_not_depend_on_a_profile (test_knowledge_core.CoreBoundaryTests.test_vp002_dispatch_schedule_order_and_writer_role_do_not_depend_on_a_profile)
+VP-002 (generic part of the retired Harness admission suite): approved schedule order, the ... ok
+test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent)
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6. ... ok
+test_vp002_retry_predecessor_rejects_substituted_attempt_role_and_state (test_knowledge_core.CoreBoundaryTests.test_vp002_retry_predecessor_rejects_substituted_attempt_role_and_state)
+VP-002 (generic part of the retired Harness admission suite): the retry ordinal and its ... ok
+test_vp002_arm_mismatch_reports_only_sorted_top_level_keys (test_knowledge_core.DefaultV6AdmissionTests.test_vp002_arm_mismatch_reports_only_sorted_top_level_keys)
+VP-002/VP-014: the arm refusal names the differing keys, never their values. ... ok
+test_vp002_claim_rechecks_armed_allocation_after_drift_and_arm_keeps_slot_and_cycle (test_knowledge_core.DefaultV6AdmissionTests.test_vp002_claim_rechecks_armed_allocation_after_drift_and_arm_keeps_slot_and_cycle)
+VP-002 (generic part of the retired Harness admission suite): an armed boundary keeps the ... ok
+test_vp002_retry_needs_a_reserved_earlier_id_unless_a_qualified_post_retry (test_knowledge_core.DefaultV6AdmissionTests.test_vp002_retry_needs_a_reserved_earlier_id_unless_a_qualified_post_retry)
+VP-002 (generic part of the retired Harness admission suite): without the qualified POST ... ok
+test_vp002_scheduled_pending_refusal_precedes_baseline_capture_and_arm_retains_state (test_knowledge_core.DefaultV6AdmissionTests.test_vp002_scheduled_pending_refusal_precedes_baseline_capture_and_arm_retains_state)
+VP-002/VP-007: the universal scheduled-pending guard precedes baseline capture, in prepare and arm. ... ok
+test_vp002_unprofiled_shared_lane_admits_exactly_two_owners (test_knowledge_core.W04ExecutionUnitProjectionTests.test_vp002_unprofiled_shared_lane_admits_exactly_two_owners)
+VP-002 (generic part of the retired S chain suite): with no profile a shared path has two ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 9.521s
+
+OK
+exit=0
+## A2-host
+$ node --test '--test-name-pattern=^p1-v00[247]:|^VP-022' .agents/tests/test_knowledge_core_task_guard.mjs
+TAP version 13
+# Subtest: VP-022 native lifecycle replay preserves terminal evidence
+ok 1 - VP-022 native lifecycle replay preserves terminal evidence
+  ---
+  duration_ms: 111482.178
+  type: 'test'
+  ...
+# Subtest: p1-v004: adapter interrupted consent confirms, declines, headless and replays
+    # Subtest: Windows real orphaned-child observation
+    ok 1 - Windows real orphaned-child observation
+      ---
+      duration_ms: 6534.8478
+      type: 'test'
+      ...
+    1..1
+ok 2 - p1-v004: adapter interrupted consent confirms, declines, headless and replays
+  ---
+  duration_ms: 34039.1454
+  type: 'test'
+  ...
+# Subtest: VP-022 veto: synchronous admission veto after durable claim records positive no-start evidence
+ok 3 - VP-022 veto: synchronous admission veto after durable claim records positive no-start evidence
+  ---
+  duration_ms: 8333.7114
+  type: 'test'
+  ...
+# Subtest: VP-022 veto raw host: a veto needs the exact reservation and a retained veto refuses admission, start and a second veto unchanged
+ok 4 - VP-022 veto raw host: a veto needs the exact reservation and a retained veto refuses admission, start and a second veto unchanged
+  ---
+  duration_ms: 10428.2768
+  type: 'test'
+  ...
+# Subtest: VP-022 invalid identity: raw host admission refuses every substituted identity and state without change or authority
+ok 5 - VP-022 invalid identity: raw host admission refuses every substituted identity and state without change or authority
+  ---
+  duration_ms: 20897.6955
+  type: 'test'
+  ...
+# Subtest: VP-022 stale lock: held publication guard refuses native start without fallback; released start, writer receipt and terminal link exactly
+ok 6 - VP-022 stale lock: held publication guard refuses native start without fallback; released start, writer receipt and terminal link exactly
+  ---
+  duration_ms: 14052.625
+  type: 'test'
+  ...
+# Subtest: p1-v002: wrong role, out-of-scope write and unmarked writer are denied with a remedy
+ok 7 - p1-v002: wrong role, out-of-scope write and unmarked writer are denied with a remedy
+  ---
+  duration_ms: 11.2504
+  type: 'test'
+  ...
+# Subtest: p1-v002: non-main host bridge entrypoints and knowledge_operations imports are denied with a remedy
+ok 8 - p1-v002: non-main host bridge entrypoints and knowledge_operations imports are denied with a remedy
+  ---
+  duration_ms: 8.4354
+  type: 'test'
+  ...
+# Subtest: p1-v004: unknown callbacks and substituted attempts cannot fabricate terminal acceptance
+ok 9 - p1-v004: unknown callbacks and substituted attempts cannot fabricate terminal acceptance
+  ---
+  duration_ms: 10.9811
+  type: 'test'
+  ...
+# Subtest: VP-022 pilot retired: the registered gate exposes no native pilot arm tool and keeps the generic host operations
+ok 10 - VP-022 pilot retired: the registered gate exposes no native pilot arm tool and keeps the generic host operations
+  ---
+  duration_ms: 2277.9259
+  type: 'test'
+  ...
+# Subtest: p1-v004: a substituted parent marker survives the terminal callback unchanged and writes no terminal record
+ok 11 - p1-v004: a substituted parent marker survives the terminal callback unchanged and writes no terminal record
+  ---
+  duration_ms: 24948.325
+  type: 'test'
+  ...
+# Subtest: p1-v007: core guard exposes attempt lifecycle without session bind, release or detach authority
+ok 12 - p1-v007: core guard exposes attempt lifecycle without session bind, release or detach authority
+  ---
+  duration_ms: 0.227
+  type: 'test'
+  ...
+# Subtest: VP-022 mismatched identity: conflicting lifecycle events preserve native records
+ok 13 - VP-022 mismatched identity: conflicting lifecycle events preserve native records
+  ---
+  duration_ms: 11677.4006
+  type: 'test'
+  ...
+# Subtest: VP-022 nested: native started parent permits scoped nested delegation and records a delegated-writer receipt
+ok 14 - VP-022 nested: native started parent permits scoped nested delegation and records a delegated-writer receipt
+  ---
+  duration_ms: 11247.2116
+  type: 'test'
+  ...
+# Subtest: VP-022 nested: ordinary implementer nested task and spawn remain admitted for none and support artifacts
+ok 15 - VP-022 nested: ordinary implementer nested task and spawn remain admitted for none and support artifacts
+  ---
+  duration_ms: 8797.6757
+  type: 'test'
+  ...
+# Subtest: VP-022 tester allocation PRE_IMPLEMENT_TESTING: ordinary native lifecycle grants only its phase allocation
+ok 16 - VP-022 tester allocation PRE_IMPLEMENT_TESTING: ordinary native lifecycle grants only its phase allocation
+  ---
+  duration_ms: 107239.329
+  type: 'test'
+  ...
+# Subtest: VP-022 tester allocation TESTING: ordinary native lifecycle grants only its phase allocation
+ok 17 - VP-022 tester allocation TESTING: ordinary native lifecycle grants only its phase allocation
+  ---
+  duration_ms: 107854.9085
+  type: 'test'
+  ...
+# Subtest: VP-022 tester allocation: a tester start creates no parent marker and a fabricated marker refuses terminal cleanup unchanged
+ok 18 - VP-022 tester allocation: a tester start creates no parent marker and a fabricated marker refuses terminal cleanup unchanged
+  ---
+  duration_ms: 11565.8212
+  type: 'test'
+  ...
+# Subtest: VP-022 tester allocation: rejects repinned malformed and expanded allocations
+ok 19 - VP-022 tester allocation: rejects repinned malformed and expanded allocations
+  ---
+  duration_ms: 11232.6064
+  type: 'test'
+  ...
+# Subtest: VP-022 tester allocation: Python producer and historical reader replay exact v1 and v2 pins
+ok 20 - VP-022 tester allocation: Python producer and historical reader replay exact v1 and v2 pins
+  ---
+  duration_ms: 314.4568
+  type: 'test'
+  ...
+# Subtest: VP-022 tester cycle PRE_IMPLEMENT_TESTING: tokenless unprofiled v1 tester refuses claim before durable publication
+ok 21 - VP-022 tester cycle PRE_IMPLEMENT_TESTING: tokenless unprofiled v1 tester refuses claim before durable publication
+  ---
+  duration_ms: 103452.5789
+  type: 'test'
+  ...
+# Subtest: VP-022 tester cycle TESTING: tokenless unprofiled v1 tester refuses claim before durable publication
+ok 22 - VP-022 tester cycle TESTING: tokenless unprofiled v1 tester refuses claim before durable publication
+  ---
+  duration_ms: 105443.4597
+  type: 'test'
+  ...
+1..22
+# tests 23
+# suites 0
+# pass 23
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 712375.379
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_tester_stage.py' -k 'ActiveV6OwnershipTests' -v
+test_unenrolled_delivery_cannot_open_or_close (test_tester_stage.ActiveV6OwnershipTests.test_unenrolled_delivery_cannot_open_or_close) ... ok
+test_vp002_close_refuses_a_substituted_cycle_token_and_never_delivers (test_tester_stage.ActiveV6OwnershipTests.test_vp002_close_refuses_a_substituted_cycle_token_and_never_delivers)
+VP-002 / PRE-O-003 (cycle pin retained from the retired correction lifecycle suite): ... ok
+test_vp002_retired_s_tester_retirement_surface_is_absent (test_tester_stage.ActiveV6OwnershipTests.test_vp002_retired_s_tester_retirement_surface_is_absent)
+VP-002 / REQ-001: S tester retirement (abandon) is not part of v6 tester_stage. ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 88.654s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_worktree.py' -k 'test_require_parent_idle_is_per_workflow' -v
+test_require_parent_idle_is_per_workflow (test_knowledge_worktree.WorktreeLeaseTests.test_require_parent_idle_is_per_workflow) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.068s
+
+OK
+exit=0
+## A2-vectors
+$ python -m unittest discover -s .agents/tests -p 'test_tester_stage.py' -k 'TesterStageReconcileGateTests' -v
+test_cr002_close_after_reconcile_snapshot_integrate_succeeds (inventory_cr010_vectors.TesterStageReconcileGateTests.test_cr002_close_after_reconcile_snapshot_integrate_succeeds) ... ok
+test_cr002_unreconciled_attempt_refuses_tester_stage_changes_without_mutation (inventory_cr010_vectors.TesterStageReconcileGateTests.test_cr002_unreconciled_attempt_refuses_tester_stage_changes_without_mutation) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 89.872s
+
+OK
+exit=0
+## A2-adv1
+$ node --test '--test-name-pattern=^persistent ledger survives restart' .agents/tests/test_advisor_reconciliation.mjs
+TAP version 13
+# Subtest: persistent ledger survives restart by workflow lookup
+ok 1 - persistent ledger survives restart by workflow lookup
+  ---
+  duration_ms: 22.4822
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 94.7315
+exit=0
+$ node --test '--test-name-pattern=^checkpoint requires|^single reviewer event' .agents/tests/test_advisor_reconciliation_stage2.mjs
+TAP version 13
+# Subtest: checkpoint requires native pending reviewer event before any transcript collection
+ok 1 - checkpoint requires native pending reviewer event before any transcript collection
+  ---
+  duration_ms: 107.9193
+  type: 'test'
+  ...
+# Subtest: single reviewer event is bound to one read-only checkpoint receipt
+ok 2 - single reviewer event is bound to one read-only checkpoint receipt
+  ---
+  duration_ms: 475.8127
+  type: 'test'
+  ...
+# Subtest: checkpoint requires a checkpoint-mode runtime: retired observe and enforce modes are not honored by check
+ok 3 - checkpoint requires a checkpoint-mode runtime: retired observe and enforce modes are not honored by check
+  ---
+  duration_ms: 213.1683
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 870.0333
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_advisor_reconciliation_runtime.py' -k 'checkpoint' -v
+test_checkpoint_bootstrap_publishes_a_checkpoint_mode_ledger (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_bootstrap_publishes_a_checkpoint_mode_ledger) ... ok
+test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired) ... ok
+test_checkpoint_rejects_unsafe_workflow_id (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_rejects_unsafe_workflow_id) ... ok
+test_checkpoint_requires_explicit_canonical_ledger (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_requires_explicit_canonical_ledger) ... ok
+test_checkpoint_wrong_ledger_path_rejected (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_checkpoint_wrong_ledger_path_rejected) ... ok
+test_nonterminal_checkpoint_remains_nonblocking (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_nonterminal_checkpoint_remains_nonblocking) ... ok
+test_p1_v010_checkpoint_is_workflow_scoped_and_enforce_is_retired (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_p1_v010_checkpoint_is_workflow_scoped_and_enforce_is_retired) ... ok
+test_terminal_checkpoint_missing_receipt_fails_closed (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_terminal_checkpoint_missing_receipt_fails_closed) ... ok
+test_terminal_checkpoint_requires_a_valid_receipt (test_advisor_reconciliation_runtime.RuntimeIntegrationTests.test_terminal_checkpoint_requires_a_valid_receipt) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 0.162s
+
+OK
+exit=0
+## A2-adv2
+$ node --test '--test-name-pattern=^review checkpoint' .agents/tests/test_advisor_reconciliation_batch_b.mjs
+TAP version 13
+# Subtest: review checkpoint binds accepted artifact and refuses missing evidence
+ok 1 - review checkpoint binds accepted artifact and refuses missing evidence
+  ---
+  duration_ms: 27.2095
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 98.3327
+exit=0
+$ node --test '--test-name-pattern=^D4 lifecycle|^user acknowledgement' .agents/tests/test_advisor_reconciliation_batch_c.mjs
+TAP version 13
+# Subtest: user acknowledgement settles exact warning while repair evidence alone does not
+ok 1 - user acknowledgement settles exact warning while repair evidence alone does not
+  ---
+  duration_ms: 95.9243
+  type: 'test'
+  ...
+# Subtest: user acknowledgement scope excludes retired enforce and observe modes, which are never evaluated as enrolled
+ok 2 - user acknowledgement scope excludes retired enforce and observe modes, which are never evaluated as enrolled
+  ---
+  duration_ms: 36.6936
+  type: 'test'
+  ...
+# Subtest: D4 lifecycle warning settles only after matching terminal child evidence
+ok 3 - D4 lifecycle warning settles only after matching terminal child evidence
+  ---
+  duration_ms: 56.1721
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 270.5409
+exit=0
+$ node --test '--test-name-pattern=^successful native review|^DIRECT session' .agents/tests/test_advisor_reconciliation_stage3.mjs
+TAP version 13
+# Subtest: successful native review dispatch records one workflow obligation without main session binding
+ok 1 - successful native review dispatch records one workflow obligation without main session binding
+  ---
+  duration_ms: 156.7369
+  type: 'test'
+  ...
+# Subtest: successful native review dispatch needs no pilot arm: the gate registers no knowledge_dispatch_arm tool
+ok 2 - successful native review dispatch needs no pilot arm: the gate registers no knowledge_dispatch_arm tool
+  ---
+  duration_ms: 0.7436
+  type: 'test'
+  ...
+# Subtest: DIRECT session without workflow state never gets a checkpoint obligation
+ok 3 - DIRECT session without workflow state never gets a checkpoint obligation
+  ---
+  duration_ms: 92.2242
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 328.9176
+exit=0
+## A2-adv3
+$ node --test '--test-name-pattern=^p1-v001:|^p1-v012:' .agents/tests/test_advisor_reconciliation_f1.mjs
+TAP version 13
+# Subtest: p1-v001: another main session inspects and continues by workflow ID without binding tools or touching unrelated work
+ok 1 - p1-v001: another main session inspects and continues by workflow ID without binding tools or touching unrelated work
+  ---
+  duration_ms: 2882.8427
+  type: 'test'
+  ...
+# Subtest: p1-v012: Windows case alias reopens workflow without selection
+ok 2 - p1-v012: Windows case alias reopens workflow without selection
+  ---
+  duration_ms: 1092.6339
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 4051.1285
+exit=0
+$ node --test '--test-name-pattern=^F2 native batch|^F2 unobserved' .agents/tests/test_advisor_reconciliation_f2.mjs
+TAP version 13
+# advisor-reconciliation: {"contract":"advisor-warning/v1","workspace":"C:\\\\Users\\\\leope\\\\AppData\\\\Local\\\\Temp\\\\advisor-f2-vbvgYo","workspace_sha256":"d4e96fe0d27bd0b5528d5575a441d1b0c807bb4fded8efac7561311d07af2976","category":"D4","reason":"native_child_not_recorded","stage":"unavailable","actor":{"kind":"main","id":"main"},"correlation":{"call_id":"task-1","child_id":"agent-1","index":0,"lifecycle":"completed"},"evidence":"unavailable","workflow_id":"F2_NATIVE","occurrence_id":"7d3fe444f72a8e58c228b5f4a1169aa9892c55df4c172f02b6cbf9e1436b247d","observed_at":"2026-12-20T17:52:10.930Z","persistence":"persisted"}
+# Subtest: F2 native batch tracks each index and report gaps for missing child completion
+ok 1 - F2 native batch tracks each index and report gaps for missing child completion
+  ---
+  duration_ms: 41.5619
+  type: 'test'
+  ...
+# Subtest: F2 unobserved or wrong-role child cannot forge a registered session
+ok 2 - F2 unobserved or wrong-role child cannot forge a registered session
+  ---
+  duration_ms: 37.633
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 153.9423
+exit=0
+$ node --test '--test-name-pattern=^F3 no inventory' .agents/tests/test_advisor_reconciliation_f3.mjs
+TAP version 13
+# Subtest: F3 no inventory: collection_incomplete, zero concerns is not a clean checkpoint
+ok 1 - F3 no inventory: collection_incomplete, zero concerns is not a clean checkpoint
+  ---
+  duration_ms: 465.855
+  type: 'test'
+  ...
+# Subtest: F3 no inventory: retired observe and enforce modes never pass and never claim runtime certification
+    # Subtest: observe
+    ok 1 - observe
+      ---
+      duration_ms: 101.0005
+      type: 'test'
+      ...
+    # Subtest: enforce
+    ok 2 - enforce
+      ---
+      duration_ms: 92.6326
+      type: 'test'
+      ...
+    1..2
+ok 2 - F3 no inventory: retired observe and enforce modes never pass and never claim runtime certification
+  ---
+  duration_ms: 194.0696
+  type: 'test'
+  ...
+1..2
+# tests 4
+# suites 0
+# pass 4
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 730.9525
+exit=0
+## A2-adv4
+$ node --test '--test-name-pattern=^valid zero notes' .agents/tests/test_advisor_reconciliation_html.mjs
+TAP version 13
+# Subtest: valid zero notes with incomplete inventory never claim coverage or receipt
+ok 1 - valid zero notes with incomplete inventory never claim coverage or receipt
+  ---
+  duration_ms: 2.9128
+  type: 'test'
+  ...
+# Subtest: valid zero notes without advisor enrollment never present a retired observe or enforce mode
+ok 2 - valid zero notes without advisor enrollment never present a retired observe or enforce mode
+  ---
+  duration_ms: 0.6019
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 70.617
+exit=0
+$ node --test '--test-name-pattern=^report artifact written|^collection incomplete' .agents/tests/test_advisor_reconciliation_report.mjs
+TAP version 13
+# Subtest: report artifact written after successful reconciliation, includes note statuses and provenance
+ok 1 - report artifact written after successful reconciliation, includes note statuses and provenance
+  ---
+  duration_ms: 507.725
+  type: 'test'
+  ...
+# Subtest: collection incomplete still produces non-green report even with zero known concerns
+ok 2 - collection incomplete still produces non-green report even with zero known concerns
+  ---
+  duration_ms: 311.595
+  type: 'test'
+  ...
+# Subtest: collection incomplete report for a workflow without advisor enrollment never labels it observe or enforce
+ok 3 - collection incomplete report for a workflow without advisor enrollment never labels it observe or enforce
+  ---
+  duration_ms: 332.2407
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1225.0563
+exit=0
+$ node --test '--test-name-pattern=^p1-v010:' .agents/tests/test_advisor_review_lifecycle.mjs
+TAP version 13
+# Subtest: p1-v010: checkpoint review stays with its workflow across main session change without binding transfer
+ok 1 - p1-v010: checkpoint review stays with its workflow across main session change without binding transfer
+  ---
+  duration_ms: 39.7114
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 119.311
+exit=0
+## A3-model
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_candidate_routing.py' -v
+test_claim_rejects_duplicate_and_return_without_claim (test_knowledge_candidate_routing.CandidateRoutingTests.test_claim_rejects_duplicate_and_return_without_claim) ... ok
+test_core_epoch_unavailable_during_armed_dispatch (test_knowledge_candidate_routing.CandidateRoutingTests.test_core_epoch_unavailable_during_armed_dispatch) ... ok
+test_normal_core_validator_uses_same_candidate_reader_after_switch (test_knowledge_candidate_routing.CandidateRoutingTests.test_normal_core_validator_uses_same_candidate_reader_after_switch) ... ok
+test_normal_tester_routes_core_when_definition_switches (test_knowledge_candidate_routing.CandidateRoutingTests.test_normal_tester_routes_core_when_definition_switches) ... ok
+test_retired_profile_pilot_and_v5_records_have_no_reader (test_knowledge_candidate_routing.CandidateRoutingTests.test_retired_profile_pilot_and_v5_records_have_no_reader)
+PRE-O-004 / VP-003: only the active unprofiled delivery v6 route and schema are accepted. ... ok
+test_shared_lifecycle_route_matrix_before_and_after_switch (test_knowledge_candidate_routing.CandidateRoutingTests.test_shared_lifecycle_route_matrix_before_and_after_switch) ... ok
+test_slot_is_stable_across_self_loop_and_blocked_resume (test_knowledge_candidate_routing.CandidateRoutingTests.test_slot_is_stable_across_self_loop_and_blocked_resume) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.021s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_runtime_state_schema.py' -k 'FullValidatorKnowledgeEvidenceTests' -v
+test_absent_legacy_session_binding_is_not_a_validation_precondition (test_runtime_state_schema.FullValidatorKnowledgeEvidenceTests.test_absent_legacy_session_binding_is_not_a_validation_precondition)
+No legacy session binding exists; the pinned policy evidence remains validated. ... ok
+test_corrupt_policy_alone_causes_rejection (test_runtime_state_schema.FullValidatorKnowledgeEvidenceTests.test_corrupt_policy_alone_causes_rejection)
+Only the policy evidence changes; both entries reject with the existing generic diagnostics, and ... ok
+test_legitimate_canonical_setup_passes_both_entries (test_runtime_state_schema.FullValidatorKnowledgeEvidenceTests.test_legitimate_canonical_setup_passes_both_entries) ... ok
+test_missing_or_null_policy_pointer_is_rejected (test_runtime_state_schema.FullValidatorKnowledgeEvidenceTests.test_missing_or_null_policy_pointer_is_rejected) ... ok
+test_retired_contract_profiles_are_rejected_by_both_entries (test_runtime_state_schema.FullValidatorKnowledgeEvidenceTests.test_retired_contract_profiles_are_rejected_by_both_entries)
+PRE-O-004 / VP-003 (schema surface): only the unprofiled delivery v6 record is valid. The S and Harness ... ok
+test_setup_runtime_source_sentinel_is_not_copied (test_runtime_state_schema.FullValidatorKnowledgeEvidenceTests.test_setup_runtime_source_sentinel_is_not_copied) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 8.822s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_runtime_state_schema.py' -k 'ModelStateValidationTests' -v
+test_absolute_state_path_is_accepted (test_runtime_state_schema.ModelStateValidationTests.test_absolute_state_path_is_accepted) ... ok
+test_corrupt_snapshot_is_reported_not_raised (test_runtime_state_schema.ModelStateValidationTests.test_corrupt_snapshot_is_reported_not_raised) ... ok
+test_invalid_then_valid_and_different_roots_do_not_leak_diagnostics (test_runtime_state_schema.ModelStateValidationTests.test_invalid_then_valid_and_different_roots_do_not_leak_diagnostics) ... ok
+test_structural_defects_are_rejected_with_the_full_cli_rule_message (test_runtime_state_schema.ModelStateValidationTests.test_structural_defects_are_rejected_with_the_full_cli_rule_message) ... ok
+test_valid_snapshots_are_accepted_for_every_workflow (test_runtime_state_schema.ModelStateValidationTests.test_valid_snapshots_are_accepted_for_every_workflow) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 11.869s
+
+OK
+exit=0
+## A3-contract
+$ python -m unittest discover -s .agents/tests -p 'test_contract_validators.py' -k 'test_default_load_path' -v
+test_default_load_path_keeps_pre_action_rules_and_pinned_owner_text (test_contract_validators.ContractValidatorTests.test_default_load_path_keeps_pre_action_rules_and_pinned_owner_text)
+PRE-O-005 / VP-003: general rules stay on the default path, RECOVERY keeps its generic restrictions, ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.067s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_contract_validators.py' -k 'test_workflow_validator_rejects_missing_required_appendix' -v
+test_workflow_validator_rejects_missing_required_appendix_and_displaced_row (test_contract_validators.ContractValidatorTests.test_workflow_validator_rejects_missing_required_appendix_and_displaced_row)
+PRE-O-002: exact appendix diagnostics for deleted files and a PRE row outside the loading table. ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 6.178s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_capture_context_observation.py' -k 'ContextObservationFixtureTests' -v
+test_fallback_gate_chronology_matches_native_evidence (test_capture_context_observation.ContextObservationFixtureTests.test_fallback_gate_chronology_matches_native_evidence) ... ok
+test_fixture_omits_message_bodies_and_tool_arguments_other_than_path (test_capture_context_observation.ContextObservationFixtureTests.test_fixture_omits_message_bodies_and_tool_arguments_other_than_path) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.004s
+
+OK
+exit=0
+## A3-inventory
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_round2.py' -k 'test_cr015_default_and_audit_agree_on_live_controls_and_default_has_no_warnings' -v
+test_cr015_default_and_audit_agree_on_live_controls_and_default_has_no_warnings (test_knowledge_round2.InventoryAuditBoundaryTests.test_cr015_default_and_audit_agree_on_live_controls_and_default_has_no_warnings) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 2.212s
+
+OK
+exit=0
+## extra (tester-suggested, ngoài selector)
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_runtime.py' -v
+test_marker_without_state_blocks (test_knowledge_runtime.KnowledgeRuntimeTests.test_marker_without_state_blocks) ... ok
+test_native_testing_tier_uses_only_verified_production_scope (test_knowledge_runtime.KnowledgeRuntimeTests.test_native_testing_tier_uses_only_verified_production_scope) ... ok
+test_pilot_enrollment_is_rejected_on_delivery_v6 (test_knowledge_runtime.KnowledgeRuntimeTests.test_pilot_enrollment_is_rejected_on_delivery_v6) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 3.087s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_delivery.py' -v
+test_bound_active_refs_only_and_tampered_input (test_knowledge_delivery.DeliveryTests.test_bound_active_refs_only_and_tampered_input) ... ok
+test_mutation_epoch_changes_without_git (test_knowledge_delivery.DeliveryTests.test_mutation_epoch_changes_without_git) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 88.772s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_contract_validators.py' -k 'test_validator_reports_cold_read_bytes' -v
+test_validator_reports_cold_read_bytes_and_warns_without_failing (test_contract_validators.ContractValidatorTests.test_validator_reports_cold_read_bytes_and_warns_without_failing)
+PRE-O-003: exact cold_read_bytes lines and WARNING lines; growth and coded headings never fail. ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 1.537s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_capture_context_observation.py' -k 'gate_read_path_forms' -v
+test_gate_read_path_forms_and_read_only_tool_parity (test_capture_context_observation.ContextObservationProducerTests.test_gate_read_path_forms_and_read_only_tool_parity)
+Generic replacement for the retired correction path-parity check: the selected gate counts however its ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.296s
+
+OK
+exit=0

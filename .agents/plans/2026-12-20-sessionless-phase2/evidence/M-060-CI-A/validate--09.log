@@ -1,0 +1,25 @@
+# job=validate step=9 name=Test active v6 runtime-state evidence validation
+# run:
+PYTHONPATH=.agents/tests python -m unittest -v test_runtime_state_schema.FullValidatorKnowledgeEvidenceTests test_runtime_state_schema.ModelStateValidationTests
+# ---
+test_absent_legacy_session_binding_is_not_a_validation_precondition (test_runtime_state_schema.FullValidatorKnowledgeEvidenceTests.test_absent_legacy_session_binding_is_not_a_validation_precondition)
+No legacy session binding exists; the pinned policy evidence remains validated. ... ok
+test_corrupt_policy_alone_causes_rejection (test_runtime_state_schema.FullValidatorKnowledgeEvidenceTests.test_corrupt_policy_alone_causes_rejection)
+Only the policy evidence changes; both entries reject with the existing generic diagnostics, and ... ok
+test_legitimate_canonical_setup_passes_both_entries (test_runtime_state_schema.FullValidatorKnowledgeEvidenceTests.test_legitimate_canonical_setup_passes_both_entries) ... ok
+test_missing_or_null_policy_pointer_is_rejected (test_runtime_state_schema.FullValidatorKnowledgeEvidenceTests.test_missing_or_null_policy_pointer_is_rejected) ... ok
+test_retired_contract_profiles_are_rejected_by_both_entries (test_runtime_state_schema.FullValidatorKnowledgeEvidenceTests.test_retired_contract_profiles_are_rejected_by_both_entries)
+PRE-O-004 / VP-003 (schema surface): only the unprofiled delivery v6 record is valid. The S and Harness ... ok
+test_setup_runtime_source_sentinel_is_not_copied (test_runtime_state_schema.FullValidatorKnowledgeEvidenceTests.test_setup_runtime_source_sentinel_is_not_copied) ... ok
+test_absolute_state_path_is_accepted (test_runtime_state_schema.ModelStateValidationTests.test_absolute_state_path_is_accepted) ... ok
+test_corrupt_snapshot_is_reported_not_raised (test_runtime_state_schema.ModelStateValidationTests.test_corrupt_snapshot_is_reported_not_raised) ... ok
+test_invalid_then_valid_and_different_roots_do_not_leak_diagnostics (test_runtime_state_schema.ModelStateValidationTests.test_invalid_then_valid_and_different_roots_do_not_leak_diagnostics) ... ok
+test_structural_defects_are_rejected_with_the_full_cli_rule_message (test_runtime_state_schema.ModelStateValidationTests.test_structural_defects_are_rejected_with_the_full_cli_rule_message) ... ok
+test_valid_snapshots_are_accepted_for_every_workflow (test_runtime_state_schema.ModelStateValidationTests.test_valid_snapshots_are_accepted_for_every_workflow) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 9.073s
+
+OK
+
+# exit=0

@@ -570,10 +570,11 @@ def _validate_semantics(
             )
 
         validate_agent_output_entries(state, source_path)
-        validate_s_knowledge_shape(state, source_path)
+        validate_retired_knowledge(state, source_path)
+        validate_projection_log(state, source_path)
         if not model_only:
-            # Advisor A replays its immutable terminal projection; legacy
-            # checkpoint/enforce still use their original raw-verdict reader.
+            # Advisor checkpoint replays its immutable terminal projection; retired
+            # observe/enforce ledgers are refused by the same reader.
             for issue in advisor_reconciliation_errors(ROOT, state):
                 fail(source_path, f"$.execution.advisor_reconciliation: {issue}")
             if candidate_v6:
@@ -591,23 +592,28 @@ def _validate_semantics(
         )
 
 
-def validate_s_knowledge_shape(state: dict[str, Any], source_path: Path) -> None:
-    """Refuse S identity or S-only fields mixed with another profile.
-
-    Evidence-backed checks (chain, retry pin, projection drift) belong to the
-    live and historical knowledge readers; this guards shape and exclusions only.
-    """
+def validate_retired_knowledge(state: dict[str, Any], source_path: Path) -> None:
+    """Refuse a retired profile identity or profile-only field on any knowledge record."""
     execution = state.get("execution")
     knowledge = execution.get("project_knowledge") if isinstance(execution, dict) else None
     if not isinstance(knowledge, dict):
         return
-    from workflow_definition import S_CONTRACT_PROFILE, S_ONLY_FIELDS, core_contract_profile
-    if knowledge.get("contract_profile") != S_CONTRACT_PROFILE and not any(key in knowledge for key in S_ONLY_FIELDS):
-        return
+    from workflow_definition import reject_retired_knowledge
     try:
-        core_contract_profile(knowledge)
+        reject_retired_knowledge(knowledge)
     except ValueError as exc:
         fail(source_path, f"$.execution.project_knowledge: {exc}")
+
+
+def validate_projection_log(state: dict[str, Any], source_path: Path) -> None:
+    """Refuse a sequence gap or malformed publication group in the append-only log."""
+    execution = state.get("execution")
+    knowledge = execution.get("project_knowledge") if isinstance(execution, dict) else None
+    from knowledge_projection import envelope_errors, has_envelope
+    if not isinstance(knowledge, dict) or not has_envelope(knowledge):
+        return
+    for issue in envelope_errors(knowledge):
+        fail(source_path, f"$.execution.project_knowledge: {issue}")
 
 
 def validate_semantics(

@@ -1,0 +1,262 @@
+# job=unit step=7 name=Test OMP nested delegation guard
+# run:
+node --test .omp/extensions/nested-delegation-guard.test.mjs
+# ---
+TAP version 13
+# Subtest: actual nested child identity uses the OMP parent prefix
+ok 1 - actual nested child identity uses the OMP parent prefix
+  ---
+  duration_ms: 0.9692
+  type: 'test'
+  ...
+# Subtest: source and identity validation
+ok 2 - source and identity validation
+  ---
+  duration_ms: 0.7042
+  type: 'test'
+  ...
+# Subtest: atomic admission: two slots, third rejected; terminal frees exactly once
+ok 3 - atomic admission: two slots, third rejected; terminal frees exactly once
+  ---
+  duration_ms: 0.3025
+  type: 'test'
+  ...
+# Subtest: tool guard preserves read-only and scoped support writes
+ok 4 - tool guard preserves read-only and scoped support writes
+  ---
+  duration_ms: 0.3845
+  type: 'test'
+  ...
+# Subtest: pre-spawn denies unvalidated, disallowed, and over-quota requests
+ok 5 - pre-spawn denies unvalidated, disallowed, and over-quota requests
+  ---
+  duration_ms: 1.3006
+  type: 'test'
+  ...
+# Subtest: main tasks unaffected; unapproved nested roles rejected
+ok 6 - main tasks unaffected; unapproved nested roles rejected
+  ---
+  duration_ms: 0.1875
+  type: 'test'
+  ...
+# Subtest: child cannot mutate without validated prompt and proper boundary
+ok 7 - child cannot mutate without validated prompt and proper boundary
+  ---
+  duration_ms: 0.9235
+  type: 'test'
+  ...
+# Subtest: support write requires existing baseline reference
+ok 8 - support write requires existing baseline reference
+  ---
+  duration_ms: 0.2268
+  type: 'test'
+  ...
+# Subtest: separate session ledgers do not share quota
+ok 9 - separate session ledgers do not share quota
+  ---
+  duration_ms: 0.3708
+  type: 'test'
+  ...
+# Subtest: terminal status with mismatched parent tool call cannot release slot
+ok 10 - terminal status with mismatched parent tool call cannot release slot
+  ---
+  duration_ms: 0.3837
+  type: 'test'
+  ...
+# Subtest: revive and completed nested turns cannot reuse previous write/read authority
+ok 11 - revive and completed nested turns cannot reuse previous write/read authority
+  ---
+  duration_ms: 0.3457
+  type: 'test'
+  ...
+# Subtest: parent receives true runtime identity before composing task prompt
+ok 12 - parent receives true runtime identity before composing task prompt
+  ---
+  duration_ms: 0.1155
+  type: 'test'
+  ...
+# Subtest: native OMP built-in tool lists must not be passed as task.tools
+ok 13 - native OMP built-in tool lists must not be passed as task.tools
+  ---
+  duration_ms: 0.4591
+  type: 'test'
+  ...
+# Subtest: built-in read access is specified in OMP agent profiles, not task invocation
+ok 14 - built-in read access is specified in OMP agent profiles, not task invocation
+  ---
+  duration_ms: 0.4189
+  type: 'test'
+  ...
+# Subtest: pre-spawn rejects an unprefixed or collision-renamed OMP id
+ok 15 - pre-spawn rejects an unprefixed or collision-renamed OMP id
+  ---
+  duration_ms: 0.3524
+  type: 'test'
+  ...
+# Subtest: support path preparation refuses symlink ancestors without writing outside project
+ok 16 - support path preparation refuses symlink ancestors without writing outside project # SKIP symlink requires platform privileges
+  ---
+  duration_ms: 4.4414
+  type: 'test'
+  ...
+# Subtest: support root and file-level symlinks are rejected while plain support writes pass
+ok 17 - support root and file-level symlinks are rejected while plain support writes pass # SKIP symlink requires platform privileges
+  ---
+  duration_ms: 14.3862
+  type: 'test'
+  ...
+# Subtest: pre-spawn refuses symlinked support directory
+ok 18 - pre-spawn refuses symlinked support directory # SKIP symlink requires platform privileges
+  ---
+  duration_ms: 4.0508
+  type: 'test'
+  ...
+# Subtest: pre-launch task failure frees reserved slot and allows another spawn
+ok 19 - pre-launch task failure frees reserved slot and allows another spawn
+  ---
+  duration_ms: 0.403
+  type: 'test'
+  ...
+# Subtest: unknown failures, running async jobs, unrelated calls and active children never free a slot
+ok 20 - unknown failures, running async jobs, unrelated calls and active children never free a slot
+  ---
+  duration_ms: 0.2144
+  type: 'test'
+  ...
+# Subtest: batch failure reconciles only failed exact child ids
+ok 21 - batch failure reconciles only failed exact child ids
+  ---
+  duration_ms: 0.195
+  type: 'test'
+  ...
+# Subtest: parent tool_result listener reconciles a failed pre-launch reservation
+ok 22 - parent tool_result listener reconciles a failed pre-launch reservation
+  ---
+  duration_ms: 0.4722
+  type: 'test'
+  ...
+# Subtest: failed native preflight revokes only matching unconsumed authorization
+ok 23 - failed native preflight revokes only matching unconsumed authorization
+  ---
+  duration_ms: 0.1044
+  type: 'test'
+  ...
+# Subtest: implementer can spawn explorer and read-only worker with one shared two-slot budget
+ok 24 - implementer can spawn explorer and read-only worker with one shared two-slot budget
+  ---
+  duration_ms: 127.5396
+  type: 'test'
+  ...
+# Subtest: implementer child role mismatch denied before spawn and reviewer cannot spawn worker
+ok 25 - implementer child role mismatch denied before spawn and reviewer cannot spawn worker
+  ---
+  duration_ms: 36.7405
+  type: 'test'
+  ...
+# Subtest: read-only nested worker independently reads context and rejects writes/unsafe shell
+ok 26 - read-only nested worker independently reads context and rejects writes/unsafe shell
+  ---
+  duration_ms: 0.6742
+  type: 'test'
+  ...
+# Subtest: nested worker production requires actual current orchestrator approval and exact paths
+ok 27 - nested worker production requires actual current orchestrator approval and exact paths
+  ---
+  duration_ms: 549.5037
+  type: 'test'
+  ...
+# Subtest: production worker rejects unsupported evidence, missing authorization, and unapproved scope
+ok 28 - production worker rejects unsupported evidence, missing authorization, and unapproved scope
+  ---
+  duration_ms: 0.3512
+  type: 'test'
+  ...
+# Subtest: task.batch wraps even one nested child with shared context
+ok 29 - task.batch wraps even one nested child with shared context
+  ---
+  duration_ms: 0.2453
+  type: 'test'
+  ...
+# Subtest: missing tasks, missing context and legacy flat nested calls fail before native task parser
+ok 30 - missing tasks, missing context and legacy flat nested calls fail before native task parser
+  ---
+  duration_ms: 0.1933
+  type: 'test'
+  ...
+# Subtest: batch supports multiple children with a shared quota of two
+ok 31 - batch supports multiple children with a shared quota of two
+  ---
+  duration_ms: 0.2065
+  type: 'test'
+  ...
+# Subtest: batch item requires solutionSpace and still denies task.tools
+ok 32 - batch item requires solutionSpace and still denies task.tools
+  ---
+  duration_ms: 0.135
+  type: 'test'
+  ...
+# Subtest: CR-012: nested support record is persisted before directory exposure
+ok 33 - CR-012: nested support record is persisted before directory exposure
+  ---
+  duration_ms: 489.6385
+  type: 'test'
+  ...
+# Subtest: CR-012: record persistence failure refuses before creating the support directory
+ok 34 - CR-012: record persistence failure refuses before creating the support directory
+  ---
+  duration_ms: 943.4129
+  type: 'test'
+  ...
+# Subtest: CR-012: nested child cannot write the sibling delegation record
+ok 35 - CR-012: nested child cannot write the sibling delegation record
+  ---
+  duration_ms: 488.6606
+  type: 'test'
+  ...
+# Subtest: CR-012: terminal, failed task, pre-start veto and shutdown finish records and keep non-empty outputs
+ok 36 - CR-012: terminal, failed task, pre-start veto and shutdown finish records and keep non-empty outputs
+  ---
+  duration_ms: 3479.871
+  type: 'test'
+  ...
+# Subtest: CR-012: managed and unmanaged parent identities are recorded without prompt trust
+ok 37 - CR-012: managed and unmanaged parent identities are recorded without prompt trust
+  ---
+  duration_ms: 1529.6844
+  type: 'test'
+  ...
+# Subtest: CR-016: ambiguous errors and async acknowledgements retain active support and its write authority
+ok 38 - CR-016: ambiguous errors and async acknowledgements retain active support and its write authority
+  ---
+  duration_ms: 506.8719
+  type: 'test'
+  ...
+# Subtest: CR-016: correlated failed result finishes started support and revokes its old envelope
+ok 39 - CR-016: correlated failed result finishes started support and revokes its old envelope
+  ---
+  duration_ms: 624.5796
+  type: 'test'
+  ...
+# Subtest: CR-016: missing, forged, changed and finished records cannot authorize support writes
+ok 40 - CR-016: missing, forged, changed and finished records cannot authorize support writes
+  ---
+  duration_ms: 595.7048
+  type: 'test'
+  ...
+# Subtest: CR-016: uncorrelated background launch failure finishes reserved sibling but retains started support
+ok 41 - CR-016: uncorrelated background launch failure finishes reserved sibling but retains started support
+  ---
+  duration_ms: 1095.3934
+  type: 'test'
+  ...
+1..41
+# tests 41
+# suites 0
+# pass 38
+# fail 0
+# cancelled 0
+# skipped 3
+# todo 0
+# duration_ms 10622.2382
+
+# exit=0

@@ -1,0 +1,11 @@
+preimage dd6d63321e4d65695088e21867c6b782dee1d9f94f928d950daac59dfce57858 blob(HEAD) .agents/tests/test_s_native_correction_host.mjs
+unchanged vs HEAD: .agents/tests/test_s_native_correction_host.mjs
+preimage 59f46f689f76646d754292af590511184481c58b6da9489de562a3946353fa0e blob(HEAD) .agents/tests/test_knowledge_return_correction.py
+unchanged vs HEAD: .agents/tests/test_knowledge_return_correction.py
+preimage 54851aabbb39ac20769811853a9bc92da5a86588a3c73204e661dd531fa62816 blob(HEAD) .agents/tests/test_knowledge_return_correction_lifecycle.py
+unchanged vs HEAD: .agents/tests/test_knowledge_return_correction_lifecycle.py
+$ git rm -q -- .agents/tests/test_s_native_correction_host.mjs .agents/tests/test_knowledge_return_correction.py .agents/tests/test_knowledge_return_correction_lifecycle.py
+exit=0
+D  .agents/tests/test_knowledge_return_correction.py
+D  .agents/tests/test_knowledge_return_correction_lifecycle.py
+D  .agents/tests/test_s_native_correction_host.mjs

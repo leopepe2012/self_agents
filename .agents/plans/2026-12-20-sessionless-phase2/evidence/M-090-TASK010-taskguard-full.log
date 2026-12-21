@@ -1,0 +1,37 @@
+TASK-010 full task_guard regression; HEAD 626e1caed4cdcad26ff729f31827c546ad1aef0a + working tree
+not ok 2 - W01b durable stop fence refuses task claim and protected direct writes
+not ok 34 - CR-001: coordination progress grants are reusable and deny source, runtime and other packages
+not ok 35 - CR-001: create_workflow revokes coordination grants, rejects live DIRECT grants and replaces stale revisions
+not ok 39 - CR-001: duplicate workflow IDs across linked roots and incomplete inventory are denied between hooks
+not ok 42 - CR-001: managed coordination accepts own single claimed attempt for outstanding boundary and expected review
+not ok 43 - CR-001: managed coordination refuses unmatched boundary, second attempt, lock, stop fence, pending effect and foreign workflow attempt without change
+not ok 60 - p2-v016: a valid main batch with LF TARGETS lines is admitted without grant, UI or marker
+not ok 61 - p2-v016: worker and planner declarations are admitted for their own path kinds
+not ok 63 - p2-v016: declared files bind role-correct pinned files; everything else is refused
+not ok 64 - p2-v016: a CRLF TARGETS line parses without a stray carriage return
+not ok 65 - p2-v016: a TARGETS glob binds the files that exist at dispatch, not later matches
+not ok 66 - p2-v016: the binding is main's declaration from tool_call; later task text and a child redeclaration change nothing
+not ok 67 - p2-v016: a swapped session or an unstarted child id inherits no declared target
+not ok 68 - p2-v016: a terminal child loses its declared targets (late write)
+not ok 69 - p2-v016: a live non-terminal workflow refuses an external writer batch
+not ok 70 - p2-v016: the legacy DIRECT_SCOPE marker is no substitute for a TARGETS line
+not ok 71 - p2-v016: the whole batch is refused for a writer without a TARGETS line
+not ok 72 - p2-v016: the whole batch is refused for two identical TARGETS lines
+not ok 73 - p2-v016: the whole batch is refused for a trailing comma
+not ok 74 - p2-v016: the whole batch is refused for an empty TARGETS list
+not ok 75 - p2-v016: the whole batch is refused for a ../escape.py path
+not ok 76 - p2-v016: the whole batch is refused for an absolute path outside the checkout
+not ok 77 - p2-v016: the whole batch is refused for a runtime path
+not ok 78 - p2-v016: the whole batch is refused for a tester targeting production src/a.py
+not ok 79 - p2-v016: the whole batch is refused for a tester targeting the src/**.py glob
+not ok 80 - p2-v016: the whole batch is refused for a tester targeting the unmatched glob src/missing*.py
+not ok 81 - p2-v016: the whole batch is refused for an implementer targeting the unmatched glob src/missing*.py
+not ok 82 - p2-v016: the whole batch is refused for an implementer targeting a test file
+not ok 83 - p2-v016: the whole batch is refused for a planner targeting production src/a.py
+not ok 84 - p2-v016: authorize_scope is neither a registered tool nor a guard operation
+not ok 85 - p2-v017: verify_scope is neither a registered tool nor a guard operation
+not ok 86 - p2-v017: a tester admitted by TARGETS runs bounded test commands through bash
+not ok 87 - p2-v017: an admitted tester keeps bridge denial and cannot widen its writes through the test route
+# tests 89
+# pass 56
+# fail 33

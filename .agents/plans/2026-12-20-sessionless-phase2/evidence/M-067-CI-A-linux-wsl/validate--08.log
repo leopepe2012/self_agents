@@ -1,0 +1,79 @@
+# job=validate step=8 name=Test active recovery and publication
+# run:
+python -m unittest discover -s .agents/tests -p "test_knowledge_recovery.py" -v
+python -m unittest discover -s .agents/tests -p "test_knowledge_crash_recovery.py" -v
+python -m unittest discover -s .agents/tests -p "test_knowledge_round2.py" -v
+python -m unittest discover -s .agents/tests -p "test_runtime_state_publication.py" -v
+
+# ---
+test_p1_v007_blocked_refusal_resumes_without_charging_and_refusal_persists (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_blocked_refusal_resumes_without_charging_and_refusal_persists) ... ok
+test_p1_v007_pending_pre_refusal_publishes_blocked (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_pending_pre_refusal_publishes_blocked) ... ok
+test_p1_v007_publication_refuses_changed_evidence_and_retains_state (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_publication_refuses_changed_evidence_and_retains_state) ... ok
+test_p1_v007_refusal_evidence_cannot_publish_tests_passed_or_mix_recovery_resolution (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_refusal_evidence_cannot_publish_tests_passed_or_mix_recovery_resolution) ... ok
+test_p1_v007_stale_and_altered_publication_lock_not_excluded (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_stale_and_altered_publication_lock_not_excluded) ... ok
+test_p1_v007_state_and_evidence_uncertainty_matrix (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_state_and_evidence_uncertainty_matrix) ... ok
+test_p1_v007_uncertainty_precedes_refusal_and_own_lock_is_excluded (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_uncertainty_precedes_refusal_and_own_lock_is_excluded) ... ok
+test_legacy_index_routes_only_to_original_evidence_reconciliation (test_knowledge_recovery.IndexedReturnRoutingTests.test_legacy_index_routes_only_to_original_evidence_reconciliation) ... ok
+test_cr010_inventory_historical_audit_failure_warning_alone_is_settled (inventory_cr010_vectors.InventoryPolicyTests.test_cr010_inventory_historical_audit_failure_warning_alone_is_settled) ... ok
+test_cr010_inventory_ignores_known_dirs_and_unknown_dir_breaks_completeness (inventory_cr010_vectors.InventoryPolicyTests.test_cr010_inventory_ignores_known_dirs_and_unknown_dir_breaks_completeness) ... ok
+test_cr010_inventory_malformed_state_is_incomplete_and_unsettled (inventory_cr010_vectors.InventoryPolicyTests.test_cr010_inventory_malformed_state_is_incomplete_and_unsettled) ... ok
+test_cr010_inventory_warning_plus_live_controls_is_unsettled (inventory_cr010_vectors.InventoryPolicyTests.test_cr010_inventory_warning_plus_live_controls_is_unsettled) ... ok
+test_cr010_legacy_owner_lifecycle_historical_audit_only (inventory_cr010_vectors.LegacyOwnerHistoricalTests.test_cr010_legacy_owner_lifecycle_historical_audit_only) ... ok
+test_cr010_mismatched_owner_rejected (inventory_cr010_vectors.LegacyOwnerHistoricalTests.test_cr010_mismatched_owner_rejected) ... ok
+test_cr010_retained_cancel_owner_epoch_mismatch_rejected (inventory_cr010_vectors.LegacyOwnerHistoricalTests.test_cr010_retained_cancel_owner_epoch_mismatch_rejected) ... ok
+test_historical_pointer_needs_no_git_but_checks_hash (test_knowledge_recovery.RecoveryTests.test_historical_pointer_needs_no_git_but_checks_hash) ... ok
+test_native_lifecycle_correlates_exact_claim_and_child (test_knowledge_recovery.RecoveryTests.test_native_lifecycle_correlates_exact_claim_and_child) ... ok
+test_no_start_rejects_unknown_execution (test_knowledge_recovery.RecoveryTests.test_no_start_rejects_unknown_execution) ... ok
+test_no_start_requires_outstanding (test_knowledge_recovery.RecoveryTests.test_no_start_requires_outstanding) ... ok
+test_outstanding_blocks_committed_lease_recovery (test_knowledge_recovery.RecoveryTests.test_outstanding_blocks_committed_lease_recovery) ... ok
+test_p1_v007_partial_diagnostic_binds_exact_boundary_claim_lifecycle_and_changed_paths (test_knowledge_recovery.RecoveryTests.test_p1_v007_partial_diagnostic_binds_exact_boundary_claim_lifecycle_and_changed_paths)
+VP-002: a recorded partial mutation authorizes only its own retained delta, never a substitute. ... ok
+test_recover_requires_matching_committed_boundary (test_knowledge_recovery.RecoveryTests.test_recover_requires_matching_committed_boundary) ... ok
+test_overwritten_canonical_report_resolves_to_retained_snapshot (test_knowledge_recovery.RetainedArtifactSnapshotTests.test_overwritten_canonical_report_resolves_to_retained_snapshot) ... ok
+test_tampered_or_misnamed_snapshot_is_refused (test_knowledge_recovery.RetainedArtifactSnapshotTests.test_tampered_or_misnamed_snapshot_is_refused) ... ok
+test_p1_v004_substituted_child_or_changed_digest_is_rejected (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v004_substituted_child_or_changed_digest_is_rejected) ... ok
+test_p1_v004_unbound_unknown_execution_cannot_certify_a_return (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v004_unbound_unknown_execution_cannot_certify_a_return) ... ok
+test_p1_v007_cleanup_pending_replacement_arm_and_claim_clean_before_admission (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v007_cleanup_pending_replacement_arm_and_claim_clean_before_admission) ... ok
+test_p1_v007_cleanup_pending_replay_removes_exact_markers_and_inspect_stays_readonly (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v007_cleanup_pending_replay_removes_exact_markers_and_inspect_stays_readonly) ... ok
+test_p1_v007_interrupted_retires_only_its_attempt_and_replacement_keeps_late_callback_original (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v007_interrupted_retires_only_its_attempt_and_replacement_keeps_late_callback_original) ... ERROR
+test_p1_v008_delegated_handback_race_rolls_back_first_path_preserving_concurrent_edit (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v008_delegated_handback_race_rolls_back_first_path_preserving_concurrent_edit) ... ok
+test_p1_v008_delegated_handback_rejects_parent_conflict_and_out_of_scope_delta (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v008_delegated_handback_rejects_parent_conflict_and_out_of_scope_delta) ... ok
+test_p1_v008_delegated_handback_rejects_unrepresentable_worker_chmod_and_parent_mode_change (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v008_delegated_handback_rejects_unrepresentable_worker_chmod_and_parent_mode_change) ... FAIL
+test_p1_v008_nested_delegated_writer_handback_preserves_parent_workspace_and_branch (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v008_nested_delegated_writer_handback_preserves_parent_workspace_and_branch) ... ok
+
+======================================================================
+ERROR: test_p1_v007_interrupted_retires_only_its_attempt_and_replacement_keeps_late_callback_original (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v007_interrupted_retires_only_its_attempt_and_replacement_keeps_late_callback_original)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_recovery.py", line 861, in test_p1_v007_interrupted_retires_only_its_attempt_and_replacement_keeps_late_callback_original
+    started = drive_omp_hook(root, main_session, lifecycle={
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/tests/test_runtime_state_publication.py", line 231, in drive_omp_hook
+    proc = subprocess.run(
+           ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/subprocess.py", line 548, in run
+    with Popen(*popenargs, **kwargs) as process:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/subprocess.py", line 1026, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+  File "/usr/lib/python3.12/subprocess.py", line 1955, in _execute_child
+    raise child_exception_type(errno_num, err_msg, err_filename)
+FileNotFoundError: [Errno 2] No such file or directory: 'node'
+
+======================================================================
+FAIL: test_p1_v008_delegated_handback_rejects_unrepresentable_worker_chmod_and_parent_mode_change (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v008_delegated_handback_rejects_unrepresentable_worker_chmod_and_parent_mode_change)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_recovery.py", line 787, in test_p1_v008_delegated_handback_rejects_unrepresentable_worker_chmod_and_parent_mode_change
+    self.assertEqual(mode_rejected["disposition"], "rejected")
+AssertionError: 'integrated' != 'rejected'
+- integrated
++ rejected
+
+
+----------------------------------------------------------------------
+Ran 33 tests in 20.791s
+
+FAILED (failures=1, errors=1)
+
+# exit=1

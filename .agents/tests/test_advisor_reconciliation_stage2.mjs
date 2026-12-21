@@ -81,6 +81,7 @@ test('single reviewer event is bound to one read-only checkpoint receipt', t => 
   const first = run(['reconcile', ...f.args]);
   assert.equal(first.status, 'reconciled');
   const ledger = loadLedger(f.root, f.workflowId);
+  assert.equal(ledger.mode, 'checkpoint', 'the receipt lives in a checkpoint-mode ledger');
   assert.equal(ledger.pending_review.state, 'acknowledged');
   assert.equal(ledger.checkpoint.reconciliation.invocation_key, ledger.pending_review.invocation_key);
   assert.equal(ledger.pending_review.review_cycle, 1);
@@ -91,6 +92,20 @@ test('single reviewer event is bound to one read-only checkpoint receipt', t => 
   assert.equal(result.status, 'pass', JSON.stringify(result));
   assert(result.coverage_warnings.includes('session_lineage_unverified'));
   assert.deepEqual(fs.readFileSync(f.ledgerFile), before, 'check must be read-only');
+});
+
+test('checkpoint requires a checkpoint-mode runtime: retired observe and enforce modes are not honored by check', t => {
+  for (const retired of ['observe', 'enforce']) {
+    const f = fixture(t);
+    f.runtime.execution.advisor_reconciliation.mode = retired;
+    f.saveRuntime();
+    f.lifecycle();
+    saveLedger(f.root, f.ledger);
+    let result = null;
+    try { result = run(['check', ...f.args]); } catch (error) { result = { threw: error.message }; }
+    assert(result.threw || (result.status !== 'pass' && result.mode !== retired),
+      `${retired} must be refused, not evaluated as an enrolled mode: ${JSON.stringify(result)}`);
+  }
 });
 
 test('review cycle must advance beyond dispatch snapshot', t => {

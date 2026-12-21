@@ -12,28 +12,45 @@ class RuntimeIntegrationTests(unittest.TestCase):
     def test_legacy_is_untouched(self):
         self.assertEqual(advisor_reconciliation_errors(Path('.'), {'execution': {}}), [])
 
-    def test_observe_is_non_blocking_even_without_ledger(self):
-        state = {'workflow_id': 'WF_A', 'execution': {'advisor_reconciliation': {'mode': 'observe'}}}
-        self.assertEqual(advisor_reconciliation_errors(Path('.'), state), [])
-
-    def test_wrong_ledger_path_rejected(self):
-        state = {'workflow_id': 'WF_A', 'execution': {'advisor_reconciliation': {'mode': 'observe', 'ledger_ref': '/tmp/evil'}}}
+    def test_checkpoint_wrong_ledger_path_rejected(self):
+        state = {'workflow_id': 'WF_A', 'execution': {'advisor_reconciliation': {'mode': 'checkpoint', 'ledger_ref': '/tmp/evil'}}}
         self.assertIn('canonical', ' '.join(advisor_reconciliation_errors(Path('.'), state)))
 
-    def test_enforce_fails_closed(self):
-        state = {'workflow_id': 'WF_A', 'execution': {'advisor_reconciliation': {'mode': 'enforce'}}}
-        self.assertIn('explicit canonical', ' '.join(advisor_reconciliation_errors(Path('.'), state)))
-
-    def test_nonterminal_opt_in_does_not_block_workflow(self):
+    def test_checkpoint_is_the_only_mode_observe_and_enforce_are_retired(self):
+        # PRE-O-006 / P2-T1: only `checkpoint` or no enrollment remains. A retired mode is
+        # refused at every stage and by every entry, whether or not a canonical ledger is named.
         ref = '.agents/orchestration/runtime/WF_A-evidence/advisor-concerns.json'
-        state = {'workflow_id': 'WF_A', 'status': 'running', 'current_state': 'CODE_REVIEW',
-                 'execution': {'advisor_reconciliation': {'mode': 'enforce', 'ledger_ref': ref}}}
-        self.assertEqual(advisor_reconciliation_errors(Path('.'), state), [])
+        for mode in ('observe', 'enforce'):
+            for label, extra in (('no ledger', {}), ('canonical ledger', {'ledger_ref': ref})):
+                for stage, status, current in (('nonterminal', 'running', 'CODE_REVIEW'),
+                                               ('terminal', 'completed', 'COMPLETED')):
+                    with self.subTest(mode=mode, ledger=label, stage=stage):
+                        state = {'workflow_id': 'WF_A', 'status': status, 'current_state': current,
+                                 'execution': {'advisor_reconciliation': {'mode': mode, **extra}}}
+                        problems = advisor_reconciliation_errors(Path('.'), state)
+                        self.assertTrue(problems, f'{mode} must not be an accepted advisor mode')
+                        self.assertRegex(' '.join(problems), r'checkpoint')
 
-    def test_terminal_enforce_requires_a_valid_receipt(self):
+    def test_checkpoint_bootstrap_publishes_a_checkpoint_mode_ledger(self):
+        # The ledger a fresh enrollment publishes must itself say `checkpoint`, matching the
+        # runtime block that opted in (no hidden observe ledger).
+        ref = '.agents/orchestration/runtime/WF_A-evidence/advisor-concerns.json'
+        state = {'workflow_id': 'WF_A', 'workflow_name': 'wf_quick_update',
+                 'workflow_definition_version': 6, 'status': 'running',
+                 'current_state': 'QUICK_ANALYSIS', 'active_agent': 'req_analyzer',
+                 'history': [], 'previous_state': None,
+                 'metadata': {'raw_context': {'agent_outputs': []}},
+                 'execution': {'advisor_reconciliation': {'mode': 'checkpoint', 'ledger_ref': ref}}}
+        with tempfile.TemporaryDirectory() as temporary:
+            published = bootstrap_enrollment(Path(temporary), state)
+        ledgers = [item for item in published['files'] if item['ref'] == ref]
+        self.assertEqual(len(ledgers), 1)
+        self.assertEqual(json.loads(ledgers[0]['bytes'])['mode'], 'checkpoint')
+
+    def test_terminal_checkpoint_requires_a_valid_receipt(self):
         ref = '.agents/orchestration/runtime/WF_A-evidence/advisor-concerns.json'
         state = {'workflow_id': 'WF_A', 'status': 'completed', 'current_state': 'COMPLETED',
-                 'execution': {'advisor_reconciliation': {'mode': 'enforce', 'ledger_ref': ref}}}
+                 'execution': {'advisor_reconciliation': {'mode': 'checkpoint', 'ledger_ref': ref}}}
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             # Cannot complete while the shared deterministic engine is unavailable.
@@ -48,7 +65,7 @@ class RuntimeIntegrationTests(unittest.TestCase):
                 shutil.copyfile(source / name, scripts / name)
             problems = advisor_reconciliation_errors(root, state)
             self.assertTrue(problems)
-            self.assertIn('terminal reconciliation denied', ' '.join(problems))
+            self.assertRegex(' '.join(problems), r'terminal reconciliation')
 
     def test_checkpoint_requires_explicit_canonical_ledger(self):
         state = {'workflow_id': 'WF_A', 'execution': {'advisor_reconciliation': {'mode': 'checkpoint'}}}
@@ -86,8 +103,9 @@ class RuntimeIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaises(ValueError):
                 bootstrap_enrollment(Path(temporary), enforce)
-    def test_no_unsafe_workflow_id(self):
-        state = {'workflow_id': '../escape', 'execution': {'advisor_reconciliation': {'mode': 'observe'}}}
+
+    def test_checkpoint_rejects_unsafe_workflow_id(self):
+        state = {'workflow_id': '../escape', 'execution': {'advisor_reconciliation': {'mode': 'checkpoint'}}}
         self.assertIn('safe ledger identity', ' '.join(advisor_reconciliation_errors(Path('.'), state)))
 
 

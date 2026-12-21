@@ -1,8 +1,8 @@
 """Small structural adapter for runtime validation; JS collector remains semantic authority.
 
 Batch B deliberately cannot certify real OMP session lineage or advisor settlement.
-Observe mode never blocks terminal runtime completion on absent/missing ledgers;
-unsupported enforce mode fails closed rather than claiming a zero-miss guarantee.
+`checkpoint` is the only advisor mode; an unenrolled workflow has no ledger. Retired
+`observe`/`enforce` records fail closed with no reader.
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def enrollment_errors(root, state, *, allow_pristine=False):
                 return ["advisor completion enrollment cannot be removed or mixed"]
             return []
         if (profile != PROFILE or state.get("workflow_definition_version") != 6
-                or state.get("workflow_name") not in DELIVERY or block.get("mode") not in ("checkpoint", "enforce")):
+                or state.get("workflow_name") not in DELIVERY or block.get("mode") != "checkpoint"):
             return ["unsupported or mixed advisor completion identity"]
         if block.get("ledger_ref") != f".agents/orchestration/runtime/{workflow}-evidence/advisor-concerns.json":
             return ["advisor completion requires canonical ledger"]
@@ -98,7 +98,7 @@ def bootstrap_enrollment(root, state):
     ref = enrollment_ref(workflow)
     source_ref = ref.replace("policy.json", "initial-state.json")
     initial_raw = canonical_bytes(state)
-    ledger = {"contract": "advisor-reconciliation/v1", "workflow_id": workflow, "mode": "observe",
+    ledger = {"contract": "advisor-reconciliation/v1", "workflow_id": workflow, "mode": "checkpoint",
               "inventory": {"attestation": "unverified", "sessions_root": None, "expected_dispatch_ids": [], "sessions": []},
               "scan": {"watermarks": {}, "issues": []}, "concerns": [],
               "checkpoint": {"status": "pending", "review_ref": None, "review_digest": None}}
@@ -128,9 +128,9 @@ def advisor_reconciliation_errors(root: Path, state: dict[str, Any], *, allow_pr
         return enrollment_errors(root, state, allow_pristine=allow_pristine)
     if not isinstance(checkpoint, dict):
         return ['execution.advisor_reconciliation must be an object']
-    mode = checkpoint.get('mode')
-    if mode not in ('observe', 'checkpoint', 'enforce'):
-        return ['execution.advisor_reconciliation.mode must be observe, checkpoint or enforce']
+    if checkpoint.get('mode') != 'checkpoint':
+        # Retired observe/enforce records have no reader at any stage.
+        return ['execution.advisor_reconciliation.mode must be checkpoint (observe and enforce are retired)']
     workflow_id = state.get('workflow_id')
     if not isinstance(workflow_id, str) or not workflow_id.isascii() or not workflow_id or \
        any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for c in workflow_id) or len(workflow_id) > 80:
@@ -142,41 +142,38 @@ def advisor_reconciliation_errors(root: Path, state: dict[str, Any], *, allow_pr
     enrollment = enrollment_errors(root, state, allow_pristine=allow_pristine)
     if enrollment:
         return enrollment
-    if mode in ('checkpoint', 'enforce'):
-        if ledger_ref != expected:
-            return [f'{mode} requires an explicit canonical ledger_ref']
-        if state.get('status') != 'completed' and state.get('current_state') != 'COMPLETED':
-            return []  # Nonterminal records may opt in without creating a false-green.
-        if checkpoint.get("completion_profile") == PROFILE:
-            return terminal_errors(root, state)
-        # Run the shared JS engine only for an opted-in terminal candidate.
-        # No shell, Windows child window hidden; no duplicate JSONL parser in Python.
-        script = root / '.agents' / 'scripts' / 'advisor-reconcile.mjs'
-        if not script.is_file():
-            return ['shared enforcement CLI unavailable']
-        try:
-            result = subprocess.run(
-                ['node', str(script), 'check', '--root', str(root), '--workflow-id', workflow_id],
-                cwd=root, shell=False, capture_output=True, text=True, timeout=20,
-                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return [f'shared enforcement check unavailable: {type(exc).__name__}']
-        if result.returncode != 0:
-            try:
-                report = json.loads(result.stdout)
-                reasons = (report.get('problems') or []) + (report.get('outstanding') or [])
-                return ['terminal reconciliation denied: ' + ', '.join(map(str, reasons[:8]))]
-            except (ValueError, AttributeError, TypeError):
-                return [f'terminal reconciliation check failed with exit {result.returncode}']
+    if ledger_ref != expected:
+        return ['checkpoint requires an explicit canonical ledger_ref']
+    if state.get('status') != 'completed' and state.get('current_state') != 'COMPLETED':
+        return []  # Nonterminal records may opt in without creating a false-green.
+    if checkpoint.get("completion_profile") == PROFILE:
+        return terminal_errors(root, state)
+    # Run the shared JS engine only for an opted-in terminal candidate.
+    # No shell, Windows child window hidden; no duplicate JSONL parser in Python.
+    script = root / '.agents' / 'scripts' / 'advisor-reconcile.mjs'
+    if not script.is_file():
+        return ['shared enforcement CLI unavailable']
+    try:
+        result = subprocess.run(
+            ['node', str(script), 'check', '--root', str(root), '--workflow-id', workflow_id],
+            cwd=root, shell=False, capture_output=True, text=True, timeout=20,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return [f'shared enforcement check unavailable: {type(exc).__name__}']
+    if result.returncode != 0:
         try:
             report = json.loads(result.stdout)
-        except ValueError:
-            return ['terminal reconciliation produced invalid verdict']
-        if report.get('status') != 'pass' or report.get('workflow_id') != workflow_id:
-            return ['terminal reconciliation did not return a verified pass']
-        return []
-    # Observe records are optional and advisory. Do not gate unrelated completion.
+            reasons = (report.get('problems') or []) + (report.get('outstanding') or [])
+            return ['terminal reconciliation denied: ' + ', '.join(map(str, reasons[:8]))]
+        except (ValueError, AttributeError, TypeError):
+            return [f'terminal reconciliation check failed with exit {result.returncode}']
+    try:
+        report = json.loads(result.stdout)
+    except ValueError:
+        return ['terminal reconciliation produced invalid verdict']
+    if report.get('status') != 'pass' or report.get('workflow_id') != workflow_id:
+        return ['terminal reconciliation did not return a verified pass']
     return []
 
 
@@ -251,26 +248,6 @@ def _report(raw):
     return value
 
 
-# --- Shared per-item debt evaluation (advisor A and S decisions) -------------
-# One definition of item identity, independent proof, exact user approval and
-# eligibility, so S debt never depends on advisor enrollment and A keeps its
-# own raw verdict, enrollment and stop behavior.
-ITEM_TYPES = ("unmet_test", "review_finding", "documentation", "comment", "environment_check")
-APPROVAL_CONTRACT = "knowledge-core-correction-approval/v1"
-ITEM_FIELDS = ("gate", "cycle", "boundary", "obligation_id", "category", "impact", "owner",
-               "revisit_condition", "proof")
-
-
-def _ineligible(message):
-    raise CheckError("correction_defer_ineligible", message)
-
-
-def item_key(workflow, item):
-    """Identity of one common item; must equal the lineage fold's key."""
-    return canonical_digest([workflow, item["gate"], item["cycle"], item["boundary"]["sha256"],
-                             item["obligation_id"], item["proof"]["sha256"]])
-
-
 def check_independent_proof(root, workflow, proofs, forbidden, *, historical=False):
     """Proof must be intact immutable evidence distinct from any decision or approval."""
     from knowledge_core import pointer
@@ -278,154 +255,6 @@ def check_independent_proof(root, workflow, proofs, forbidden, *, historical=Fal
         if proof in forbidden:
             raise ValueError("independent evidence cannot be a completion decision or approval")
         pointer(root, workflow, proof, json=False, historical=historical)
-
-
-def verify_approval(root, workflow, receipt, *, required, historical=False):
-    """Trusted verbatim user approval bound to the receipt minus `approval`.
-
-    Returns the approval record, or None when the receipt is expressly exempt.
-    """
-    from knowledge_core import pointer
-    pinned = receipt.get("approval")
-    if pinned is None:
-        if required:
-            raise CheckError("correction_approval_invalid", "Receipt requires recorded user approval")
-        return None
-    try:
-        value = pointer(root, workflow, pinned, historical=historical)
-    except CheckError as exc:
-        raise CheckError("correction_approval_invalid", str(exc)) from exc
-    subject = canonical_digest({k: v for k, v in receipt.items() if k != "approval"})
-    if (not isinstance(value, dict)
-            or set(value) != {"contract", "workflow_id", "request_id", "confirmed", "user_text", "subject_digest"}
-            or value["contract"] != APPROVAL_CONTRACT or value["workflow_id"] != workflow
-            or value["request_id"] != receipt.get("request_id") or value["confirmed"] is not True
-            or not isinstance(value["user_text"], str) or not value["user_text"].strip()
-            or value["subject_digest"] != subject):
-        raise CheckError("correction_approval_invalid",
-                         "Approval differs from the exact receipt or lacks the verbatim user response")
-    return value
-
-
-def evaluate_deferred_items(root, state, decision, *, historical=False):
-    """Validate every item of a `defer` decision; return the debt rows.
-
-    Eligibility needs an actual closed return at a deferrable gate, a real
-    shortfall of that boundary that is not blocking, intact independent proof
-    and the user's approval naming each obligation. Missing receipts alone
-    prove nothing. Raises `correction_defer_ineligible` on any failure.
-    """
-    from knowledge_core import closed
-    from knowledge_correction_lineage import DECISION_CONTRACT, is_pointer
-    workflow = state["workflow_id"]
-    k = state["execution"]["project_knowledge"]
-    data = decision.get("data") if isinstance(decision, dict) else None
-    if (not isinstance(decision, dict) or decision.get("contract") != DECISION_CONTRACT
-            or decision.get("kind") != "defer" or not isinstance(data, dict) or set(data) != {"items"}
-            or not isinstance(data["items"], list) or not data["items"]):
-        _ineligible("Defer decision requires a nonempty item list")
-    approval = verify_approval(root, workflow, decision, required=True, historical=historical)
-    records = closed(root, workflow, k, historical=historical)
-    forbidden = [decision["approval"]]
-    rows, seen = [], set()
-    for item in data["items"]:
-        if (not isinstance(item, dict) or set(item) != set(ITEM_FIELDS) or not isinstance(item["gate"], str)
-                or type(item["cycle"]) is not int or item["cycle"] < 0
-                or not is_pointer(item["boundary"]) or not is_pointer(item["proof"])
-                or any(not isinstance(item[f], str) or not item[f].strip()
-                       for f in ("obligation_id", "category", "impact", "owner", "revisit_condition"))):
-            _ineligible("Deferred item fields differ")
-        if item["category"] not in ITEM_TYPES:
-            _ineligible("Item category is not a deferrable obligation type")
-        key = item_key(workflow, item)
-        if key in seen:
-            _ineligible("Duplicate deferred item")
-        seen.add(key)
-        if item["obligation_id"] not in approval["user_text"]:
-            _ineligible("Approval does not explicitly cover obligation " + item["obligation_id"])
-        match = [(b, e) for b, e in records if e.get("boundary") == item["boundary"]]
-        if len(match) != 1:
-            _ineligible("Item boundary is not a closed dispatch of this workflow")
-        boundary, resolution = match[0]
-        if (boundary["state"] != item["gate"] or item["gate"] not in ("TESTING", "CODE_REVIEW")
-                or resolution.get("return") is None or resolution["outcome"] in ("not_started", "interrupted")
-                or ("cycle" in boundary and boundary["cycle"] != item["cycle"])):
-            _ineligible("Item gate, cycle or lifecycle is not an actual deferrable result")
-        try:
-            check_independent_proof(root, workflow, [item["proof"]],
-                                    [*forbidden, item["boundary"], resolution["return"]], historical=historical)
-        except (ValueError, CheckError) as exc:
-            _ineligible("Independent proof unavailable: " + str(exc))
-        from knowledge_result_lineage import committed_payload
-        from knowledge_stage_evidence import shortfalls
-        payload, issues = committed_payload(root, workflow, boundary, resolution, historical=historical)
-        if issues:
-            _ineligible("Committed return is not intact")
-        known = shortfalls(root, workflow, boundary, resolution, payload, historical=historical)["items"]
-        spec = known.get(item["obligation_id"])
-        if spec is None or spec["blocking"] or item["category"] not in spec["allowed"]:
-            _ineligible("Obligation is not an eligible nonblocking shortfall of that gate")
-        rows.append({**{f: item[f] for f in ITEM_FIELDS}, "key": key})
-    return rows
-
-
-def deferred_debt(root, state, *, historical=False, upto_entry=None):
-    """Re-evaluate every recorded defer decision; the rows must equal the projection.
-
-    The full projection is compared field by field, strictly typed and in order, so
-    an absent implied row, an extra row, a reorder or any changed field refuses even
-    when keys match; absence is legitimate only before any defer decision.
-    `upto_entry` keeps only decisions recorded before that history entry, for
-    replaying an earlier gate; that prefix is rederived and never compared with
-    the later full projection.
-    """
-    from knowledge_correction_lineage import read_chain
-    k = state["execution"]["project_knowledge"]
-    events, resolve = read_chain(root, state["workflow_id"], k, historical=historical)
-    rows = []
-    for event in events:
-        if event["kind"] != "defer" or (upto_entry is not None and event["stage_entry"] > upto_entry):
-            continue
-        for row in evaluate_deferred_items(root, state, resolve(event["payload"]), historical=historical):
-            if all(old["key"] != row["key"] for old in rows):
-                rows.append(row)
-    if upto_entry is None:
-        cached = k.get("deferred_obligations", [])
-        if not isinstance(cached, list) or canonical_digest(rows) != canonical_digest(cached):
-            _ineligible("Deferred obligation projection differs from re-evaluated decisions")
-    return rows
-
-
-def verify_deferred_report(root, state, debt, *, pin=None, historical=False):
-    """Final report shows each item in state order with its literal approval; returns its pin.
-
-    A retained `pin` replays the exact bytes shown at completion, not the live file.
-    """
-    from knowledge_core import pointer
-    ref = state.get("artifacts", {}).get("final_report")
-    if not isinstance(ref, str) or (pin is not None and pin.get("ref") != ref):
-        _ineligible("Deferred debt requires artifacts.final_report")
-    raw = evidence_bytes(root, ref, pin["sha256"] if pin is not None else None)
-    text = raw.decode("utf-8")
-    from knowledge_correction_lineage import read_chain
-    k = state["execution"]["project_knowledge"]
-    events, resolve = read_chain(root, state["workflow_id"], k, historical=historical)
-    approvals = {}
-    for event in events:
-        if event["kind"] == "defer":
-            decision = resolve(event["payload"])
-            text_value = pointer(root, state["workflow_id"], decision["approval"], historical=historical)["user_text"]
-            for item in decision["data"]["items"]:
-                approvals.setdefault(item_key(state["workflow_id"], item), text_value)
-    cursor = 0
-    for row in debt:
-        for part in (row["obligation_id"], row["impact"], row["owner"], row["revisit_condition"],
-                     approvals[row["key"]]):
-            position = text.find(part, cursor)
-            if position < 0:
-                _ineligible("Final report omits or reorders deferred item " + row["obligation_id"])
-            cursor = position
-    return {"ref": ref, "sha256": digest_bytes(raw)}
 
 
 def assessment_identity(value):

@@ -1,0 +1,22 @@
+Impl008Cfix + Impl009fix + TestPreFinalize check (parallel); HEAD f87004494c380c3aae571387bb43a5f8e5cce999 + working tree (revert test fixture edit in flight, excluded)
+compile exit=0
+## v012
+Ran 4 tests in 88.845s
+OK
+## git
+cat: /tmp/p2/m114-git.out: No such file or directory
+## pre
+Ran 8 tests in 267.262s
+OK
+## race
+Ran 8 tests in 180.868s
+OK
+## v006
+Ran 8 tests in 296.625s
+OK
+## v007
+Ran 9 tests in 303.084s
+OK
+## core
+Ran 59 tests in 15.257s
+OK

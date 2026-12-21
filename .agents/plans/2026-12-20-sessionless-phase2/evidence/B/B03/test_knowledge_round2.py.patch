@@ -1,0 +1,310 @@
+diff --git a/.agents/tests/test_knowledge_round2.py b/.agents/tests/test_knowledge_round2.py
+index 257f881..fb8ce73 100644
+--- a/.agents/tests/test_knowledge_round2.py
++++ b/.agents/tests/test_knowledge_round2.py
+@@ -1271,5 +1271,305 @@ class InventoryAuditBoundaryTests(unittest.TestCase):
+         self.assertTrue(any(row["warnings"] for row in audited["workflows"]), audited)
+ 
+ 
++class SessionlessSuccessorTests(unittest.TestCase):
++    """Phase 2 PRE (VP-008/VP-009, REQ-005): `successor` appends one user-decided head correction through the
++    host submit path; it is refused while the frontier is open, reverts a linked receipt in one CAS, stales
++    later uses through the open cutoff (repeated uses included) and rewinds to the earliest creator/use phase."""
++
++    # --- Pinned Phase 2 B command surface (design 5.1-5.4, plan CHG-009). Adjust names here only. ---
++    @staticmethod
++    def successor_payload(kind, target, reason, decision):
++        return {"kind": kind, "target": target, "reason": reason, "user_decision_ref": decision}
++
++    @staticmethod
++    def target(kind, ref):
++        return {"kind": kind, "ref": ref}
++
++    @staticmethod
++    def non_delivery_payload(attempt_id, reason_ref):
++        return {"attempt_id": attempt_id, "reason_ref": reason_ref}
++
++    def stale_seqs(self, result):
++        entries = result.get("stale")
++        self.assertIsInstance(entries, list, "successor must report stale[]")
++        return {entry["publication_seq"] if isinstance(entry, dict) else entry for entry in entries}
++
++    # Fact kinds the cutoff never stales (design 5.4: control, provenance, grant, user decision, budget).
++    UNSTALED_KINDS = frozenset({"control", "provenance", "grant", "user_decision", "decision", "budget"})
++
++    def decision(self, fx, text):
++        """user_decision_ref: an immutable put-evidence pointer quoting the user's decision."""
++        return serve(fx["root"], "put-evidence", {
++            "workflow_id": fx["workflow"], "name_hint": "p2-user-decision.md",
++            "content_text": f"User decision: {text}\n"})["result"]
++
++    def state(self, fx):
++        return json.loads((fx["root"] / fx["state_ref"]).read_bytes())
++
++    def knowledge(self, fx):
++        return self.state(fx)["execution"]["project_knowledge"]
++
++    def view(self, fx):
++        return serve(fx["root"], "inspect", {"workflow_id": fx["workflow"]})["result"]
++
++    def attempt(self, fx):
++        return next(row for row in self.view(fx)["attempts"] if row["attempt_id"] == fx["attempt_id"])
++
++    def receipt(self, fx):
++        entry = self.attempt(fx)
++        self.assertIsInstance(entry.get("receipt"), dict, "an integrated attempt must expose its receipt")
++        self.assertIn("receipt_id", entry["receipt"])
++        return entry["receipt"]
++
++    def request(self, fx, name, action, payload, *, revision=None):
++        if revision is None:
++            revision = self.view(fx)["revision"]
++        fx.setdefault("revisions", {})[name] = revision
++        return serve(fx["root"], "submit", {
++            "workflow_id": fx["workflow"], "expected_revision": revision,
++            "operation_id": f"{fx['workflow']}:p2-{name}", "action": action,
++            "payload": payload})["result"]
++
++    def submit(self, fx, name, action, payload):
++        try:
++            return self.request(fx, name, action, payload)
++        except operations.OperationError as error:
++            self.fail(f"Phase 2 behavior missing: {action!r} refused with "
++                      f"{getattr(error, 'code', None)}: {error}")
++
++    def replay(self, fx, name, action, payload):
++        return self.request(fx, name, action, payload, revision=fx["revisions"][name])
++
++    def refused(self, fx, name, action, payload, *, revision=None):
++        """Host refusal with no state, evidence, ref or index effect; an unsupported action is Phase 2 missing."""
++        if revision is None:
++            revision = self.view(fx)["revision"]
++        before = repo_bytes(fx["root"])
++        with self.assertRaises(operations.OperationError) as caught:
++            self.request(fx, name, action, payload, revision=revision)
++        if "supported action" in str(caught.exception):
++            self.fail(f"Phase 2 behavior missing: {action!r} is not a host action: {caught.exception}")
++        self.assertEqual(repo_bytes(fx["root"]), before, f"{name}: refusal must not mutate anything")
++        return caught.exception
++
++    def integrated(self):
++        """Implementer attempt with a real terminal return, frozen snapshot and integrated (pending) receipt."""
++        fx = _implementer_fixture(self)
++        fx["session"] = _child_session(self)
++        root, workspace, call, child = fx["root"], fx["workspace"], fx["call_id"], fx["child_id"]
++        event = {"tool_call_id": call, "index": 0, "role": "implementer",
++                 "child_id": child, "session_file": str(fx["session"])}
++        _native_event(fx, {"tool_call_id": call, "index": 0, "role": "implementer",
++                           "status": "admitted"}, reservation=fx["reservation"])
++        _native_event(fx, {**event, "status": "started"})
++        (workspace / fx["source"]).parent.mkdir(parents=True, exist_ok=True)
++        (workspace / fx["source"]).write_bytes(b"p2 integrated implementation bytes\n")
++        _native_event(fx, {**event, "status": "completed"})
++        frozen = self.attempt(fx).get("snapshot")
++        if frozen is None:
++            frozen = snapshot.freeze(root, {
++                "attempt_id": fx["attempt_id"], "path": str(workspace),
++                "branch_ref": _git(workspace, "symbolic-ref", "-q", "HEAD"),
++                "target_ref": fx["target_ref"], "base_oid": fx["workspace_base_oid"]})["snapshot"]
++        response = self.request(fx, "integrate", "reconcile-snapshot", {
++            "attempt_id": fx["attempt_id"], "oid": frozen["oid"],
++            "expected_old_oid": frozen["base_oid"], "decision": "integrate"})
++        self.assertEqual(response["result"]["disposition"], "integrated", response)
++        fx.update(integrated_oid=_git(root, "rev-parse", "HEAD"), base_oid=frozen["base_oid"],
++                  base_tree=_git(root, "rev-parse", frozen["base_oid"] + "^{tree}"))
++        self.assertEqual(fx["integrated_oid"], frozen["oid"])
++        return fx
++
++    def reached_pre(self):
++        fx = _plan_workspace(self)
++        _move_to_plan_review(self, fx)
++        _approve_plan(self, fx)
++        _bind_plan(self, fx)
++        _move_to_pre(self, fx)
++        return fx
++
++    def ledger(self, fx):
++        publications = self.knowledge(fx).get("publications")
++        self.assertIsInstance(publications, list,
++                              "Phase 2 behavior missing: append-only publications[] ledger in project_knowledge")
++        self.assertTrue(publications, "Phase 2 behavior missing: every writer state publishes a ledger group")
++        return publications
++
++    @staticmethod
++    def fact_ref(fact):
++        ref = fact["ref"]
++        return ref["ref"] if isinstance(ref, dict) else ref
++
++    def uses_of(self, publications, pointer):
++        """(first recognizing publication, later publications whose business facts reference the pointer)."""
++        wanted = pointer["ref"]
++        hits = [item for item in publications
++                if any(self.fact_ref(fact) == wanted for fact in item["facts"])]
++        self.assertTrue(hits, f"Phase 2 behavior missing: no publication recognizes {wanted}")
++        later = [item for item in hits[1:]
++                 if any(self.fact_ref(fact) == wanted and fact["kind"] not in self.UNSTALED_KINDS
++                        for fact in item["facts"])]
++        return hits[0], later
++
++    # ---- VP-008 (B8): frontier, linked revert, head rules ----
++
++    def test_p2_v008_revert_receipt_refused_while_frontier_open_then_reverts_once_when_closed(self):
++        fx = self.integrated()
++        root, workflow = fx["root"], fx["workflow"]
++        receipt = self.receipt(fx)
++        decision = self.decision(fx, "revert the integrated receipt")
++        payload = self.successor_payload(
++            "revert", self.target("receipt", receipt["receipt_id"]), "integrated delta is wrong", decision)
++
++        refusal = self.refused(fx, "revert-open", "successor", payload)
++        listed = f"{getattr(refusal, 'code', '')} {refusal} {getattr(refusal, 'details', '')}"
++        self.assertIn(fx["attempt_id"], listed,
++                      "an open-frontier refusal must list the work that has to close first")
++        self.assertEqual(_git(root, "rev-parse", "HEAD"), fx["integrated_oid"])
++
++        reason = serve(root, "put-evidence", {
++            "workflow_id": workflow, "name_hint": "p2-non-delivery-reason.md",
++            "content_text": "Return is wrong; keep the integrated delta and record non-delivery.\n"})["result"]
++        self.submit(fx, "non-delivery", "non-delivery", self.non_delivery_payload(fx["attempt_id"], reason))
++        self.assertEqual(_git(root, "rev-parse", "HEAD"), fx["integrated_oid"],
++                         "closing the frontier must not touch the integrated effect")
++
++        response = self.submit(fx, "revert", "successor", payload)
++        self.assertEqual(response["status"], "committed", response)
++        result = response["result"]
++        self.assertIsInstance(result.get("publication_seq"), int, "successor must report its publication_seq")
++        self.assertIn("stale", result)
++        self.assertIsInstance(result.get("git"), dict, "revert must report its Git disposition")
++        head = _git(root, "rev-parse", "HEAD")
++        self.assertNotEqual(head, fx["integrated_oid"])
++        self.assertEqual(_git(root, "rev-parse", head + "^{tree}"), fx["base_tree"],
++                         "the revert must restore the pre-integration tree")
++        self.assertFalse((root / fx["source"]).exists())
++        self.assertEqual((root / fx["dirty_rel"]).read_bytes(), fx["dirty_bytes"],
++                         "unrelated local edits must stay byte-identical")
++        settlement = self.attempt(fx).get("settlement")
++        self.assertIsInstance(settlement, dict, "a reverted receipt needs a recorded settlement")
++        self.assertEqual(settlement.get("kind"), "reverted")
++        self.assertEqual([item for item in self.view(fx)["blockers"]
++                          if str(item).startswith("integrated_debt")], [], "revert must close the debt")
++
++        commits = _git(root, "rev-list", "--count", "HEAD")
++        self.assertEqual(self.replay(fx, "revert", "successor", payload), response)
++        self.assertEqual(_git(root, "rev-parse", "HEAD"), head, "replay must never revert twice")
++        self.assertEqual(_git(root, "rev-list", "--count", "HEAD"), commits)
++
++    def test_p2_v008_successor_accepts_only_current_head_of_allowed_kinds_without_fork_cycle_or_replace(self):
++        fx = self.reached_pre()
++        root = fx["root"]
++        decision = self.decision(fx, "invalidate the sealed plan check")
++        head = self.target("evidence", fx["checked"])
++        approval_ref = self.state(fx)["approval"]["knowledge_approval_ref"]
++        unknown = self.target("evidence", {"ref": fx["folder"] + "never-sealed.json", "sha256": "0" * 64})
++        stale_revision = self.view(fx)["revision"]
++        refusals = (
++            ("replace", self.successor_payload("replace", head, "no replace command", decision)),
++            ("approval", self.successor_payload("invalidate", self.target("approval", approval_ref),
++                                                "approval is never a direct target", decision)),
++            ("unknown", self.successor_payload("invalidate", unknown, "not an effective head", decision)),
++            ("accept-evidence", self.successor_payload("accept-as-is", head,
++                                                       "accept-as-is is receipt only", decision)),
++            ("no-decision", {"kind": "invalidate", "target": head, "reason": "missing user decision"}),
++        )
++        for label, payload in refusals:
++            with self.subTest(refused=label):
++                self.refused(fx, "refuse-" + label, "successor", payload)
++
++        payload = self.successor_payload("invalidate", head, "plan check was wrong", decision)
++        response = self.submit(fx, "invalidate", "successor", payload)
++        self.assertEqual(response["status"], "committed", response)
++        self.assertEqual(self.replay(fx, "invalidate", "successor", payload), response)
++        # Revision CAS: the revision read before the correction is refused with no effect.
++        self.refused(fx, "cas-old-revision", "successor", payload, revision=stale_revision)
++
++        # Fork/cycle/replace of an already invalidated head: it is no longer the effective head.
++        again = self.successor_payload("invalidate", head, "second correction of the same head", decision)
++        self.refused(fx, "fork-same-head", "successor", again)
++        reverted = self.successor_payload("revert", head, "revert of an invalidated evidence head", decision)
++        self.refused(fx, "revert-stale-head", "successor", reverted)
++        self.assertEqual(self.state(fx)["approval"]["knowledge_approval_ref"], approval_ref,
++                         "successor must never edit approval directly")
++
++    # ---- VP-009 (B9): publication order, seal/use cutoff, rewind ----
++
++    def test_p2_v009_ledger_orders_publications_and_recognizes_seal_at_first_use_after_reload(self):
++        fx = self.reached_pre()
++        workflow = fx["workflow"]
++        publications = self.ledger(fx)
++        knowledge = self.knowledge(fx)
++        self.assertEqual(knowledge.get("projection_version"), 1)
++        seqs = [item["publication_seq"] for item in publications]
++        self.assertEqual(seqs, list(range(seqs[0], seqs[0] + len(seqs))), "publication_seq must be gapless")
++        self.assertEqual(knowledge.get("publication_seq"), seqs[-1])
++        operation_ids = [item["operation_id"] for item in publications]
++        expected = [f"{workflow}:plan-review", f"{workflow}:approve-complete",
++                    f"{workflow}:bind", f"{workflow}:approved"]
++        for operation_id in expected:
++            self.assertIn(operation_id, operation_ids)
++        positions = [operation_ids.index(operation_id) for operation_id in expected]
++        self.assertEqual(positions, sorted(positions), "ledger must keep CAS order")
++        first, later = self.uses_of(publications, fx["checked"])
++        self.assertEqual(first["operation_id"], f"{workflow}:plan-review",
++                         "an externally sealed evidence attaches to the first publication that recognizes it")
++        self.assertTrue(later, "the same evidence is used again by later publications; each use is recorded")
++        self.assertEqual(self.view(fx).get("publication_seq"), seqs[-1],
++                         "inspect must read the same projection after reload")
++
++    def test_p2_v009_invalidating_repeatedly_used_evidence_stales_every_use_and_rewinds_to_creator(self):
++        fx = self.reached_pre()
++        publications = copy.deepcopy(self.ledger(fx))
++        first, later = self.uses_of(publications, fx["checked"])
++        self.assertTrue(later)
++        decision = self.decision(fx, "invalidate the sealed plan check")
++        payload = self.successor_payload(
++            "invalidate", self.target("evidence", fx["checked"]), "plan check was wrong", decision)
++        response = self.submit(fx, "invalidate-used", "successor", payload)
++        self.assertEqual(response["status"], "committed", response)
++        result = response["result"]
++        correction_seq = result.get("publication_seq")
++        self.assertEqual(correction_seq, publications[-1]["publication_seq"] + 1)
++        stale = self.stale_seqs(result)
++        for use in later:
++            self.assertIn(use["publication_seq"], stale, "every later use inside the open cutoff is stale")
++        self.assertNotIn(correction_seq, stale, "the correction group is never stale")
++        self.assertNotIn(first["publication_seq"], stale, "the target's own seq is invalidated, not stale")
++        self.assertEqual(result.get("rewind_to"), first["phase"],
++                         "rewind goes to the earliest of creator phase and stale-use phases")
++        state = self.state(fx)
++        self.assertEqual(state["current_state"], result["rewind_to"])
++        self.assertEqual(state["history"][-1]["event"], "successor-rewind")
++        after = self.ledger(fx)
++        self.assertEqual(after[:len(publications)], publications, "provenance and history are append-only")
++        correction = after[-1]
++        self.assertEqual(correction["publication_seq"], correction_seq)
++        self.assertIn(decision["ref"], {self.fact_ref(fact) for fact in correction["facts"]},
++                      "the user decision lives in the correction group and is never stale")
++        self.assertEqual(self.replay(fx, "invalidate-used", "successor", payload), response)
++        self.assertEqual(len(self.ledger(fx)), len(after), "replay must not append another publication")
++
++    def test_p2_v009_invalidating_evidence_without_later_use_still_rewinds_to_creator_phase(self):
++        fx = self.reached_pre()
++        publications = copy.deepcopy(self.ledger(fx))
++        first, later = self.uses_of(publications, fx["baseline"])
++        self.assertEqual(later, [], "the bind baseline has no later business use")
++        self.assertNotEqual(first["phase"], "PRE_IMPLEMENT_TESTING",
++                            "fixture precondition: the creator phase is earlier than the current phase")
++        decision = self.decision(fx, "invalidate the bind baseline")
++        payload = self.successor_payload(
++            "invalidate", self.target("evidence", fx["baseline"]), "baseline was wrong", decision)
++        response = self.submit(fx, "invalidate-unused", "successor", payload)
++        self.assertEqual(response["status"], "committed", response)
++        result = response["result"]
++        self.assertEqual(self.stale_seqs(result), set(), "no use means nothing is stale")
++        self.assertEqual(result.get("rewind_to"), first["phase"],
++                         "the creator phase must be rebuilt even when the target had no use")
++        self.assertEqual(self.state(fx)["current_state"], first["phase"])
++        self.assertEqual(self.ledger(fx)[:len(publications)], publications)
++
++
+ if __name__ == "__main__":
+     unittest.main()

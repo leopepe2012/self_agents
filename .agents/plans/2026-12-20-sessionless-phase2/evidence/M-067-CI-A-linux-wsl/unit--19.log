@@ -1,0 +1,49 @@
+# job=unit step=19 name=Test PRE isolated tester dispatch preflight
+# run:
+python -m unittest discover -s .agents/tests -p "test_pre_partition_dispatch.py" -v
+# ---
+test_additional_untracked_worker_file_rejected (test_pre_partition_dispatch.PrePartitionDispatchTests.test_additional_untracked_worker_file_rejected) ... ok
+test_context_gate_missing_receipt_rejected (test_pre_partition_dispatch.PrePartitionDispatchTests.test_context_gate_missing_receipt_rejected) ... ok
+test_duplicate_worker_artifact_ref (test_pre_partition_dispatch.PrePartitionDispatchTests.test_duplicate_worker_artifact_ref) ... ok
+test_missing_dirty_file_from_worker (test_pre_partition_dispatch.PrePartitionDispatchTests.test_missing_dirty_file_from_worker) ... ok
+test_missing_inventory_origin (test_pre_partition_dispatch.PrePartitionDispatchTests.test_missing_inventory_origin) ... ok
+test_missing_obligation_worker_assignment_rejected (test_pre_partition_dispatch.PrePartitionDispatchTests.test_missing_obligation_worker_assignment_rejected) ... ok
+test_missing_worktree_root_rejected (test_pre_partition_dispatch.PrePartitionDispatchTests.test_missing_worktree_root_rejected) ... ok
+test_modified_worker_file_rejected (test_pre_partition_dispatch.PrePartitionDispatchTests.test_modified_worker_file_rejected) ... ok
+test_only_stage2_candidate_eligible (test_pre_partition_dispatch.PrePartitionDispatchTests.test_only_stage2_candidate_eligible) ... ok
+test_original_source_changed_after_capture (test_pre_partition_dispatch.PrePartitionDispatchTests.test_original_source_changed_after_capture) ... ok
+test_outside_approved_test_path_rejected (test_pre_partition_dispatch.PrePartitionDispatchTests.test_outside_approved_test_path_rejected) ... ok
+test_overlapping_workspace_roots (test_pre_partition_dispatch.PrePartitionDispatchTests.test_overlapping_workspace_roots) ... ok
+test_postflight_allows_exclusive_test_only_changes (test_pre_partition_dispatch.PrePartitionDispatchTests.test_postflight_allows_exclusive_test_only_changes) ... ok
+test_postflight_rejects_changed_write_scope (test_pre_partition_dispatch.PrePartitionDispatchTests.test_postflight_rejects_changed_write_scope) ... ok
+test_postflight_rejects_cross_worker_test_write (test_pre_partition_dispatch.PrePartitionDispatchTests.test_postflight_rejects_cross_worker_test_write) ... ok
+test_postflight_rejects_invalid_preflight (test_pre_partition_dispatch.PrePartitionDispatchTests.test_postflight_rejects_invalid_preflight) ... ok
+test_postflight_rejects_original_workspace_delta (test_pre_partition_dispatch.PrePartitionDispatchTests.test_postflight_rejects_original_workspace_delta) ... ok
+test_postflight_rejects_renamed_hardlink_between_workers (test_pre_partition_dispatch.PrePartitionDispatchTests.test_postflight_rejects_renamed_hardlink_between_workers) ... ok
+test_postflight_rejects_renamed_hardlink_to_original (test_pre_partition_dispatch.PrePartitionDispatchTests.test_postflight_rejects_renamed_hardlink_to_original) ... ok
+test_postflight_rejects_stale_plan_fingerprint (test_pre_partition_dispatch.PrePartitionDispatchTests.test_postflight_rejects_stale_plan_fingerprint) ... ok
+test_postflight_rejects_unfrozen_worker (test_pre_partition_dispatch.PrePartitionDispatchTests.test_postflight_rejects_unfrozen_worker) ... ok
+test_postflight_rejects_worker_production_edit (test_pre_partition_dispatch.PrePartitionDispatchTests.test_postflight_rejects_worker_production_edit) ... ok
+test_postflight_rejects_worker_symlink (test_pre_partition_dispatch.PrePartitionDispatchTests.test_postflight_rejects_worker_symlink) ... ok
+test_production_write_scope_not_allowed (test_pre_partition_dispatch.PrePartitionDispatchTests.test_production_write_scope_not_allowed) ... ok
+test_read_only_shared_resource_allowed (test_pre_partition_dispatch.PrePartitionDispatchTests.test_read_only_shared_resource_allowed) ... ok
+test_runtime_proof_cannot_be_omitted (test_pre_partition_dispatch.PrePartitionDispatchTests.test_runtime_proof_cannot_be_omitted) ... ok
+test_shared_hardlinks_rejected (test_pre_partition_dispatch.PrePartitionDispatchTests.test_shared_hardlinks_rejected) ... ok
+test_shared_mutable_database_without_namespace_rejected (test_pre_partition_dispatch.PrePartitionDispatchTests.test_shared_mutable_database_without_namespace_rejected) ... ok
+test_snapshot_does_not_claim_untracked_completeness (test_pre_partition_dispatch.PrePartitionDispatchTests.test_snapshot_does_not_claim_untracked_completeness) ... ok
+test_stale_policy_revision_rejected (test_pre_partition_dispatch.PrePartitionDispatchTests.test_stale_policy_revision_rejected) ... ok
+test_symlinked_source_file_rejected (test_pre_partition_dispatch.PrePartitionDispatchTests.test_symlinked_source_file_rejected) ... ok
+test_tampered_inventory_fingerprint_rejected (test_pre_partition_dispatch.PrePartitionDispatchTests.test_tampered_inventory_fingerprint_rejected) ... ok
+test_unapproved_extra_obligation_rejected (test_pre_partition_dispatch.PrePartitionDispatchTests.test_unapproved_extra_obligation_rejected) ... ok
+test_unsafe_relative_path_rejected (test_pre_partition_dispatch.PrePartitionDispatchTests.test_unsafe_relative_path_rejected) ... ok
+test_unverified_provider_capability_forces_fallback (test_pre_partition_dispatch.PrePartitionDispatchTests.test_unverified_provider_capability_forces_fallback) ... ok
+test_valid_snapshot_but_still_not_dispatch_authority (test_pre_partition_dispatch.PrePartitionDispatchTests.test_valid_snapshot_but_still_not_dispatch_authority) ... ok
+test_worker_hardlinked_to_original_rejected (test_pre_partition_dispatch.PrePartitionDispatchTests.test_worker_hardlinked_to_original_rejected) ... ok
+test_write_ownership_collision_rejected (test_pre_partition_dispatch.PrePartitionDispatchTests.test_write_ownership_collision_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 38 tests in 0.148s
+
+OK
+
+# exit=0

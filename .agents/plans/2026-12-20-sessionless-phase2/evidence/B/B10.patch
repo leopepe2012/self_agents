@@ -1,0 +1,99 @@
+diff --git a/.agents/tests/test_contract_validators.py b/.agents/tests/test_contract_validators.py
+index cde6837..1c49e16 100644
+--- a/.agents/tests/test_contract_validators.py
++++ b/.agents/tests/test_contract_validators.py
+@@ -235,6 +235,7 @@ class ContractValidatorTests(unittest.TestCase):
+     # Đợt A (CHG-005/006): RECOVERY stays the one RUNTIME appendix until B replaces it; S, HARNESS and LEGACY are retired
+     # together with the earlier B and FLEX owners and must be neither present, required nor linked.
+     RECOVERY_APPENDIX = "RUNTIME_APPENDIX_RECOVERY.md"
++    RECOVERY_OWNER = "RUNTIME_RECOVERY_CORRECTION.md"
+     RETIRED_APPENDICES = ("RUNTIME_APPENDIX_B.md", "RUNTIME_APPENDIX_FLEX.md", "RUNTIME_APPENDIX_S.md",
+                           "RUNTIME_APPENDIX_HARNESS.md", "RUNTIME_APPENDIX_LEGACY.md")
+     ORCHESTRATOR_REL = ".agents/orchestration/ORCHESTRATOR.md"
+@@ -296,8 +297,9 @@ class ContractValidatorTests(unittest.TestCase):
+         return result.stdout.splitlines()
+ 
+     def test_default_load_path_keeps_pre_action_rules_and_pinned_owner_text(self) -> None:
+-        """PRE-O-005 / VP-003: general rules stay on the default path, RECOVERY keeps its generic restrictions,
+-        and the retired S, HARNESS and LEGACY appendices are neither present nor referenced."""
++        """PRE-O-005 / VP-003 and PRE-O-022 / VP-018: general rules stay on the default path, the B owner
++        RUNTIME_RECOVERY_CORRECTION.md keeps all three recovery restrictions, and the old RECOVERY, S, HARNESS and
++        LEGACY appendices are neither present nor referenced."""
+         default = self.normalized_contracts(REPO_ROOT, *self.DEFAULT_CORES)
+         general = (
+             ("approval: PRE retries reserved before plan approval", r"Reserve PRE retry IDs before plan approval"),
+@@ -315,9 +317,11 @@ class ContractValidatorTests(unittest.TestCase):
+             with self.subTest(rule=label):
+                 self.assertRegex(default, pattern, f"{label} must be readable on the default load path")
+ 
+-        # RECOVERY is the one RUNTIME appendix through Đợt A; its generic restrictions stay on A semantics.
+-        recovery = self.RECOVERY_APPENDIX
+-        self.assertTrue((REPO_ROOT / self.contract_rel(recovery)).is_file(), f"{recovery} must stay through Đợt A")
++        # Đợt B: RUNTIME_RECOVERY_CORRECTION.md replaces the old RECOVERY appendix and owns its three restrictions.
++        recovery = self.RECOVERY_OWNER
++        self.assertTrue((REPO_ROOT / self.contract_rel(recovery)).is_file(), f"{recovery} must own recovery text")
++        self.assertFalse((REPO_ROOT / self.contract_rel(self.RECOVERY_APPENDIX)).exists(),
++                         f"{self.RECOVERY_APPENDIX} must be absent after Đợt B")
+         for retired in self.RETIRED_APPENDICES:
+             with self.subTest(retired=retired):
+                 self.assertFalse((REPO_ROOT / self.contract_rel(retired)).exists(), f"{retired} is retired")
+diff --git a/.agents/tests/test_knowledge_default_activation.py b/.agents/tests/test_knowledge_default_activation.py
+index 7ab1aa5..2b7bf82 100644
+--- a/.agents/tests/test_knowledge_default_activation.py
++++ b/.agents/tests/test_knowledge_default_activation.py
+@@ -162,6 +162,26 @@ class DefaultActivationTests(unittest.TestCase):
+                 self.assertIn("canonical state reference",refused.stdout)
+                 self.cli(root,"validate_runtime_state.py","--state",ref,"--candidate-v6")
+ 
++    def b_cancel_surface(self,root,workflow,revision,name,payload,*,refused):
++        """PRE-O-022 / VP-010,VP-018: B `cancel(user_decision_ref)` through the existing host `submit` path.
++
++        Returns the host result when admitted. An unsupported action is missing Phase 2 behavior, not a refusal."""
++        operations=integration._knowledge_operations
++        ref=RUNTIME+workflow+".json"
++        before=(root/ref).read_bytes()
++        try:
++            response=integration._submit_request(root,workflow,revision,f"{workflow}:p2-{name}","cancel",payload)
++        except operations.OperationError as error:
++            if error.code=="invalid_request" and "supported action" in str(error):
++                self.fail("Phase 2 behavior missing: 'cancel' is not a supported submit action")
++            if not refused:
++                self.fail(f"cancel {name} must be admitted, refused with {error.code}: {error}")
++            self.assertEqual((root/ref).read_bytes(),before,f"refused cancel {name} must not mutate state")
++            return None
++        if refused:
++            self.fail(f"cancel {name} must be refused")
++        return response
++
+     def test_active_early_cancellation_has_real_transition_lineage(self):
+         ws=self.workspace()
+         root=ws.root
+@@ -179,9 +199,26 @@ class DefaultActivationTests(unittest.TestCase):
+                   "evidence":[state["execution"]["project_knowledge"]["policy"]]}
+         decision_ref=folder+"cancel.json"
+         pointer={"ref":decision_ref,"sha256":self.save(ws,decision_ref,decision)}
+-        _host_publish(root,ref,expected,"transition-publish",
+-                      {"event":"cancelled","target":"CANCELLED","decision":pointer})
++        # Ordinary transition cannot be used to reach CANCELLED: only the user-authorized `cancel` can.
++        bypass=None
++        try:
++            bypass=_host_publish(root,ref,expected,"transition-publish",
++                                 {"event":"cancelled","target":"CANCELLED","decision":pointer})
++        except integration._knowledge_operations.OperationError:
++            pass
++        self.assertIsNone(bypass,"Phase 2 behavior missing: ordinary transition-publish must not reach CANCELLED")
++        self.assertEqual(sha256((root/ref).read_bytes()),expected,"refused bypass must not mutate state")
++        # `cancel` without a retained user decision is refused and leaves the state untouched.
++        self.b_cancel_surface(root,workflow,expected,"cancel-no-consent",
++                              {"user_decision_ref":{"ref":folder+"missing-decision.md","sha256":"0"*64}},refused=True)
++        self.b_cancel_surface(root,workflow,expected,"cancel-forged-consent",{"user_decision_ref":pointer},refused=True)
++        consent=integration._host_request(root,"put-evidence",{
++            "workflow_id":workflow,"name_hint":"p2-user-cancel-decision.md",
++            "content_text":"User decision: cancel this workflow.\n"})["result"]
++        self.b_cancel_surface(root,workflow,expected,"cancel",{"user_decision_ref":consent},refused=False)
+         terminal=json.loads((root/ref).read_text(encoding="utf-8"))
++        self.assertEqual(terminal["current_state"],"CANCELLED")
++        self.assertIn(consent["sha256"],json.dumps(terminal),"cancellation lineage must carry the user decision")
+         integration.remove_git_dir(root/".git")  # Windows Git objects are read-only
+         self.cli(root,"validate_runtime_state.py","--state",ref)
+         self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","verify")

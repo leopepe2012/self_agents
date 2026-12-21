@@ -6,7 +6,11 @@
  * role should never need at runtime.
  */
 
-import { bridgeDenied, delegatedWorkspace, mapTargets } from "../../.agents/scripts/knowledge-core-task-guard.mjs";
+import { bridgeDenied, classifyMainEffect, classifyMcpToolName, delegatedWorkspace, mapTargets } from "../../.agents/scripts/knowledge-core-task-guard.mjs";
+
+// The MCP verb policy lives with main's effect classifier; this hook's role
+// checks and the nested guard consume the same classification.
+export { classifyMcpToolName };
 
 export const CANONICAL_READ_ONLY_ROLES = new Set([
   "thinker",
@@ -31,76 +35,6 @@ const FILE_MUTATION_TOOLS = new Set([
   "notebook_edit",
 ]);
 
-const MCP_READ_VERBS = new Set([
-  "callers",
-  "callees",
-  "check",
-  "compare",
-  "explore",
-  "fetch",
-  "files",
-  "find",
-  "get",
-  "impact",
-  "inspect",
-  "list",
-  "lookup",
-  "node",
-  "query",
-  "read",
-  "retrieve",
-  "search",
-  "status",
-  "view",
-]);
-
-const MCP_MUTATION_VERBS = new Set([
-  "accept",
-  "add",
-  "apply",
-  "approve",
-  "archive",
-  "assign",
-  "cancel",
-  "close",
-  "commit",
-  "create",
-  "decline",
-  "delete",
-  "draft",
-  "edit",
-  "grant",
-  "label",
-  "mark",
-  "merge",
-  "move",
-  "patch",
-  "post",
-  "publish",
-  "push",
-  "remove",
-  "rename",
-  "reopen",
-  "reply",
-  "request",
-  "resolve",
-  "respond",
-  "restore",
-  "revoke",
-  "send",
-  "set",
-  "share",
-  "star",
-  "submit",
-  "sync",
-  "trash",
-  "unresolve",
-  "unstar",
-  "update",
-  "upload",
-  "write",
-]);
-
 const SAFE_GIT_SUBCOMMANDS = new Set([
   "diff",
   "grep",
@@ -121,24 +55,6 @@ function extractXdDevice(input) {
   const path = String(input?.path ?? "").trim().toLowerCase();
   if (!path.startsWith("xd://")) return null;
   return path.slice("xd://".length);
-}
-
-export function classifyMcpToolName(toolName) {
-  const normalized = String(toolName ?? "").trim().toLowerCase();
-  if (!normalized.startsWith("mcp__")) return "not_mcp";
-
-  const words = normalized
-    .slice("mcp__".length)
-    .split(/[_-]+/)
-    .filter(Boolean);
-
-  if (!words.length) return "unknown";
-
-  // Mutation wins even when a compound tool name also contains a read verb
-  // (for example: get_and_update).
-  if (words.some(word => MCP_MUTATION_VERBS.has(word))) return "mutating";
-  if (words.some(word => MCP_READ_VERBS.has(word))) return "read_only";
-  return "unknown";
 }
 
 function classifyXdMcpCall(toolName, input) {
@@ -329,7 +245,11 @@ export function evaluateToolCall(role, toolName, input, routed = false, workspac
 
 export default function enforceAgentBoundaries(pi) {
   pi.on("tool_call", async (event, ctx) => {
-    if (ctx.agent?.kind === "main") return undefined;
+    if (ctx.agent?.kind === "main") {
+      // Same V1 classifier as the core guard; that hook alone delivers warnings.
+      const verdict = classifyMainEffect(event, ctx);
+      return verdict?.effect === "refuse" ? { block: true, reason: verdict.reason } : undefined;
+    }
     const role = normalizeRole(ctx);
     // The core extension runs first and revises every admitted filesystem
     // target. Static classification never supplies missing attempt evidence.

@@ -1,0 +1,157 @@
+cwd=F:\CodeSource\self_agents-sessionless-p2 head=03d899a tree=6ba5076b787edaaaa4640e5f65e26f472de84937
+python=Python 3.12.10 exe=C:\Users\leope\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe
+status:
+ M .agents/tests/inventory_cr010_vectors.py
+ M .agents/tests/test_advisor_reconciliation.mjs
+ M .agents/tests/test_advisor_reconciliation_batch_b.mjs
+ M .agents/tests/test_advisor_reconciliation_batch_c.mjs
+ M .agents/tests/test_advisor_reconciliation_runtime.py
+ M .agents/tests/test_advisor_reconciliation_stage2.mjs
+ M .agents/tests/test_advisor_reconciliation_stage3.mjs
+ M .agents/tests/test_capture_context_observation.py
+ M .agents/tests/test_contract_validators.py
+ M .agents/tests/test_knowledge_activation.py
+ M .agents/tests/test_knowledge_bootstrap.py
+ M .agents/tests/test_knowledge_candidate_integration.py
+ M .agents/tests/test_knowledge_candidate_routing.py
+ M .agents/tests/test_knowledge_core.py
+ M .agents/tests/test_knowledge_core_task_guard.mjs
+ M .agents/tests/test_knowledge_default_activation.py
+ M .agents/tests/test_knowledge_delivery.py
+ M .agents/tests/test_knowledge_recovery.py
+ M .agents/tests/test_knowledge_runtime.py
+ M .agents/tests/test_knowledge_worktree.py
+ M .agents/tests/test_runtime_state_schema.py
+ M .agents/tests/test_tester_stage.py
+ M .omp/config.yml
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-014-A07-baseline.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-015-A07-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-016-A08-A09-baseline.log
+worktree-diff-sha256(tests)=2bc662aa5622d42aa36100afbaa7191c6f2f780555116d0633abbd73e959d935
+$ node --test '--test-name-pattern=^p1-v001:|^p1-v012:' .agents/tests/test_advisor_reconciliation_f1.mjs
+TAP version 13
+# Subtest: p1-v001: another main session inspects and continues by workflow ID without binding tools or touching unrelated work
+ok 1 - p1-v001: another main session inspects and continues by workflow ID without binding tools or touching unrelated work
+  ---
+  duration_ms: 3086.4539
+  type: 'test'
+  ...
+# Subtest: p1-v012: Windows case alias reopens workflow without selection
+ok 2 - p1-v012: Windows case alias reopens workflow without selection
+  ---
+  duration_ms: 1190.0367
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 4350.7823
+exit=0
+$ node --test '--test-name-pattern=^F2 native batch|^F2 unobserved' .agents/tests/test_advisor_reconciliation_f2.mjs
+TAP version 13
+# advisor-reconciliation: {"contract":"advisor-warning/v1","workspace":"C:\\\\Users\\\\leope\\\\AppData\\\\Local\\\\Temp\\\\advisor-f2-x5NXvV","workspace_sha256":"9bdc796bf513eeb31115f42d609a880b92008a70de035fecce5309727fcfd261","category":"D4","reason":"native_child_not_recorded","stage":"unavailable","actor":{"kind":"main","id":"main"},"correlation":{"call_id":"task-1","child_id":"agent-1","index":0,"lifecycle":"completed"},"evidence":"unavailable","workflow_id":"F2_NATIVE","occurrence_id":"7d3fe444f72a8e58c228b5f4a1169aa9892c55df4c172f02b6cbf9e1436b247d","observed_at":"2026-12-20T12:53:53.313Z","persistence":"persisted"}
+# Subtest: F2 native batch tracks each index and report gaps for missing child completion
+ok 1 - F2 native batch tracks each index and report gaps for missing child completion
+  ---
+  duration_ms: 48.194
+  type: 'test'
+  ...
+# Subtest: F2 unobserved or wrong-role child cannot forge a registered session
+ok 2 - F2 unobserved or wrong-role child cannot forge a registered session
+  ---
+  duration_ms: 35.8739
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 159.9303
+exit=0
+$ node --test '--test-name-pattern=^F3 no inventory' .agents/tests/test_advisor_reconciliation_f3.mjs
+TAP version 13
+# Subtest: F3 no inventory: collection_incomplete, zero concerns is not a clean checkpoint
+ok 1 - F3 no inventory: collection_incomplete, zero concerns is not a clean checkpoint
+  ---
+  duration_ms: 487.3822
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 562.7676
+exit=0
+$ node --test '--test-name-pattern=^valid zero notes' .agents/tests/test_advisor_reconciliation_html.mjs
+TAP version 13
+# Subtest: valid zero notes with incomplete inventory never claim coverage or receipt
+ok 1 - valid zero notes with incomplete inventory never claim coverage or receipt
+  ---
+  duration_ms: 3.1365
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 80.3156
+exit=0
+$ node --test '--test-name-pattern=^report artifact written|^collection incomplete' .agents/tests/test_advisor_reconciliation_report.mjs
+TAP version 13
+# Subtest: report artifact written after successful reconciliation, includes note statuses and provenance
+ok 1 - report artifact written after successful reconciliation, includes note statuses and provenance
+  ---
+  duration_ms: 510.1578
+  type: 'test'
+  ...
+# Subtest: collection incomplete still produces non-green report even with zero known concerns
+ok 2 - collection incomplete still produces non-green report even with zero known concerns
+  ---
+  duration_ms: 315.521
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 903.0037
+exit=0
+$ node --test '--test-name-pattern=^p1-v010:' .agents/tests/test_advisor_review_lifecycle.mjs
+TAP version 13
+# Subtest: p1-v010: checkpoint review stays with its workflow across main session change without binding transfer
+ok 1 - p1-v010: checkpoint review stays with its workflow across main session change without binding transfer
+  ---
+  duration_ms: 45.0735
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 126.7984
+exit=0

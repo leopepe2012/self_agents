@@ -279,43 +279,37 @@
         "project_knowledge": {
           "type": ["object", "null"],
           "properties": {
-            "contract_profile": {
-              "enum": [
-                "knowledge-core/harness-v1",
-                "knowledge-core/flex-v2"
-              ]
-            },
-            "correction_head": {
-              "type": "object", "required": ["ref", "sha256"],
-              "properties": {"ref": {"type": "string", "minLength": 1}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
-              "additionalProperties": false
-            },
-            "retry_extensions": {
-              "type": "array",
-              "items": {
-                "type": "object", "required": ["ref", "sha256"],
-                "properties": {"ref": {"type": "string", "minLength": 1}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
-                "additionalProperties": false
-              }
-            },
-            "deferred_obligations": {
+            "projection_version": {"const": 1},
+            "slot_attempts": {"type": "integer", "minimum": 1},
+            "publication_seq": {"type": "integer", "minimum": 0},
+            "publications": {
               "type": "array",
               "items": {
                 "type": "object",
-                "required": ["key", "gate", "cycle", "boundary", "obligation_id", "category", "impact", "owner", "revisit_condition", "proof"],
+                "required": ["publication_seq", "operation_id", "request_digest", "phase", "facts"],
                 "properties": {
-                  "key": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-                  "gate": {"type": "string", "minLength": 1},
-                  "cycle": {"type": "integer", "minimum": 0},
-                  "boundary": {"type": "object", "required": ["ref", "sha256"]},
-                  "obligation_id": {"type": "string", "minLength": 1},
-                  "category": {"type": "string", "minLength": 1},
-                  "impact": {"type": "string", "minLength": 1},
-                  "owner": {"type": "string", "minLength": 1},
-                  "revisit_condition": {"type": "string", "minLength": 1},
-                  "proof": {"type": "object", "required": ["ref", "sha256"]}
+                  "publication_seq": {"type": "integer", "minimum": 1},
+                  "operation_id": {"type": "string", "minLength": 1},
+                  "request_digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+                  "phase": {"type": "string", "minLength": 1},
+                  "facts": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["kind", "ref"],
+                      "properties": {
+                        "kind": {"type": "string", "pattern": "^[a-z][a-z0-9_-]*$"},
+                        "ref": {
+                          "type": "object", "required": ["ref", "sha256"],
+                          "properties": {"ref": {"type": "string", "minLength": 1}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
+                          "additionalProperties": false
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
                 },
-                "additionalProperties": true
+                "additionalProperties": false
               }
             }
           },
@@ -325,7 +319,7 @@
           "type": ["object", "null"],
           "required": ["mode"],
           "properties": {
-            "mode": {"enum": ["observe", "checkpoint", "enforce"]},
+            "mode": {"enum": ["checkpoint"]},
             "ledger_ref": {"type": ["string", "null"]},
             "approval_ref": {},
             "completion_profile": {"enum": ["advisor-completion/v1"]},

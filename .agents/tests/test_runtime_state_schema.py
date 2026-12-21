@@ -970,6 +970,26 @@ class FullValidatorKnowledgeEvidenceTests(RuntimeSchemaFixtureMixin, unittest.Te
         """No legacy session binding exists; the pinned policy evidence remains validated."""
         self.assert_passes_again()
 
+    def test_retired_contract_profiles_are_rejected_by_both_entries(self) -> None:
+        """PRE-O-004 / VP-003 (schema surface): only the unprofiled delivery v6 record is valid. The S and Harness
+        identities that Đợt A retires are rejected by the CLI and the default entry, and removing only the
+        profile restores acceptance."""
+        for profile in ("knowledge-core/flex-v2", "knowledge-core/harness-v1"):
+            with self.subTest(contract_profile=profile):
+                state = json.loads(json.dumps(self.template))
+                state["execution"]["project_knowledge"]["contract_profile"] = profile
+                self.write_state(state)
+                before = (self.root / self.state_ref).read_bytes()
+                for label, result in (("cli", self.run_validator(self.root, Path(self.state_ref))),
+                                      ("default entry", self.default_entry())):
+                    output = result.stdout + result.stderr
+                    self.assertNotEqual(result.returncode, 0, f"{label} must refuse retired {profile}: {output}")
+                    self.assertNotIn(self.PASSED, output, label)
+                    self.assertRegex(output, r"(?i)profile", f"{label} must name the retired profile as the cause")
+                self.assertEqual((self.root / self.state_ref).read_bytes(), before, "state bytes unchanged")
+        self.write_state(self.template)
+        self.assert_passes_again()
+
 
 if __name__ == "__main__":
     unittest.main()

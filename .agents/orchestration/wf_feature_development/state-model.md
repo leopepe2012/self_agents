@@ -64,7 +64,7 @@ Locate implementation surfaces, execution paths, dependencies, repository rules,
 - **Agent:** `explorer`
 - **Approval required:** no
 - **Expected outputs:** `exploration_report`, `design_requirement_decision`, `unresolved_codebase_gaps`, `supplied_plan_validation`
-- **Allowed events:** `design_required`, `design_not_required`, `blocked`, `provided_plan_ready`
+- **Allowed events:** `design_required`, `design_not_required`, `blocked`, `provided_plan_ready`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
@@ -75,7 +75,7 @@ Produce an implementation-ready design specification or approved design artifact
 - **Agent:** `uiux_designer`
 - **Approval required:** no
 - **Expected outputs:** `design_spec`, `design_assumptions`, `design_questions`
-- **Allowed events:** `design_ready`, `blocked`
+- **Allowed events:** `design_ready`, `blocked`, `cancelled`
 - **Metadata · raw context:** `source_snapshots`, `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
@@ -97,7 +97,7 @@ Create a codebase-grounded planning set, or revise a reviewed supplied plan only
 - **Agent:** `planner`
 - **Approval required:** no
 - **Expected outputs:** `spec`, `implementation_plan`, `tasks`, `verification_plan`, `plan_questions`, `requested_implementation_scope`
-- **Allowed events:** `plan_ready`, `plan_revision_ready`, `clarification_needed`, `blocked`
+- **Allowed events:** `plan_ready`, `plan_revision_ready`, `clarification_needed`, `blocked`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
@@ -108,7 +108,7 @@ Present the four planning artifacts and scope for explicit user approval.
 - **Agent:** `main`
 - **Approval required:** yes
 - **Expected outputs:** `plan_approval_status`, `approved_scope`, `approved_verification_scope`
-- **Allowed events:** `approved`, `changes_requested`, `rejected`
+- **Allowed events:** `approved`, `changes_requested`, `rejected`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `user_clarifications`, `constraints`, `notes`
 
@@ -132,6 +132,7 @@ Create or normalize the minimal spec-first test baseline from the approved `veri
 - **Expected outputs:** `pre_test_report`, `base_spec_test_manifest`, `test_artifacts`
 - **Allowed events:** `baseline_ready`, `test_artifact_failure`, `pre_testing_blocked`, `spec_or_scope_change_required`, `cancelled`
 - The PRE source is `IMPLEMENTATION` for the initial implementation only. Review remediation proceeds directly to `REMEDIATION`, then final `TESTING`.
+- Approved [PRE units](../contracts/RUNTIME_RECOVERY_CORRECTION.md#multi-unit-pre) run as sequential tester attempts; `baseline_ready` reports only the complete fresh aggregate, and `test_artifact_failure` returns to the failing unit.
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
@@ -176,7 +177,7 @@ Present only the remediation scope delta that is not already covered by the reco
 - **Agent:** `main`
 - **Approval required:** yes
 - **Expected outputs:** `remediation_approval_status`, `requested_remediation_scope`, `requested_remediation_verification_scope`, `approved_remediation_scope`, `approved_remediation_verification_scope`
-- **Allowed events:** `approved`, `rejected_or_deferred`
+- **Allowed events:** `approved`, `rejected_or_deferred`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `user_clarifications`, `constraints`, `notes`
 
@@ -223,7 +224,9 @@ Record cancellation or rejection without further execution.
 
 ## Transitions
 
-The `cancelled` edges from core execution phases are orchestrator-only user decisions, not agent result events. Require the recorded idle-frontier cancellation confirmation in the runtime contract; reconcile outstanding work before cancellation, and retain all partial delivery evidence.
+Every `cancelled` row records the user-consented host [`cancel` action](../contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action), available from every nonterminal state. It is not an agent result event, and a regular `transition-publish` cannot cancel. The cancel action's controls settle outstanding work; no idle-frontier wait applies, and the core-phase guard token `user_cancelled_at_idle_frontier` is only a retained edge identifier. Retain all partial delivery evidence.
+
+Host `successor-rewind` is not a table event. It reopens the earliest affected phase, and only invalidated or stale work, under the [stale cutoff and rewind](../contracts/RUNTIME_RECOVERY_CORRECTION.md#stale-cutoff-and-rewind) guard. Rerun work re-enters the gates below; a rewind never bypasses `PRE_IMPLEMENT_TESTING`, `TESTING`, code review or remediation approval.
 
 Every legal move. A transition may fire only when its guard holds; approval-gated targets also require the explicit user approval noted on the state above.
 
@@ -294,21 +297,17 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `CODE_REVIEW` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
 | `REMEDIATION` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
 | `BLOCKED` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `CODEBASE_EXPLORATION` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `DESIGN` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `PLANNING` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `PLAN_REVIEW` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `REMEDIATION_APPROVAL` | `cancelled` | `user_cancelled` | `CANCELLED` |
 
 ## Leaving CODE_REVIEW or REMEDIATION
 
-Neither source has a direct BLOCKED resume edge. Preserve the actual diagnostic and settle outstanding native/core/delegated work through its existing recovery route. At a proven idle frontier, obtain fresh explicit user cancellation tied to the current state SHA, history, intent and boundary tail; publish the existing `cancelled → CANCELLED` edge with `user_cancelled_at_idle_frontier`. Preserve all delta and evidence. Any successor needs separate approval and an isolated physical checkout, not inherited unfinished changes.
+Neither source has a direct BLOCKED resume edge. Preserve the actual diagnostic. To stop, use the host [`cancel` action](../contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action); its [writer fences](../contracts/RUNTIME_RECOVERY_CORRECTION.md#writer-fences) cover outstanding native/core/delegated work, so no idle-frontier wait is required. Preserve all delta and evidence. Any successor needs separate approval and an isolated physical checkout, not inherited unfinished changes.
 
-If settlement is uncertain, preserve the original and `inspect(workflow_id)` from any main. Reconcile terminal snapshots or follow [interruption guards](../contracts/RUNTIME_APPENDIX_RECOVERY.md#interrupted-work-and-retained-evidence). Already BLOCKED instances use only their recorded legal resolution/cancellation; do not invent `resume_code_review` or `resume_remediation`. Operational blockers apply only to PREPARE_CODEBASE, PRE_IMPLEMENT_TESTING, IMPLEMENTATION and TESTING. See [cancellation and inventory prerequisites](../contracts/RUNTIME_CONTRACT.md#read-only-runtime-exit-inventory).
-
-**Profile-scoped gates (S, disabled).** Topology, events and guards above are unchanged. Only for a
-pinned `knowledge-core/flex-v2` instance may a gate be satisfied by an effective event derived after
-the raw role result: raw event and receipt stay in state, and `tests_passed` or `review_accepted` is
-effective only when every remaining requirement passes after verified individual deferrals, a real
-POST run or completed independent review exists and no blocking finding remains. `baseline_ready`
-is never deferrable: it always requires the actual PRE report and recorded manifest.
-No role event or BLOCKED edge is added. Canonical table and rollout hold:
-[RUNTIME_CONTRACT S section](../contracts/RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled).
+If settlement is uncertain, preserve the original and `inspect(workflow_id)` from any main. Reconcile terminal snapshots or follow [interruption guards](../contracts/RUNTIME_RECOVERY_CORRECTION.md#interrupted-work-and-retained-evidence). Already BLOCKED instances use only their recorded legal resolution/cancellation; do not invent `resume_code_review` or `resume_remediation`. Operational blockers apply only to PREPARE_CODEBASE, PRE_IMPLEMENT_TESTING, IMPLEMENTATION and TESTING. See [cancellation and inventory prerequisites](../contracts/RUNTIME_CONTRACT.md#read-only-runtime-exit-inventory).
 
 ## Runtime state template
 

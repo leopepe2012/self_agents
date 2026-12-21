@@ -1,0 +1,16 @@
+TASK-010 slice 10.4+10.5 check; HEAD 626e1caed4cdcad26ff729f31827c546ad1aef0a + working tree
+node --check .agents/scripts/knowledge-core-task-guard.mjs exit=0
+node --check .omp/extensions/enforce-agent-boundaries.mjs exit=0
+## task_guard ^p2-v015
+# tests 7
+# pass 7
+# fail 0
+## enforce-agent-boundaries.test
+# tests 12
+# pass 12
+# fail 0
+## other extension tests
+.omp/extensions/nested-delegation-guard.test.mjs # pass 38 # fail 0 
+.omp/extensions/playwright-runtime-cleanup.test.mjs # pass 4 # fail 0 
+.omp/extensions/project-gate-bootstrap.test.mjs # pass 5 # fail 0 
+.omp/extensions/workflow-bootstrap-reminder.test.mjs # pass 9 # fail 0 

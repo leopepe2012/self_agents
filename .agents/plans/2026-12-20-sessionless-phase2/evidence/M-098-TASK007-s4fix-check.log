@@ -1,0 +1,60 @@
+TASK-007 slice 4 + fix check (python); HEAD e9fd89ab6b017c48138f555eb951862eb545957a + working tree
+compile exit=0
+## test_knowledge_round2 -k SessionlessSuccessorTests
+FAIL: test_p2_v008_revert_receipt_refused_while_frontier_open_then_reverts_once_when_closed (test_knowledge_round2.SessionlessSuccessorTests.test_p2_v008_revert_receipt_refused_while_frontier_open_then_reverts_once_when_closed)
+check_knowledge_targets.CheckError: Successor kind revert is not supported yet
+knowledge_operations.OperationError: Successor kind revert is not supported yet
+AssertionError: Phase 2 behavior missing: 'successor' refused with successor_not_supported: Successor kind revert is not supported yet
+Ran 5 tests in 107.966s
+FAILED (failures=1)
+## test_knowledge_recovery -k p2_v007
+FAIL: test_p2_v007_remediation_admits_only_original_role_phase_and_exact_receipt_path_union (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v007_remediation_admits_only_original_role_phase_and_exact_receipt_path_union)
+check_knowledge_targets.CheckError: Settle the integration debt of attempt 778bdd7b14921e10d6893b8cb9985a4cb3dcd9982b60bd5c5bb221fa134e7177 first
+knowledge_operations.OperationError: Settle the integration debt of attempt 778bdd7b14921e10d6893b8cb9985a4cb3dcd9982b60bd5c5bb221fa134e7177 first
+AssertionError: Phase 2 behavior missing: 'arm' refused with integrated_debt: Settle the integration debt of attempt 778bdd7b14921e10d6893b8cb9985a4cb3dcd9982b60bd5c5bb221fa134e7177 first
+FAIL: test_p2_v007_revert_successor_with_consent_reverts_exactly_once_and_settles (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v007_revert_successor_with_consent_reverts_exactly_once_and_settles)
+check_knowledge_targets.CheckError: Successor kind revert is not supported yet
+knowledge_operations.OperationError: Successor kind revert is not supported yet
+AssertionError: Phase 2 behavior missing: 'successor' refused with successor_not_supported: Successor kind revert is not supported yet
+FAIL: test_p2_v007_second_failed_remediation_accumulates_debt_and_needs_a_new_decision (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v007_second_failed_remediation_accumulates_debt_and_needs_a_new_decision)
+check_knowledge_targets.CheckError: Settle the integration debt of attempt 778bdd7b14921e10d6893b8cb9985a4cb3dcd9982b60bd5c5bb221fa134e7177 first
+knowledge_operations.OperationError: Settle the integration debt of attempt 778bdd7b14921e10d6893b8cb9985a4cb3dcd9982b60bd5c5bb221fa134e7177 first
+AssertionError: Phase 2 behavior missing: 'arm' refused with integrated_debt: Settle the integration debt of attempt 778bdd7b14921e10d6893b8cb9985a4cb3dcd9982b60bd5c5bb221fa134e7177 first
+Ran 9 tests in 241.410s
+FAILED (failures=3)
+## test_knowledge_recovery -k p2_v006
+FAIL: test_p2_v006_budget_successor_and_cancel_refuse_forged_user_decisions (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v006_budget_successor_and_cancel_refuse_forged_user_decisions)
+AssertionError: Phase 2 behavior missing: 'cancel' is not a host action: Select a supported action and revision
+FAIL: test_p2_v006_cancel_requires_user_decision_and_reaches_cancelled_without_delivery (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v006_cancel_requires_user_decision_and_reaches_cancelled_without_delivery)
+AssertionError: Phase 2 behavior missing: 'cancel' is not a host action: Select a supported action and revision
+Ran 8 tests in 256.752s
+FAILED (failures=2)
+## test_knowledge_recovery -k p1_v007
+Ran 11 tests in 162.929s
+OK
+## test_knowledge_core -k .
+Ran 59 tests in 11.642s
+OK
+## test_knowledge_activation -k .
+Ran 29 tests in 40.186s
+OK
+## test_runtime_state_schema -k .
+Ran 44 tests in 177.629s
+OK
+## test_knowledge_candidate_integration -k p2_v00
+Ran 3 tests in 94.756s
+OK
+## test_knowledge_candidate_integration -k w04_sequential
+Ran 1 test in 61.709s
+OK
+## test_knowledge_operator_recovery -k .
+Ran 13 tests in 107.787s
+OK
+## test_knowledge_default_activation -k test_active_bug
+Ran 1 test in 77.438s
+OK
+## test_contract_validators -k .
+FAIL: test_default_load_path_keeps_pre_action_rules_and_pinned_owner_text (test_contract_validators.ContractValidatorTests.test_default_load_path_keeps_pre_action_rules_and_pinned_owner_text)
+AssertionError: False is not true : RUNTIME_RECOVERY_CORRECTION.md must own recovery text
+Ran 113 tests in 98.677s
+FAILED (failures=1)

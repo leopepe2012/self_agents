@@ -1,0 +1,136 @@
+# job=default-activation-shard1 step=2 name=Run default-activation shard 1 of 4
+# run:
+python .agents/scripts/unittest_shard.py --shard 1 --of 4
+# ---
+test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) ... 
+  test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) (stage='PRE_IMPLEMENT_TESTING') ... ERROR
+  test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) (stage='PRE_IMPLEMENT_TESTING') ... FAIL
+  test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) (stage='IMPLEMENTATION') ... FAIL
+  test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) (stage='TESTING') ... FAIL
+  test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) (stage='CODE_REVIEW') ... FAIL
+test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) ... FAIL
+test_active_supplied_bug_plan (test_knowledge_default_activation.DefaultActivationTests.test_active_supplied_bug_plan) ... ok
+test_s_profile_explicit_rejected_review (test_knowledge_default_activation.DefaultActivationTests.test_s_profile_explicit_rejected_review) ... ok
+test_s_profile_rejects_indexed_artifact_mismatch (test_knowledge_default_activation.DefaultActivationTests.test_s_profile_rejects_indexed_artifact_mismatch) ... ok
+test_s_profile_rejects_wrong_tester_projection (test_knowledge_default_activation.DefaultActivationTests.test_s_profile_rejects_wrong_tester_projection) ... ok
+test_s_signed_infrastructure_retry_replacement_and_historical_replay (test_knowledge_default_activation.DefaultActivationTests.test_s_signed_infrastructure_retry_replacement_and_historical_replay) ... ERROR
+test_w05d_explicit_planning_trace_lifecycle (test_knowledge_default_activation.DefaultActivationTests.test_w05d_explicit_planning_trace_lifecycle) ... ok
+
+======================================================================
+ERROR: test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) (stage='PRE_IMPLEMENT_TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 9698, in run_stages
+    rebind()
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6580, in rebind
+    publish_update(root,state_ref,before["sha256"],"bind",req)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 35, in publish_update
+    return _RAW_PUBLISH_UPDATE(root, state_ref, expected_sha, operation, request)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_activation.py", line 747, in publish_update
+    result = _publish_update(root,state_ref,expected_sha,operation,request)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/runtime_state_publication.py", line 65, in observed
+    return fn(root,*args,**kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_activation.py", line 866, in _publish_update
+    expected_sha = publish_approval(root, state, expected_sha, proposal,
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_operations.py", line 228, in publish_approval
+    manifest = approved_artifacts(state, plan)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_operations.py", line 193, in approved_artifacts
+    raise OperationError("plan_artifact_changed", "Implementation plan differs from the approved plan check")
+knowledge_operations.OperationError: Implementation plan differs from the approved plan check
+
+======================================================================
+ERROR: test_s_signed_infrastructure_retry_replacement_and_historical_replay (test_knowledge_default_activation.DefaultActivationTests.test_s_signed_infrastructure_retry_replacement_and_historical_replay)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_default_activation.py", line 313, in test_s_signed_infrastructure_retry_replacement_and_historical_replay
+    integration.CandidateIntegrationTests.run_s_stages(self,preparation=True,s_infrastructure=True)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 5599, in run_s_stages
+    return CandidateIntegrationTests.run_stages(self, s_profile=True, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 5926, in run_stages
+    infra_keys = json.loads(subprocess.run(["node", "-e",
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/subprocess.py", line 548, in run
+    with Popen(*popenargs, **kwargs) as process:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/subprocess.py", line 1026, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+  File "/usr/lib/python3.12/subprocess.py", line 1955, in _execute_child
+    raise child_exception_type(errno_num, err_msg, err_filename)
+FileNotFoundError: [Errno 2] No such file or directory: 'node'
+
+======================================================================
+FAIL: test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) (stage='PRE_IMPLEMENT_TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLANNING' != 'PRE_IMPLEMENT_TESTING'
+- PLANNING
++ PRE_IMPLEMENT_TESTING
+
+
+======================================================================
+FAIL: test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) (stage='IMPLEMENTATION')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLANNING' != 'IMPLEMENTATION'
+- PLANNING
++ IMPLEMENTATION
+
+
+======================================================================
+FAIL: test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) (stage='TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLANNING' != 'TESTING'
+- PLANNING
++ TESTING
+
+
+======================================================================
+FAIL: test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) (stage='CODE_REVIEW')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLANNING' != 'CODE_REVIEW'
+- PLANNING
++ CODE_REVIEW
+
+
+======================================================================
+FAIL: test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_default_activation.py", line 357, in test_active_direct_pre_revision
+    integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,revision=True)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 9934, in run_stages
+    self.assertEqual(len(persisted["execution"]["project_knowledge"]["boundary_history"]),expected_count)
+AssertionError: 1 != 5
+
+Slowest test durations
+----------------------------------------------------------------------
+11.160s    test_w05d_explicit_planning_trace_lifecycle (test_knowledge_default_activation.DefaultActivationTests.test_w05d_explicit_planning_trace_lifecycle)
+11.159s    test_s_profile_explicit_rejected_review (test_knowledge_default_activation.DefaultActivationTests.test_s_profile_explicit_rejected_review)
+10.580s    test_s_profile_rejects_indexed_artifact_mismatch (test_knowledge_default_activation.DefaultActivationTests.test_s_profile_rejects_indexed_artifact_mismatch)
+8.865s     test_s_profile_rejects_wrong_tester_projection (test_knowledge_default_activation.DefaultActivationTests.test_s_profile_rejects_wrong_tester_projection)
+5.701s     test_active_supplied_bug_plan (test_knowledge_default_activation.DefaultActivationTests.test_active_supplied_bug_plan)
+2.753s     test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision)
+0.088s     test_s_signed_infrastructure_retry_replacement_and_historical_replay (test_knowledge_default_activation.DefaultActivationTests.test_s_signed_infrastructure_retry_replacement_and_historical_replay)
+
+----------------------------------------------------------------------
+Ran 7 tests in 50.315s
+
+FAILED (failures=5, errors=2)
+
+# exit=1

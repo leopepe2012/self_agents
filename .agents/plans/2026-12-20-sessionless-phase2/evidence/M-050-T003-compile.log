@@ -1,0 +1,134 @@
+cwd=F:\CodeSource\self_agents-sessionless-p2 head=9754905 tree=1e678e44a0acb2d1970c39d9895933d3b3fb3b7a
+python=Python 3.12.10 exe=C:\Users\leope\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe
+status:
+ M .agents/orchestration/orchestration.config.json
+ M .agents/orchestration/runtime-state.common.schema.json
+ M .agents/scripts/advisor-reconcile.mjs
+ M .agents/scripts/advisor-reconciliation-core.mjs
+ M .agents/scripts/advisor-reconciliation-enforcement.mjs
+ M .agents/scripts/advisor-reconciliation-report.mjs
+ M .agents/scripts/advisor_reconciliation_runtime.py
+ M .agents/scripts/knowledge-core-task-guard.mjs
+D  .agents/scripts/knowledge-native-guard.mjs
+ M .agents/scripts/knowledge_activation.py
+ M .agents/scripts/knowledge_artifact_history.py
+ M .agents/scripts/knowledge_bootstrap.py
+ M .agents/scripts/knowledge_candidate_validation.py
+ M .agents/scripts/knowledge_core.py
+D  .agents/scripts/knowledge_correction_lineage.py
+ M .agents/scripts/knowledge_delivery.py
+ M .agents/scripts/knowledge_delivery_revision.py
+ M .agents/scripts/knowledge_execution_units.py
+ M .agents/scripts/knowledge_finalization.py
+ M .agents/scripts/knowledge_indexed_hold.py
+D  .agents/scripts/knowledge_infrastructure_evidence.py
+ M .agents/scripts/knowledge_native.py
+ M .agents/scripts/knowledge_operations.py
+D  .agents/scripts/knowledge_owner_recovery.py
+ M .agents/scripts/knowledge_plan_contract.py
+ M .agents/scripts/knowledge_provenance.py
+ M .agents/scripts/knowledge_recovery.py
+D  .agents/scripts/knowledge_recovery_signature.mjs
+ M .agents/scripts/knowledge_request_validation.py
+ M .agents/scripts/knowledge_result_lineage.py
+D  .agents/scripts/knowledge_retry_extension.py
+D  .agents/scripts/knowledge_retry_policy.py
+D  .agents/scripts/knowledge_return_correction.py
+D  .agents/scripts/knowledge_return_rejection.py
+ M .agents/scripts/knowledge_runtime.py
+ M .agents/scripts/knowledge_stage_evidence.py
+ M .agents/scripts/knowledge_transition.py
+ M .agents/scripts/knowledge_transition_history.py
+ M .agents/scripts/knowledge_worktree.py
+ M .agents/scripts/tester_stage.py
+ M .agents/scripts/validate_runtime_state.py
+ M .agents/scripts/workflow_definition.py
+ M .omp/config.yml
+ M .omp/extensions/advisor-reconciliation-gate.mjs
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-048-T003-guard-unblock.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-049-CHG004-git-rm.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-050-T003-compile.log
+worktree-diff-sha256(tests)=22dea2cc511da68d58ddb276279b117aa0b3e4b4da346872c2f5f115aa13ac0c
+ .omp/config.yml                                    |   20 +-
+ .omp/extensions/advisor-reconciliation-gate.mjs    |   39 +-
+ 44 files changed, 554 insertions(+), 8655 deletions(-)
+$ python -m py_compile .agents/scripts/advisor_reconciliation_runtime.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_activation.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_artifact_history.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_bootstrap.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_candidate_validation.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_core.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_delivery.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_delivery_revision.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_execution_units.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_finalization.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_indexed_hold.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_native.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_operations.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_plan_contract.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_provenance.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_recovery.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_request_validation.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_result_lineage.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_runtime.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_stage_evidence.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_transition.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_transition_history.py
+exit=0
+$ python -m py_compile .agents/scripts/knowledge_worktree.py
+exit=0
+$ python -m py_compile .agents/scripts/tester_stage.py
+exit=0
+$ python -m py_compile .agents/scripts/validate_runtime_state.py
+exit=0
+$ python -m py_compile .agents/scripts/workflow_definition.py
+exit=0
+$ node --check .agents/scripts/advisor-reconcile.mjs
+exit=0
+$ node --check .agents/scripts/advisor-reconciliation-core.mjs
+exit=0
+$ node --check .agents/scripts/advisor-reconciliation-enforcement.mjs
+exit=0
+$ node --check .agents/scripts/advisor-reconciliation-report.mjs
+exit=0
+$ node --check .agents/scripts/knowledge-core-task-guard.mjs
+exit=0
+$ node --check .omp/extensions/advisor-reconciliation-gate.mjs
+exit=0
+$ json parse .agents/orchestration/orchestration.config.json
+exit=0
+$ json parse .agents/orchestration/runtime-state.common.schema.json
+exit=0
+$ import smoke (all knowledge/advisor modules)
+import failures: []
+exit=0
+$ node import smoke
+ok .agents/scripts/knowledge-core-task-guard.mjs
+ok .agents/scripts/advisor-reconciliation-core.mjs
+advisor-reconcile: usage: advisor-reconcile.mjs register|sync-dispatches|reconcile|review|decide|collect|check|summary|report|workflow-inventory|workflow-answer|completion-assessment|validate-completion-assessment --root PATH --workflow-id ID
+ok .agents/scripts/advisor-reconcile.mjs
+ok .omp/extensions/advisor-reconciliation-gate.mjs
+ok .omp/extensions/enforce-agent-boundaries.mjs
+--- residual retired symbol grep
+.agents/scripts\knowledge-core-task-guard.mjs:221:  'record_decision','native_event','delegated_writer','knowledge_dispatch_arm']);

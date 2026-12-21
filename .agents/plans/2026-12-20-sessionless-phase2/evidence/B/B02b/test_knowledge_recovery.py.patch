@@ -1,0 +1,446 @@
+diff --git a/.agents/tests/test_knowledge_recovery.py b/.agents/tests/test_knowledge_recovery.py
+index b6fe447..41d2f4a 100644
+--- a/.agents/tests/test_knowledge_recovery.py
++++ b/.agents/tests/test_knowledge_recovery.py
+@@ -1393,15 +1393,28 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
+     integrated effect keeps its Git bytes and becomes integration debt, empty deltas settle without a
+     commit, and remediation is user-approved. Drives the real host dispatcher on a PRE tester capture."""
+ 
++    @staticmethod
++    def git_run(path, *args):
++        return subprocess.run(["git", *args], cwd=path, capture_output=True, text=True,
++                              encoding="utf-8", check=True).stdout.strip()
++
+     def fixture(self, *, change, integrate, capture="armed_pre_implement_testing"):
+-        import uuid
+         from test_runtime_state_publication import (
+-            OperationsHost, armed_operations_fixture, claim_open_attempt, drive_omp_hook,
+-            pointer_file, require_operations_module)
+-        import knowledge_snapshot
++            OperationsHost, armed_operations_fixture, require_operations_module)
+         operations = require_operations_module(self)
+         root, workflow, state_ref = armed_operations_fixture(self, capture)
+-        host = OperationsHost(root)
++        base = {"operations": operations, "root": root, "workflow": workflow, "state_ref": state_ref,
++                "host": OperationsHost(root), "git": self.git_run, "revisions": {}, "round": 0}
++        return self.drive(base, change=change, integrate=integrate)
++
++    def drive(self, base, *, change, integrate, content=b"p2 integrated pre tester bytes\n"):
++        """Run one native attempt of the currently armed boundary to a frozen terminal snapshot."""
++        from test_runtime_state_publication import claim_open_attempt, drive_omp_hook, pointer_file
++        import knowledge_snapshot
++        operations, root, workflow, state_ref, host = (
++            base[key] for key in ("operations", "root", "workflow", "state_ref", "host"))
++        git = base["git"]
++        round_no = base["round"] + 1
+         opened = claim_open_attempt(self, operations, root, workflow, state_ref, host=host)
+         attempt_id, boundary = opened["attempt_id"], opened["boundary"]
+         sessions = tempfile.TemporaryDirectory()
+@@ -1410,22 +1423,19 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
+         child_session = Path(sessions.name) / "child.jsonl"
+         for path in (main_session, child_session):
+             path.write_text("{}\n", encoding="utf-8")
++        call_id = f"p2-call-{round_no}"
+         pointer_file(
+             root, lifecycle.lifecycle_ref(workflow, opened["payload"]["boundary"], "admitted"),
+             {"contract": "knowledge-core-native-admission/v1", "workflow_id": workflow,
+              "boundary": opened["payload"]["boundary"], "claim": opened["payload"]["claim"],
+              "dispatch_id": boundary["dispatch_id"], "role": boundary["role"],
+              "state": boundary["state"], "attempt_id": boundary["attempt_id"],
+-             "tool_call_id": "p2-call", "index": 0})
+-        lifecycle_event = {"parentToolCallId": "p2-call", "index": 0, "agent": boundary["role"],
+-                           "id": "p2-child", "sessionFile": str(child_session)}
++             "tool_call_id": call_id, "index": 0})
++        lifecycle_event = {"parentToolCallId": call_id, "index": 0, "agent": boundary["role"],
++                           "id": f"p2-child-{round_no}", "sessionFile": str(child_session)}
+         started = drive_omp_hook(root, main_session, lifecycle={**lifecycle_event, "status": "started"})
+         self.assertTrue(started["handled"], started)
+ 
+-        def git(path, *args):
+-            return subprocess.run(["git", *args], cwd=path, capture_output=True, text=True,
+-                                  encoding="utf-8", check=True).stdout.strip()
+-
+         workspace = opened["response"]["result"]["workspace"]
+         self.assertIsInstance(workspace, str, "PRE tester fixture must open a writer workspace")
+         changed_path = boundary["allowed_paths"][0]
+@@ -1436,20 +1446,100 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
+         if change:
+             target = Path(workspace) / changed_path
+             target.parent.mkdir(parents=True, exist_ok=True)
+-            target.write_bytes(b"p2 integrated pre tester bytes\n")
++            target.write_bytes(content)
+         finished = drive_omp_hook(root, main_session, lifecycle={**lifecycle_event, "status": "completed"})
+         self.assertTrue(finished["handled"], finished)
+         snapshot = knowledge_snapshot.freeze(root, record)["snapshot"]
+-        ctx = {"operations": operations, "root": root, "workflow": workflow, "state_ref": state_ref,
+-               "host": host, "attempt_id": attempt_id, "boundary": boundary, "snapshot": snapshot,
+-               "base_oid": base_oid, "changed_path": changed_path, "git": git, "revisions": {}}
++        ctx = {**base, "round": round_no, "attempt_id": attempt_id, "boundary": boundary,
++               "snapshot": snapshot, "base_oid": base_oid, "changed_path": changed_path}
+         if integrate:
+-            response = self.submit(ctx, "integrate", "reconcile-snapshot", {
++            response = self.submit(ctx, f"integrate-{round_no}", "reconcile-snapshot", {
+                 "attempt_id": attempt_id, "oid": snapshot["oid"],
+                 "expected_old_oid": base_oid, "decision": "integrate"})
+             self.assertEqual(response["result"]["disposition"], "integrated")
+         return ctx
+ 
++    # --- Pinned Phase 2 B command surface (design 4.2-5.3, plan CHG-007..010). Adjust names here only. ---
++    def decision(self, ctx, text):
++        """user_decision_ref: an immutable put-evidence pointer quoting the user's decision."""
++        return _host_request(ctx["root"], "put-evidence", {
++            "workflow_id": ctx["workflow"], "name_hint": "p2-user-decision.md",
++            "content_text": f"User decision: {text}\n"})["result"]
++
++    def work_id(self, ctx):
++        entry = self.view(ctx)[1]
++        self.assertIn("work_id", entry, "every attempt must carry its approval-issued work_id")
++        return entry["work_id"]
++
++    def grant_payload(self, ctx, decision):
++        return {"work_id": self.work_id(ctx), "user_decision_ref": decision}
++
++    @staticmethod
++    def successor_payload(kind, target, reason, decision):
++        return {"kind": kind, "target": target, "reason": reason, "user_decision_ref": decision}
++
++    @staticmethod
++    def cancel_payload(decision):
++        return {"user_decision_ref": decision}
++
++    def receipt(self, ctx, attempt_id=None):
++        view = ctx["operations"].inspect(ctx["root"], ctx["workflow"], host=ctx["host"])
++        entry = next(item for item in view["attempts"]
++                     if item["attempt_id"] == (attempt_id or ctx["attempt_id"]))
++        self.assertIsInstance(entry.get("receipt"), dict, "an integrated attempt must expose its receipt")
++        return entry["receipt"]
++
++    def refused(self, ctx, name, action, payload):
++        """The host must refuse with no state effect; an unsupported action is Phase 2 missing, not a refusal."""
++        operations, root, workflow, state_ref = (ctx[key] for key in
++                                                 ("operations", "root", "workflow", "state_ref"))
++        before = (root / state_ref).read_bytes()
++        view = operations.inspect(root, workflow, host=ctx["host"])
++        with self.assertRaises(operations.OperationError) as caught:
++            host_submit(root, workflow, view["revision"], f"{workflow}:p2-{name}", action,
++                        payload, host=ctx["host"])
++        if "supported action" in str(caught.exception):
++            self.fail(f"Phase 2 behavior missing: {action!r} is not a host action: {caught.exception}")
++        self.assertEqual((root / state_ref).read_bytes(), before, f"{name}: refusal must not mutate state")
++        return caught.exception
++
++    def non_deliver(self, ctx, name="non-delivery"):
++        return self.submit(ctx, name, "non-delivery",
++                           {"attempt_id": ctx["attempt_id"], "reason_ref": self.reason(ctx)})
++
++    def active_boundary(self, ctx):
++        active = self.knowledge(ctx).get("outstanding_boundary")
++        self.assertIsNotNone(active, "an admitted attempt must leave an outstanding boundary")
++        return json.loads((ctx["root"] / active["ref"]).read_text(encoding="utf-8"))
++
++    def arm_request(self, ctx, paths, *, debt_refs=None, consent=None):
++        import uuid
++        from test_runtime_state_publication import pointer_file
++        root, workflow, state_ref = ctx["root"], ctx["workflow"], ctx["state_ref"]
++        state = json.loads((root / state_ref).read_text(encoding="utf-8"))
++        value = copy.deepcopy(json.loads((root / ctx["boundary"]["dispatch"]["ref"]).read_text(encoding="utf-8")))
++        value["dispatch_id"] = f"p2-arm-{uuid.uuid4().hex[:10]}"
++        prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
++        dispatch = pointer_file(root, prefix + f"p2-dispatch-{uuid.uuid4().hex}.json", value)
++        prepared = core.prepare(root, state, {"dispatch": dispatch, "allowed_paths": paths})
++        baseline = pointer_file(root, prefix + f"p2-baseline-{uuid.uuid4().hex}.json", prepared["baseline"])
++        preflight = pointer_file(root, prefix + f"p2-preflight-{uuid.uuid4().hex}.json", prepared["preflight"])
++        boundary = pointer_file(root, prefix + f"p2-boundary-{uuid.uuid4().hex}.json",
++                                {**prepared["boundary"], "baseline": baseline, "preflight": preflight})
++        request = {"dispatch": dispatch, "allowed_paths": paths, "boundary": boundary,
++                   "baseline": baseline, "preflight": preflight}
++        if debt_refs is not None:
++            request.update({"debt_refs": debt_refs, "consent": consent})
++        return request
++
++    def debted(self, *, change=True):
++        """Integrated PRE attempt retired as non-delivered: one open integrated_debt."""
++        ctx = self.fixture(change=change, integrate=True)
++        self.non_deliver(ctx)
++        view = ctx["operations"].inspect(ctx["root"], ctx["workflow"], host=ctx["host"])
++        self.assertEqual(len(self.debt_blockers(view)), 1, view["blockers"])
++        return ctx
++
+     def submit(self, ctx, name, action, payload):
+         operations, root, workflow = ctx["operations"], ctx["root"], ctx["workflow"]
+         view = operations.inspect(root, workflow, host=ctx["host"])
+@@ -1584,39 +1674,243 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
+                     {"attempt_id": ctx["attempt_id"], "reason_ref": self.reason(ctx)})
+         self.assertEqual(self.view(ctx)[1]["receipt"], receipt, "settlement facts must not rewrite the receipt")
+ 
+-    def test_p2_v007_remediation_without_user_consent_is_refused_and_leaves_debt_open(self):
+-        import uuid
+-        from test_runtime_state_publication import pointer_file
+-        ctx = self.fixture(change=True, integrate=True)
+-        operations, root, workflow, state_ref = (ctx[key] for key in
+-                                                 ("operations", "root", "workflow", "state_ref"))
+-        receipt = self.view(ctx)[1].get("receipt")
+-        self.assertIsInstance(receipt, dict, "the debt receipt must be addressable")
+-        self.submit(ctx, "non-delivery", "non-delivery",
+-                    {"attempt_id": ctx["attempt_id"], "reason_ref": self.reason(ctx)})
+-        debt_view = operations.inspect(root, workflow, host=ctx["host"])
+-        self.assertEqual(len(self.debt_blockers(debt_view)), 1)
++    def test_p2_v006_non_delivery_then_replacement_pre_is_admitted_with_original_role_phase_and_scope(self):
++        ctx = self.fixture(change=True, integrate=False)
++        self.non_deliver(ctx)
++        paths = list(ctx["boundary"]["allowed_paths"])
++        response = self.submit(ctx, "replacement", "arm", self.arm_request(ctx, paths))
++        self.assertEqual(response["status"], "committed")
++        boundary = self.active_boundary(ctx)
++        self.assertEqual(boundary["role"], ctx["boundary"]["role"])
++        self.assertEqual(boundary["state"], ctx["boundary"]["state"])
++        self.assertEqual(boundary["allowed_paths"], paths)
++        view = ctx["operations"].inspect(ctx["root"], ctx["workflow"], host=ctx["host"])
++        self.assertEqual(len(view["outstanding_attempt_ids"]), 1, "exactly one replacement is open")
++        self.assertNotIn(ctx["attempt_id"], view["outstanding_attempt_ids"])
++
++    def test_p2_v006_exhausted_budget_needs_user_granted_attempt_once_and_replay_adds_nothing(self):
++        ctx = self.fixture(change=True, integrate=False)
++        paths = list(ctx["boundary"]["allowed_paths"])
++        for round_no in range(1, 5):  # slot_attempts is 5; four more attempts follow the first
++            self.non_deliver(ctx, f"non-delivery-{round_no}")
++            self.submit(ctx, f"replacement-{round_no}", "arm", self.arm_request(ctx, paths))
++            ctx = self.drive(ctx, change=True, integrate=False,
++                             content=f"p2 attempt {round_no}\n".encode())
++        self.non_deliver(ctx, "non-delivery-last")
++        exhausted = self.refused(ctx, "arm-exhausted", "arm", self.arm_request(ctx, paths))
++        self.assertIn("slot_attempts_exhausted", f"{getattr(exhausted, 'code', '')} {exhausted}")
++        no_decision = {"work_id": self.work_id(ctx)}
++        self.refused(ctx, "grant-no-decision", "grant-attempt", no_decision)
++        decision = self.decision(ctx, "grant one more attempt for the retired PRE work")
++        payload = self.grant_payload(ctx, decision)
++        granted = self.submit(ctx, "grant", "grant-attempt", payload)
++        self.assertEqual(granted["status"], "committed")
++        self.assertEqual(self.replay(ctx, "grant", "grant-attempt", payload), granted)
++        self.submit(ctx, "replacement-granted", "arm", self.arm_request(ctx, paths))
++        ctx = self.drive(ctx, change=True, integrate=False, content=b"p2 granted attempt\n")
++        self.non_deliver(ctx, "non-delivery-granted")
++        again = self.refused(ctx, "arm-exhausted-again", "arm", self.arm_request(ctx, paths))
++        self.assertIn("slot_attempts_exhausted", f"{getattr(again, 'code', '')} {again}",
++                      "one grant and its replay must add exactly one attempt")
++
++    def test_p2_v006_cancel_requires_user_decision_and_reaches_cancelled_without_delivery(self):
++        ctx = self.fixture(change=True, integrate=False)
++        root, state_ref = ctx["root"], ctx["state_ref"]
++        head = ctx["git"](root, "rev-parse", "HEAD")
++        self.refused(ctx, "cancel-no-decision", "cancel", {})
++        decision = self.decision(ctx, "cancel this workflow")
++        payload = self.cancel_payload(decision)
++        response = self.submit(ctx, "cancel", "cancel", payload)
++        self.assertEqual(response["status"], "committed")
+         state = json.loads((root / state_ref).read_text(encoding="utf-8"))
+-        original = json.loads((root / ctx["boundary"]["dispatch"]["ref"]).read_text(encoding="utf-8"))
+-        dispatch_value = copy.deepcopy(original)
+-        dispatch_value["dispatch_id"] = "p2-remediation-dispatch"
+-        prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
+-        dispatch = pointer_file(root, prefix + f"p2-dispatch-{uuid.uuid4().hex}.json", dispatch_value)
++        self.assertEqual(state["current_state"], "CANCELLED")
++        _, entry = self.view(ctx)
++        self.assertNotEqual(entry.get("delivery"), "delivered", "cancel must never deliver")
++        for key in ("outstanding_boundary", "dispatch_claim", "expected_review"):
++            self.assertIsNone(self.knowledge(ctx).get(key), key)
++        self.assertEqual(ctx["git"](root, "rev-parse", "HEAD"), head)
++        self.assertEqual(self.replay(ctx, "cancel", "cancel", payload), response)
++
++    def test_p2_v006_budget_successor_and_cancel_refuse_forged_user_decisions(self):
++        ctx = self.debted()
++        receipt = self.receipt(ctx)
++        forged = (True, "approved", {"ref": ".agents/orchestration/runtime/missing.json",
++                                     "sha256": "0" * 64})
++        for index, decision in enumerate(forged):
++            self.refused(ctx, f"forged-grant-{index}", "grant-attempt",
++                         self.grant_payload(ctx, decision))
++            self.refused(ctx, f"forged-successor-{index}", "successor",
++                         self.successor_payload("accept-as-is", receipt["receipt_id"], "forged", decision))
++            self.refused(ctx, f"forged-cancel-{index}", "cancel", self.cancel_payload(decision))
++        self.assertEqual(len(self.debt_blockers(self.view(ctx)[0])), 1)
++
++    def test_p2_v007_revert_successor_with_consent_reverts_exactly_once_and_settles(self):
++        ctx = self.debted()
++        root = ctx["root"]
++        receipt = self.receipt(ctx)
++        integrated_head = ctx["git"](root, "rev-parse", "HEAD")
++        self.refused(ctx, "revert-no-decision", "successor", {
++            "kind": "revert", "target": receipt["receipt_id"], "reason": "withdraw the bad PRE delta"})
++        self.assertEqual(ctx["git"](root, "rev-parse", "HEAD"), integrated_head)
++        decision = self.decision(ctx, f"revert integration receipt {receipt['receipt_id']}")
++        payload = self.successor_payload("revert", receipt["receipt_id"],
++                                         "withdraw the bad PRE delta", decision)
++        response = self.submit(ctx, "revert", "successor", payload)
++        self.assertEqual(response["status"], "committed")
++        self.assertIsInstance(response["result"].get("publication_seq"), int)
++        self.assertIsInstance(response["result"].get("stale"), list)
++        reverted_head = ctx["git"](root, "rev-parse", "HEAD")
++        self.assertEqual(ctx["git"](root, "rev-parse", "HEAD^"), integrated_head,
++                         "a revert is one new commit on top of the integrated effect")
++        self.assertEqual(ctx["git"](root, "rev-parse", "HEAD^{tree}"),
++                         ctx["git"](root, "rev-parse", ctx["base_oid"] + "^{tree}"))
++        view, entry = self.view(ctx)
++        self.assertEqual(self.debt_blockers(view), [])
++        self.assertEqual(entry["settlement"]["kind"], "reverted")
++        self.assertEqual(entry["settlement"]["receipt_ref"], receipt["receipt_id"])
++        self.assertEqual(entry["receipt"], receipt, "settlement must not rewrite the receipt")
++        self.assertEqual(self.replay(ctx, "revert", "successor", payload), response)
++        self.assertEqual(ctx["git"](root, "rev-parse", "HEAD"), reverted_head, "replay must not revert twice")
++        self.refused(ctx, "revert-again", "successor", payload)
++        self.assertEqual(ctx["git"](root, "rev-parse", "HEAD"), reverted_head,
++                         "a second operation on a reverted receipt must not revert again")
++
++    def test_p2_v007_conflicting_revert_is_refused_with_no_target_effect(self):
++        ctx = self.debted()
++        root = ctx["root"]
++        receipt = self.receipt(ctx)
++        (root / ctx["changed_path"]).write_bytes(b"p2 later conflicting target edit\n")
++        ctx["git"](root, "add", "--", ctx["changed_path"])
++        ctx["git"](root, "commit", "-m", "p2 conflicting edit after integration")
++        head = ctx["git"](root, "rev-parse", "HEAD")
++        decision = self.decision(ctx, "revert despite later edits")
++        self.refused(ctx, "revert-conflict", "successor", self.successor_payload(
++            "revert", receipt["receipt_id"], "conflict probe", decision))
++        self.assertEqual(ctx["git"](root, "rev-parse", "HEAD"), head)
++        self.assertEqual((root / ctx["changed_path"]).read_bytes(), b"p2 later conflicting target edit\n")
++        view, entry = self.view(ctx)
++        self.assertEqual(len(self.debt_blockers(view)), 1, "a refused revert leaves the debt open")
++        self.assertNotEqual((entry.get("settlement") or {}).get("kind"), "reverted")
++
++    def test_p2_v007_accept_as_is_with_separate_consent_closes_debt_without_delivery_or_git(self):
++        ctx = self.debted()
++        root = ctx["root"]
++        receipt = self.receipt(ctx)
++        head = ctx["git"](root, "rev-parse", "HEAD")
++        self.refused(ctx, "accept-no-decision", "successor", {
++            "kind": "accept-as-is", "target": receipt["receipt_id"], "reason": "keep the delta"})
++        decision = self.decision(ctx, f"keep integration receipt {receipt['receipt_id']} as is")
++        payload = self.successor_payload("accept-as-is", receipt["receipt_id"], "keep the delta", decision)
++        response = self.submit(ctx, "accept", "successor", payload)
++        self.assertEqual(response["status"], "committed")
++        view, entry = self.view(ctx)
++        self.assertEqual(self.debt_blockers(view), [])
++        self.assertEqual(entry["settlement"]["kind"], "kept_as_is")
++        self.assertEqual(entry["delivery"], "not_delivered", "acceptance is not a delivery")
++        self.assertEqual(ctx["git"](root, "rev-parse", "HEAD"), head, "accept-as-is runs no Git")
++        self.assertNotIn("complete", view["allowed_actions"], "gates are not bypassed by acceptance")
++        self.assertEqual(self.replay(ctx, "accept", "successor", payload), response)
++        self.assertEqual(len(self.debt_blockers(self.view(ctx)[0])), 0)
++
++    def test_p2_v007_invalidating_an_accepted_receipt_reopens_the_debt_without_git(self):
++        ctx = self.debted()
++        root = ctx["root"]
++        receipt = self.receipt(ctx)
++        head = ctx["git"](root, "rev-parse", "HEAD")
++        self.submit(ctx, "accept", "successor", self.successor_payload(
++            "accept-as-is", receipt["receipt_id"], "keep the delta",
++            self.decision(ctx, "keep the receipt as is")))
++        self.assertEqual(self.debt_blockers(self.view(ctx)[0]), [])
++        response = self.submit(ctx, "invalidate", "successor", self.successor_payload(
++            "invalidate", receipt["receipt_id"], "acceptance withdrawn",
++            self.decision(ctx, "withdraw acceptance of the receipt")))
++        self.assertEqual(response["status"], "committed")
++        view, entry = self.view(ctx)
++        self.assertEqual(len(self.debt_blockers(view)), 1, "withdrawal must reopen the debt")
++        self.assertEqual(ctx["git"](root, "rev-parse", "HEAD"), head, "invalidate runs no Git")
++        self.assertEqual(entry["receipt"], receipt)
++
++    def test_p2_v007_remediation_without_valid_user_consent_is_refused_and_leaves_debt_open(self):
++        ctx = self.debted()
++        receipt = self.receipt(ctx)
+         paths = [ctx["changed_path"]]
+-        prepared = core.prepare(root, state, {"dispatch": dispatch, "allowed_paths": paths})
+-        baseline = pointer_file(root, prefix + f"p2-baseline-{uuid.uuid4().hex}.json", prepared["baseline"])
+-        preflight = pointer_file(root, prefix + f"p2-preflight-{uuid.uuid4().hex}.json", prepared["preflight"])
+-        boundary = pointer_file(root, prefix + f"p2-boundary-{uuid.uuid4().hex}.json",
+-                                {**prepared["boundary"], "baseline": baseline, "preflight": preflight})
+-        request = {"dispatch": dispatch, "allowed_paths": paths, "boundary": boundary,
+-                   "baseline": baseline, "preflight": preflight,
+-                   "debt_refs": [receipt["receipt_id"]], "consent": None}
+-        before = (root / state_ref).read_bytes()
+-        with self.assertRaises(operations.OperationError):
+-            host_submit(root, workflow, debt_view["revision"], f"{workflow}:p2-remediation-arm",
+-                        "arm", request, host=ctx["host"])
+-        self.assertEqual((root / state_ref).read_bytes(), before)
+-        self.assertEqual(len(self.debt_blockers(operations.inspect(root, workflow, host=ctx["host"]))), 1)
++        attempts = len(self.view(ctx)[0]["attempts"])
++        for index, consent in enumerate((None, True, "approved",
++                                         {"ref": ".agents/orchestration/runtime/missing.json",
++                                          "sha256": "0" * 64})):
++            self.refused(ctx, f"remediation-consent-{index}", "arm", self.arm_request(
++                ctx, paths, debt_refs=[receipt["receipt_id"]], consent=consent))
++        self.refused(ctx, "ordinary-arm-over-debt", "arm", self.arm_request(ctx, paths))
++        view = self.view(ctx)[0]
++        self.assertEqual(len(self.debt_blockers(view)), 1)
++        self.assertEqual(len(view["attempts"]), attempts, "refusals must not charge an attempt")
++        self.assertEqual(view["outstanding_attempt_ids"], [])
++
++    def test_p2_v007_remediation_admits_only_original_role_phase_and_exact_receipt_path_union(self):
++        ctx = self.debted()
++        receipt = self.receipt(ctx)
++        paths = [ctx["changed_path"]]
++        refs = [receipt["receipt_id"]]
++        consent = self.decision(ctx, f"approve tester remediation of {receipt['receipt_id']}")
++        beyond = next((path for path in ctx["boundary"]["allowed_paths"] if path != ctx["changed_path"]),
++                      "p2_outside_receipt_scope/test_extra.py")
++        before = (ctx["root"] / ctx["state_ref"]).read_bytes()
++        with self.assertRaises(CheckError):
++            wide = self.arm_request(ctx, paths + [beyond], debt_refs=refs, consent=consent)
++            host_submit(ctx["root"], ctx["workflow"], self.view(ctx)[0]["revision"],
++                        f"{ctx['workflow']}:p2-remediation-wide", "arm", wide, host=ctx["host"])
++        self.assertEqual((ctx["root"] / ctx["state_ref"]).read_bytes(), before,
++                         "scope wider than the receipt paths must not be admitted")
++        response = self.submit(ctx, "remediation", "arm",
++                               self.arm_request(ctx, paths, debt_refs=refs, consent=consent))
++        self.assertEqual(response["status"], "committed")
++        boundary = self.active_boundary(ctx)
++        self.assertEqual(boundary["role"], ctx["boundary"]["role"], "remediation keeps the receipt role")
++        self.assertEqual(boundary["state"], ctx["boundary"]["state"], "remediation keeps the original phase")
++        self.assertEqual(sorted(boundary["allowed_paths"]), sorted(paths),
++                         "authority scope is exactly the receipt path union, not the whole unit")
++        view = self.view(ctx)[0]
++        self.assertEqual(len(view["outstanding_attempt_ids"]), 1)
++        self.assertEqual(len(self.debt_blockers(view)), 1, "admission alone settles nothing")
++        self.refused(ctx, "second-open-remediation", "arm", self.arm_request(
++            ctx, paths, debt_refs=refs, consent=self.decision(ctx, "a second concurrent remediation")))
++
++    def test_p2_v007_second_failed_remediation_accumulates_debt_and_needs_a_new_decision(self):
++        ctx = self.debted()
++        first = self.receipt(ctx)
++        paths = [ctx["changed_path"]]
++        consent = self.decision(ctx, "approve first tester remediation")
++        self.submit(ctx, "remediation-1", "arm", self.arm_request(
++            ctx, paths, debt_refs=[first["receipt_id"]], consent=consent))
++        second_ctx = self.drive(ctx, change=True, integrate=True, content=b"p2 failed remediation bytes\n")
++        self.non_deliver(second_ctx, "non-delivery-remediation")
++        second = self.receipt(second_ctx)
++        self.assertNotEqual(second["receipt_id"], first["receipt_id"])
++        view = self.view(second_ctx)[0]
++        self.assertEqual(len(self.debt_blockers(view)), 2, "the failed remediation joins the lineage")
++        self.assertEqual(self.receipt(ctx)["receipt_id"], first["receipt_id"], "first receipt stays open")
++        self.assertNotIn("arm", view["allowed_actions"])
++        refs = [first["receipt_id"], second["receipt_id"]]
++        self.refused(second_ctx, "reused-consent", "arm", self.arm_request(
++            second_ctx, paths, debt_refs=refs, consent=consent))
++        fresh = self.decision(second_ctx, "approve second tester remediation of both receipts")
++        response = self.submit(second_ctx, "remediation-2", "arm", self.arm_request(
++            second_ctx, paths, debt_refs=refs, consent=fresh))
++        self.assertEqual(response["status"], "committed")
++        self.assertEqual(sorted(self.active_boundary(second_ctx)["allowed_paths"]), sorted(paths))
++
++    def test_p2_v007_receipt_from_another_lineage_is_never_admitted_or_skipped(self):
++        ctx = self.debted()
++        other = self.debted()
++        own, foreign = self.receipt(ctx), self.receipt(other)
++        paths = [ctx["changed_path"]]
++        consent = self.decision(ctx, "approve tester remediation")
++        for index, refs in enumerate(([own["receipt_id"], foreign["receipt_id"]], [foreign["receipt_id"]])):
++            self.refused(ctx, f"cross-lineage-{index}", "arm", self.arm_request(
++                ctx, paths, debt_refs=refs, consent=consent))
++        view = self.view(ctx)[0]
++        self.assertEqual(len(self.debt_blockers(view)), 1)
++        self.assertEqual(view["outstanding_attempt_ids"], [])
+ 
+ 
+ if __name__ == "__main__":

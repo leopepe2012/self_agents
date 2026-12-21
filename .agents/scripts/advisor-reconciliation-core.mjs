@@ -1,4 +1,4 @@
-/** Deterministic, observe-only advisor transcript collector. No workflow transitions. */
+/** Deterministic, read-only advisor transcript collector. No workflow transitions. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -44,10 +44,11 @@ export function ledgerPath(root, workflowId) {
 }
 export function newLedger(workflowId) {
   if (!safeId(workflowId)) throw new Error('invalid workflow_id');
-  return { contract: CONTRACT, workflow_id: workflowId, mode: 'observe', inventory: { attestation: 'unverified', sessions_root: null, expected_dispatch_ids: [], sessions: [] }, scan: { watermarks: {}, issues: [] }, concerns: [], checkpoint: { status: 'pending', review_ref: null, review_digest: null } };
+  return { contract: CONTRACT, workflow_id: workflowId, mode: 'checkpoint', inventory: { attestation: 'unverified', sessions_root: null, expected_dispatch_ids: [], sessions: [] }, scan: { watermarks: {}, issues: [] }, concerns: [], checkpoint: { status: 'pending', review_ref: null, review_digest: null } };
 }
 function validLedger(ledger, workflowId) {
-  if(!isObj(ledger) || ledger.contract!==CONTRACT || ledger.workflow_id!==workflowId || ledger.mode!=='observe' ||
+  // Checkpoint is the only ledger mode; retired observe/enforce ledgers have no reader.
+  if(!isObj(ledger) || ledger.contract!==CONTRACT || ledger.workflow_id!==workflowId || ledger.mode!=='checkpoint' ||
       !isObj(ledger.inventory) || !Array.isArray(ledger.inventory.sessions) ||
       !Array.isArray(ledger.inventory.expected_dispatch_ids) ||
       ledger.inventory.expected_dispatch_ids.some(id=>!safeId(id)) ||

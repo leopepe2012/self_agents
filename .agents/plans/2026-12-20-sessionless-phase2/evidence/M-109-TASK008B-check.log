@@ -1,0 +1,36 @@
+TASK-008 8A+8B detecting check (parallel); HEAD 004d1f11a18c82025dc3d563f14975c69f50d827 + working tree
+compile exit=0
+## race
+ERROR: test_p2_v010_cancel_with_live_writer_fences_replays_and_late_terminal_is_evidence_only (test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_cancel_with_live_writer_fences_replays_and_late_terminal_is_evidence_only)
+knowledge_operations.OperationError: Terminal workflow evidence is closed
+FAIL: test_p2_v010_pending_plan_effect_happened_is_recorded_once_under_checkout_drift (test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_pending_plan_effect_happened_is_recorded_once_under_checkout_drift)
+knowledge_operations.OperationError: Reconcile the exact pending Git publication first
+AssertionError: Phase 2 behavior missing: 'cancel' refused with plan_publication_pending: Reconcile the exact pending Git publication first
+FAIL: test_p2_v010_pending_plan_effect_not_happened_is_cancelled_without_git_effect (test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_pending_plan_effect_not_happened_is_cancelled_without_git_effect)
+knowledge_operations.OperationError: Reconcile the exact pending Git publication first
+AssertionError: Phase 2 behavior missing: 'cancel' refused with plan_publication_pending: Reconcile the exact pending Git publication first
+Ran 8 tests in 165.744s
+FAILED (failures=2, errors=1)
+## v012
+FAIL: test_p2_v012_consent_matching_observed_descendants_releases_only_after_host_exit (test_knowledge_round2.SessionlessResourceConflictTests.test_p2_v012_consent_matching_observed_descendants_releases_only_after_host_exit)
+check_knowledge_targets.CheckError: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Historical intent lacks unique ordinary approval transition
+knowledge_operations.OperationError: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Historical intent lacks unique ordinary approval transition
+AssertionError: Phase 2 behavior missing: 'cancel' refused with candidate_transition_invalid: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Historical intent lacks unique ordinary approval transition
+FAIL: test_p2_v012_writer_fence_blocks_until_host_exit_and_clean_scan_and_other_proofs_do_not_replace_it (test_knowledge_round2.SessionlessResourceConflictTests.test_p2_v012_writer_fence_blocks_until_host_exit_and_clean_scan_and_other_proof
+check_knowledge_targets.CheckError: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Historical intent lacks unique ordinary approval transition
+knowledge_operations.OperationError: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Historical intent lacks unique ordinary approval transition
+AssertionError: Phase 2 behavior missing: 'cancel' refused with candidate_transition_invalid: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Historical intent lacks unique ordinary approval transition
+Ran 4 tests in 61.307s
+FAILED (failures=2)
+## v006
+Ran 8 tests in 279.342s
+OK
+## da
+Ran 1 test in 6.918s
+OK
+## p1
+Ran 11 tests in 177.295s
+OK
+## core
+Ran 59 tests in 13.676s
+OK

@@ -1,0 +1,13 @@
+# job=unit step=39 name=Test knowledge context delivery binding
+# run:
+python -m unittest discover -s .agents/tests -p "test_knowledge_delivery.py" -v
+# ---
+test_bound_active_refs_only_and_tampered_input (test_knowledge_delivery.DeliveryTests.test_bound_active_refs_only_and_tampered_input) ... ok
+test_mutation_epoch_changes_without_git (test_knowledge_delivery.DeliveryTests.test_mutation_epoch_changes_without_git) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 5.735s
+
+OK
+
+# exit=0

@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { completionVerdict, checkpointVerdict, completionAssessment, validateRetainedAssessment, transcriptDriftIssues, workspaceFingerprint } from './advisor-reconciliation-enforcement.mjs';
+import { checkpointVerdict, completionAssessment, validateRetainedAssessment, transcriptDriftIssues, workspaceFingerprint } from './advisor-reconciliation-enforcement.mjs';
 import { workflowInventory, recordAnswer, digest } from './advisor-session.mjs';
 import { advisorReportRef, writeAdvisorReconciliationHtmlReport, writeAdvisorReconciliationMarkdownReport } from './advisor-reconciliation-report.mjs';
 import {
@@ -13,6 +13,13 @@ import {
 } from './advisor-reconciliation-core.mjs';
 
 const commands = ['register', 'sync-dispatches', 'reconcile', 'review', 'decide', 'collect', 'check', 'summary', 'report', 'workflow-inventory', 'workflow-answer', 'completion-assessment', 'validate-completion-assessment'];
+/** `checkpoint` is the only advisor mode. Retired observe/enforce records are refused, never relabelled. */
+function advisorMode(runtime) {
+  const mode = runtime?.execution?.advisor_reconciliation?.mode;
+  if (mode === undefined || mode === null) return 'unenrolled';
+  if (mode !== 'checkpoint') throw new Error(`advisor_mode_retired: only checkpoint advisor enrollment is supported (got ${String(mode)})`);
+  return mode;
+}
 export function run(argv) {
   const [command, ...args] = argv;
   const flags = {};
@@ -75,7 +82,8 @@ export function run(argv) {
     // No task/session lifecycle callback is allowed to scan advisor transcripts.
     const runtime = loadWorkflowRuntime(root, ledger.workflow_id);
     const event = currentReviewEvent(root, runtime);
-    const checkpointMode = runtime.execution?.advisor_reconciliation?.mode === 'checkpoint';
+    const mode = advisorMode(runtime);
+    const checkpointMode = mode === 'checkpoint';
     const pending = ledger.pending_review;
     if (checkpointMode) {
       if (!pending) throw new Error('pending_review_missing: reviewer completion must be observed first');
@@ -102,7 +110,7 @@ export function run(argv) {
         report_ref: fs.existsSync(path.resolve(root, advisorReportRef(ledger.workflow_id)))
           ? advisorReportRef(ledger.workflow_id) : null,
         event_id: event.event_id,
-        mode: runtime.execution?.advisor_reconciliation?.mode || 'observe',
+        mode,
         collection: { status: previous.collection_status || 'unverified',
           sessions_scanned: previous.sessions_scanned ?? 0, known_gaps: [] },
         coverage_certified: false,
@@ -146,7 +154,7 @@ export function run(argv) {
       // Keep the same native reviewer obligation pending so explicit retry
       // after fixing the known gaps can collect and acknowledge exactly once.
       delete ledger.checkpoint.reconciliation;
-      result = { status: 'collection_incomplete', mode: runtime.execution?.advisor_reconciliation?.mode || 'observe',
+      result = { status: 'collection_incomplete', mode,
         event_id: event.event_id, collection: ledger.checkpoint.collection,
         scan_issues: scanIssues, dispatch_gaps: hintIssues, coverage_certified: false,
         outstanding: unresolvedConcerns(ledger).map(item => item.id),
@@ -163,7 +171,7 @@ export function run(argv) {
         ...pending, state: 'acknowledged', review_cycle: event.review_cycle,
         event_id: event.event_id, review_ref: event.review_ref, review_sha256: event.review_sha256
       };
-      result = { status: 'reconciled', mode: runtime.execution?.advisor_reconciliation?.mode || 'observe',
+      result = { status: 'reconciled', mode,
         event_id: event.event_id, collection: ledger.checkpoint.collection,
         coverage_certified: false, scan_issues: [], dispatch_gaps: [],
         outstanding: unresolvedConcerns(ledger).map(item => item.id),
@@ -180,7 +188,8 @@ export function run(argv) {
     const receipt = ledger.checkpoint?.reconciliation;
     if (receipt) receipt.invalidated = 'manual_collect';
     const runtime = (() => { try { return loadWorkflowRuntime(root, ledger.workflow_id); } catch { return null; } })();
-    if (runtime?.execution?.advisor_reconciliation?.mode === 'checkpoint' &&
+    const mode = advisorMode(runtime);
+    if (mode === 'checkpoint' &&
         ledger.pending_review?.state === 'acknowledged' &&
         receipt?.event_id === ledger.pending_review.event_id &&
         receipt?.invocation_key === ledger.pending_review.invocation_key) {
@@ -188,7 +197,7 @@ export function run(argv) {
       // No new invocation or receipt is fabricated by this diagnostic scan.
       ledger.pending_review.state = 'pending';
     }
-    result = { status: 'collection_diagnostic', mode: runtime?.execution?.advisor_reconciliation?.mode || 'observe',
+    result = { status: 'collection_diagnostic', mode,
       collection: { status: ledger.scan.issues.length ? 'incomplete' : 'not_reconciled',
         known_gaps: [...ledger.scan.issues] }, coverage_certified: false,
       scan_issues: [...ledger.scan.issues] };
@@ -207,14 +216,10 @@ export function run(argv) {
   }
 
   const currentRuntime = (() => { try { return loadWorkflowRuntime(root, ledger.workflow_id); } catch { return null; } })();
-  const mode = currentRuntime?.execution?.advisor_reconciliation?.mode || 'observe';
+  const mode = advisorMode(currentRuntime);
   const collection = ledger.checkpoint?.collection
     ? { ...ledger.checkpoint.collection }
     : { status: 'unverified', known_gaps: [...(ledger.scan?.issues || [])] };
-  if (command === 'check' && mode === 'enforce') {
-    return { workflow_id: ledger.workflow_id, mode, collection, coverage_certified: false,
-      ...completionVerdict(root, ledger, currentRuntime), concern_count: ledger.concerns.length };
-  }
   if (command === 'check' && mode === 'checkpoint') {
     return { workflow_id: ledger.workflow_id, mode, collection, coverage_certified: false,
       ...checkpointVerdict(root, ledger, currentRuntime), concern_count: ledger.concerns.length };

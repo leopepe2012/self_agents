@@ -199,6 +199,8 @@ Record cancellation without remediation.
 
 ## Transitions
 
+Standalone review is not enrolled in delivery. Its `cancelled` rows keep the `user_cancelled` guard on the states listed below; the delivery [host `cancel` action](../contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action), host `successor-rewind` and [multi-unit PRE](../contracts/RUNTIME_RECOVERY_CORRECTION.md#multi-unit-pre) do not apply, and legacy-resume `PRE_IMPLEMENT_TESTING` keeps its single historical baseline. Review and remediation gates are unchanged.
+
 Every legal move. A transition may fire only when its guard holds; approval-gated targets also require the explicit user approval noted on the state above.
 
 | From | Event | Guard | To |

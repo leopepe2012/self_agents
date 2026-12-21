@@ -1,0 +1,31 @@
+# job=default-activation-shard4 step=2 name=Run default-activation shard 4 of 4
+# run:
+python .agents/scripts/unittest_shard.py --shard 4 --of 4
+# ---
+test_active_greenfield_capture (test_knowledge_default_activation.DefaultActivationTests.test_active_greenfield_capture) ... ok
+test_active_bug (test_knowledge_default_activation.DefaultActivationTests.test_active_bug) ... ok
+test_active_early_cancellation_has_real_transition_lineage (test_knowledge_default_activation.DefaultActivationTests.test_active_early_cancellation_has_real_transition_lineage) ... ok
+test_legacy_active_blocked_terminal_readable_and_code_review_excluded (test_knowledge_default_activation.DefaultActivationTests.test_legacy_active_blocked_terminal_readable_and_code_review_excluded) ... ok
+test_active_legacy_tester_refuses_before_writing_evidence (test_knowledge_default_activation.DefaultActivationTests.test_active_legacy_tester_refuses_before_writing_evidence) ... ok
+test_kgf_successful_case_protection_filters_failed_pre_and_ambiguous_mapping (test_knowledge_default_activation.DefaultActivationTests.test_kgf_successful_case_protection_filters_failed_pre_and_ambiguous_mapping)
+VP-012: only successfully demonstrated cases protect the canonical projection. ... ok
+test_w05a2b3_default_normalized_lifecycle (test_knowledge_default_activation.DefaultActivationTests.test_w05a2b3_default_normalized_lifecycle) ... ok
+test_w05d_explicit_planning_trace_unit_lifecycle (test_knowledge_default_activation.DefaultActivationTests.test_w05d_explicit_planning_trace_unit_lifecycle) ... ok
+
+Slowest test durations
+----------------------------------------------------------------------
+175.087s   test_w05a2b3_default_normalized_lifecycle (test_knowledge_default_activation.DefaultActivationTests.test_w05a2b3_default_normalized_lifecycle)
+99.006s    test_w05d_explicit_planning_trace_unit_lifecycle (test_knowledge_default_activation.DefaultActivationTests.test_w05d_explicit_planning_trace_unit_lifecycle)
+60.450s    test_active_greenfield_capture (test_knowledge_default_activation.DefaultActivationTests.test_active_greenfield_capture)
+58.955s    test_active_bug (test_knowledge_default_activation.DefaultActivationTests.test_active_bug)
+2.812s     test_active_early_cancellation_has_real_transition_lineage (test_knowledge_default_activation.DefaultActivationTests.test_active_early_cancellation_has_real_transition_lineage)
+2.489s     test_legacy_active_blocked_terminal_readable_and_code_review_excluded (test_knowledge_default_activation.DefaultActivationTests.test_legacy_active_blocked_terminal_readable_and_code_review_excluded)
+0.011s     test_kgf_successful_case_protection_filters_failed_pre_and_ambiguous_mapping (test_knowledge_default_activation.DefaultActivationTests.test_kgf_successful_case_protection_filters_failed_pre_and_ambiguous_mapping)
+0.001s     test_active_legacy_tester_refuses_before_writing_evidence (test_knowledge_default_activation.DefaultActivationTests.test_active_legacy_tester_refuses_before_writing_evidence)
+
+----------------------------------------------------------------------
+Ran 8 tests in 398.811s
+
+OK
+
+# exit=0

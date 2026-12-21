@@ -1,0 +1,14 @@
+TASK-007 remediation (s6+7 + IMPLEMENTATION scope) detecting check (parallel); HEAD 588131f3d11747f6e8a329e67d12d98e4b33d58b + working tree
+compile exit=0
+## v007
+Ran 9 tests in 274.159s
+OK
+## w04
+Ran 1 test in 65.475s
+OK
+## core
+Ran 59 tests in 12.608s
+OK
+## p1
+Ran 11 tests in 167.818s
+OK

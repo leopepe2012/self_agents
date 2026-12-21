@@ -250,17 +250,21 @@ test('F3 late advisor append causes stale terminal check but does not auto-resca
   assert.deepEqual(fs.readFileSync(f.ledgerFile),before);
 });
 
-test('F3 observe diagnostic remains non-certified and enforce still cannot pass',async t=>{
+test('F3 no inventory: retired observe and enforce modes never pass and never claim runtime certification',async t=>{
   for (const mode of ['observe','enforce']) {
     await t.test(mode,t0=>{
       const f=fixture(t0,{mode,registered:false});
-      assert.equal(f.reconcile().status,'collection_incomplete');
-      const result=f.check();
-      assert.equal(result.mode,mode);
+      let result;
+      try { f.reconcile(); result=f.check(); }
+      catch (error) {
+        // Refusing a retired mode outright is a valid outcome; it must not be the retired certification path.
+        assert.doesNotMatch(String(error.message),/omp_runtime_certification_not_implemented/);
+        return;
+      }
       assert.equal(result.coverage_certified,false);
       assert.notEqual(result.status,'pass');
-      if(mode==='enforce')
-        assert(result.problems.includes('omp_runtime_certification_not_implemented'));
+      assert.ok(!(result.problems||[]).includes('omp_runtime_certification_not_implemented'),
+        `retired ${mode} mode must not reach the enforce certification verdict`);
     });
   }
 });

@@ -1,0 +1,142 @@
+# job=unit step=10 name=Test OMP Advisor Finding v1 content contract
+# run:
+node --test .omp/advisor-contract/tests/*.test.mjs
+# ---
+TAP version 13
+# Subtest: valid concern formats and parses without changing native severity
+ok 1 - valid concern formats and parses without changing native severity
+  ---
+  duration_ms: 1.8686
+  type: 'test'
+  ...
+# Subtest: nit and blocker are accepted as native severities
+ok 2 - nit and blocker are accepted as native severities
+  ---
+  duration_ms: 0.3262
+  type: 'test'
+  ...
+# Subtest: legacy text is not misrepresented as structured
+ok 3 - legacy text is not misrepresented as structured
+  ---
+  duration_ms: 0.1101
+  type: 'test'
+  ...
+# Subtest: reject missing, unsupported and dishonest synthetic structure
+ok 4 - reject missing, unsupported and dishonest synthetic structure
+  ---
+  duration_ms: 0.7699
+  type: 'test'
+  ...
+# Subtest: strict note parser rejects invalid field order and evidence
+ok 5 - strict note parser rejects invalid field order and evidence
+  ---
+  duration_ms: 0.247
+  type: 'test'
+  ...
+# Subtest: unverified evidence remains explicitly unverified
+ok 6 - unverified evidence remains explicitly unverified
+  ---
+  duration_ms: 0.1521
+  type: 'test'
+  ...
+# Subtest: invalid secret-like note is not echoed in validation errors
+ok 7 - invalid secret-like note is not echoed in validation errors
+  ---
+  duration_ms: 0.1675
+  type: 'test'
+  ...
+# Subtest: schema and runtime field constraints agree on Unicode, whitespace and control fixtures
+ok 8 - schema and runtime field constraints agree on Unicode, whitespace and control fixtures
+  ---
+  duration_ms: 1.3811
+  type: 'test'
+  ...
+# Subtest: field lengths are bounded by Unicode code points, not UTF-16 units
+ok 9 - field lengths are bounded by Unicode code points, not UTF-16 units
+  ---
+  duration_ms: 0.4331
+  type: 'test'
+  ...
+# Subtest: parser accepts CRLF, preserves severity and rejects extra or duplicated fields
+ok 10 - parser accepts CRLF, preserves severity and rejects extra or duplicated fields
+  ---
+  duration_ms: 0.5739
+  type: 'test'
+  ...
+# Subtest: parser caps oversized notes and does not echo raw content on rejection
+ok 11 - parser caps oversized notes and does not echo raw content on rejection
+  ---
+  duration_ms: 0.1923
+  type: 'test'
+  ...
+# Subtest: strict structure rejects unknown fields and does not synthesize runtime provenance
+ok 12 - strict structure rejects unknown fields and does not synthesize runtime provenance
+  ---
+  duration_ms: 0.1693
+  type: 'test'
+  ...
+# Subtest: invalid metadata severity is not inferred from note body
+ok 13 - invalid metadata severity is not inferred from note body
+  ---
+  duration_ms: 0.1678
+  type: 'test'
+  ...
+# Subtest: decorated numbered note uses short header, icons and bold labels
+ok 14 - decorated numbered note uses short header, icons and bold labels
+  ---
+  duration_ms: 0.3628
+  type: 'test'
+  ...
+# Subtest: multiple independently-numbered notes retain their own local indexes
+ok 15 - multiple independently-numbered notes retain their own local indexes
+  ---
+  duration_ms: 0.2169
+  type: 'test'
+  ...
+# Subtest: unnumbered heading is supported when no reliable index exists
+ok 16 - unnumbered heading is supported when no reliable index exists
+  ---
+  duration_ms: 0.1146
+  type: 'test'
+  ...
+# Subtest: decorated note works with CRLF and retains evidence basis and severity
+ok 17 - decorated note works with CRLF and retains evidence basis and severity
+  ---
+  duration_ms: 0.1175
+  type: 'test'
+  ...
+# Subtest: decorated formatter rejects missing or malformed presentation values
+ok 18 - decorated formatter rejects missing or malformed presentation values
+  ---
+  duration_ms: 0.7562
+  type: 'test'
+  ...
+# Subtest: decorated parser rejects tampered prefixes, numbers, headings and excessive summaries
+ok 19 - decorated parser rejects tampered prefixes, numbers, headings and excessive summaries
+  ---
+  duration_ms: 0.2161
+  type: 'test'
+  ...
+# Subtest: legacy five-field notes retain byte-compatible format and parse shape
+ok 20 - legacy five-field notes retain byte-compatible format and parse shape
+  ---
+  duration_ms: 0.1187
+  type: 'test'
+  ...
+# Subtest: WATCHDOG guidance specifies the same fixed decorated prefixes as formatter
+ok 21 - WATCHDOG guidance specifies the same fixed decorated prefixes as formatter
+  ---
+  duration_ms: 7.9012
+  type: 'test'
+  ...
+1..21
+# tests 21
+# suites 0
+# pass 21
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 188.3771
+
+# exit=0

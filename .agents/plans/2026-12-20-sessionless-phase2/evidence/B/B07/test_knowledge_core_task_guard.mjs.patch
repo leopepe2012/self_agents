@@ -1,0 +1,206 @@
+diff --git a/.agents/tests/test_knowledge_core_task_guard.mjs b/.agents/tests/test_knowledge_core_task_guard.mjs
+index 64e2ffb..1e026df 100644
+--- a/.agents/tests/test_knowledge_core_task_guard.mjs
++++ b/.agents/tests/test_knowledge_core_task_guard.mjs
+@@ -3473,3 +3473,201 @@ test('CR-012: inventory without an array controls field denies DIRECT, planning
+     });
+   }
+ });
++
++// VP-015 / REQ-010 / AC32: main is unrestricted outside any worktree's runtime
++// tree without a grant; a runtime target, an opaque mutation or an internal host
++// path refuses the whole batch before any rewrite.
++const P2V015_RUNTIME = '.agents/orchestration/runtime';
++function p2v015Root(t) {
++  const f = scopeRoot(t, { files: {
++    ...scopeDefaultFiles(),
++    'src/n.ipynb': '{"cells":[]}\n',
++    '.agents/orchestration/runtime-archive/keep.json': '{}\n',
++  } });
++  f.write(`${P2V015_RUNTIME}/wf-x.json`, '{}\n');
++  const linked = path.join(f.base, 'linked');
++  f.git(['worktree', 'add', '-q', '-b', 'p2v015-linked', linked]);
++  const linkedRuntime = path.join(linked, P2V015_RUNTIME);
++  fs.mkdirSync(linkedRuntime, { recursive: true });
++  fs.writeFileSync(path.join(linkedRuntime, 'wf-linked.json'), '{}\n');
++  fs.symlinkSync(linkedRuntime, path.join(f.root, 'src', 'rt-alias'), 'junction');
++  fs.symlinkSync(path.join(f.root, 'src'), path.join(f.root, 'docs', 'src-alias'), 'junction');
++  return { ...f, linked, linkedRuntime };
++}
++const p2v015Patch = (...names) => '*** Begin Patch\n'
++  + names.map(name => `*** Update File: ${name}\n@@\n+x\n`).join('') + '*** End Patch';
++// Every tool whose effect set is fully named by its payload, for one extra target T.
++function p2v015Batches(target, first = 'src/a.py') {
++  return {
++    edit: { toolName: 'edit', input: { path: target, content: 'x' } },
++    write: { toolName: 'write', input: { path: target, content: 'x' } },
++    'edit batch': { toolName: 'edit', input: { edits: [{ path: first, content: 'x' }, { path: target, content: 'x' }] } },
++    'edit patch': { toolName: 'edit', input: { input: p2v015Patch(first, target) } },
++    apply_patch: { toolName: 'apply_patch', input: { input: p2v015Patch(first, target) } },
++    delete: { toolName: 'apply_patch',
++      input: { input: `*** Begin Patch\n*** Update File: ${first}\n@@\n+x\n*** Delete File: ${target}\n*** End Patch` } },
++    move: { toolName: 'edit', input: { path: first, rename: target } },
++    ast_edit: { toolName: 'ast_edit', input: { path: target, ops: [{ pat: 'a', out: 'b' }] } },
++    notebook_edit: { toolName: 'notebook_edit', input: { path: target, edits: [] } },
++    rename_file: { toolName: 'lsp', input: { action: 'rename_file', file: first, new_name: target, apply: true } },
++  };
++}
++const p2v015Allowed = (result, label) => assert.notEqual(result?.block, true,
++  `Phase 2 behavior missing: main must write outside runtime without a grant (${label}): ${result?.reason}`);
++function p2v015Denied(result, pattern, label) {
++  assert.equal(result?.block, true, `Phase 2 behavior missing: ${label} must be refused`);
++  assert.match(result.reason, pattern, `Phase 2 behavior missing: ${label} must name the policy: ${result.reason}`);
++  assert.equal(result.input, undefined, `${label}: a refused batch must not be rewritten`);
++}
++
++test('p2-v015: main edits, writes, patches, moves and deletes outside runtime need no grant', t => {
++  const f = p2v015Root(t);
++  const guard = f.guard();
++  const main = f.main();
++  const before = fs.readFileSync(path.join(f.root, 'src/a.py'));
++  const targets = [
++    'src/app.py', 'docs/note.md', 'src/n.ipynb',
++    path.join(f.root, 'src/b.py'),
++    '.agents/orchestration/runtime-archive/keep.json',
++    '.AGENTS/Orchestration/Runtime-Archive/keep.json',
++    'docs/src-alias/c.py',
++  ];
++  for (const target of targets)
++    for (const [label, event] of Object.entries(p2v015Batches(target)))
++      p2v015Allowed(guard.guardWrite(event, main), `${label} ${target}`);
++  // Mixed resolved batches keep both members.
++  p2v015Allowed(guard.guardWrite({ toolName: 'apply_patch',
++    input: { input: p2v015Patch('src/a.py', 'docs/note.md', 'src/d.py') } }, main), 'multi-file patch');
++  // Preview and read operations of the adapters are not mutations.
++  for (const input of [{ action: 'rename', file: 'src/app.py', line: 1, symbol: 'value', new_name: 'v', apply: false },
++    { action: 'code_actions', file: 'src/app.py', line: 1, apply: false },
++    { action: 'references', file: 'src/app.py', line: 1, symbol: 'value' }])
++    p2v015Allowed(guard.guardWrite({ toolName: 'lsp', input }, main), `lsp ${input.action}`);
++  assert.deepEqual(fs.readFileSync(path.join(f.root, 'src/a.py')), before, 'the guard never changes bytes itself');
++});
++
++test('p2-v015: a live non-terminal workflow and a fence do not stop main outside runtime', t => {
++  const f = p2v015Root(t);
++  scopeWorkflow(f, { id: 'wf-p2-v015' });
++  const guard = f.guard();
++  const main = f.main({ ui: undefined, hasUI: false });
++  p2v015Allowed(guard.guardWrite({ toolName: 'write', input: { path: 'src/app.py', content: 'value = 7\n' } }, main),
++    'write beside a running implementer workflow without any grant or UI');
++  p2v015Allowed(guard.guardWrite({ toolName: 'edit',
++    input: { input: p2v015Patch('src/other.py', 'docs/other.md') } }, main), 'patch beside a running workflow');
++});
++
++test('p2-v015: any runtime target of any worktree refuses the whole batch through every alias', t => {
++  const f = p2v015Root(t);
++  const guard = f.guard();
++  const main = f.main();
++  const bytes = fs.readFileSync(path.join(f.root, 'src/a.py'));
++  const runtimeTargets = {
++    'own runtime': `${P2V015_RUNTIME}/wf-x.json`,
++    'case alias': '.AGENTS/Orchestration/RUNTIME/wf-x.json',
++    'nonexistent child': `${P2V015_RUNTIME}/new/deep/child.json`,
++    'absolute own runtime': path.join(f.root, P2V015_RUNTIME, 'wf-x.json'),
++    'linked worktree runtime': path.join(f.linkedRuntime, 'wf-linked.json'),
++    'junction into linked runtime': 'src/rt-alias/wf-linked.json',
++    'junction nonexistent child': 'src/rt-alias/not-yet/child.json',
++  };
++  for (const [name, target] of Object.entries(runtimeTargets))
++    for (const [label, event] of Object.entries(p2v015Batches(target)))
++      p2v015Denied(guard.guardWrite(event, main), /runtime/i, `${label} to ${name}`);
++  // The resolved sibling that merely shares the prefix stays writable in the same shape.
++  for (const [label, event] of Object.entries(p2v015Batches('.agents/orchestration/runtime-archive/keep.json')))
++    p2v015Allowed(guard.guardWrite(event, main), `${label} runtime-archive`);
++  assert.deepEqual(fs.readFileSync(path.join(f.root, 'src/a.py')), bytes);
++  assert.equal(fs.readFileSync(path.join(f.linkedRuntime, 'wf-linked.json'), 'utf8'), '{}\n');
++});
++
++test('p2-v015: main bash with an explicit runtime path is refused and other bash stays open', t => {
++  const f = p2v015Root(t);
++  const guard = f.guard();
++  const main = f.main();
++  const bash = command => guard.guardWrite({ toolName: 'bash', input: { command } }, main);
++  const linkedFile = path.join(f.linkedRuntime, 'wf-linked.json').replaceAll('\\', '/');
++  for (const command of [
++    `printf x > ${P2V015_RUNTIME}/wf-x.json`,
++    `rm -f ${P2V015_RUNTIME}/wf-x.json`,
++    `cp src/a.py ${P2V015_RUNTIME}/new/copy.json`,
++    `sed -i s/a/b/ .AGENTS/ORCHESTRATION/RUNTIME/wf-x.json`,
++    `cd src && mv a.py ../${P2V015_RUNTIME}/moved.json`,
++    `echo x | tee "${linkedFile}"`,
++    `cp src/a.py ${linkedFile}`,
++  ]) p2v015Denied(bash(command), /runtime/i, `bash ${command}`);
++  for (const command of [
++    'git status --short',
++    'python -m unittest discover -s .agents/tests -p test_x.py',
++    `printf x > .agents/orchestration/runtime-archive/out.json`,
++    'printf x > src/a.py',
++    'node --test tests/test_probe.mjs',
++  ]) p2v015Allowed(bash(command), `bash ${command}`);
++});
++
++test('p2-v015: opaque mutations without a bound preview and MCP, xd and IntelliJ wrappers are refused', t => {
++  const f = p2v015Root(t);
++  const guard = f.guard();
++  const main = f.main();
++  const opaque = [
++    ['lsp code_actions apply', { toolName: 'lsp', input: { action: 'code_actions', file: 'src/app.py', line: 1, apply: true, query: 'import' } }],
++    ['lsp rename without preview', { toolName: 'lsp', input: { action: 'rename', file: 'src/app.py', line: 1, symbol: 'value', new_name: 'v' } }],
++    ['mcp intellij rename refactoring', { toolName: 'mcp__intellij_rename_refactoring',
++      input: { pathInProject: 'src/app.py', symbolName: 'value', newName: 'v' } }],
++    ['mcp intellij reformat', { toolName: 'mcp__intellij_reformat_file', input: { path: 'src/app.py' } }],
++    ['xd intellij rename refactoring', { toolName: 'write', input: { path: 'xd://mcp__intellij_rename_refactoring',
++      content: JSON.stringify({ pathInProject: 'src/app.py', symbolName: 'value', newName: 'v' }) } }],
++    ['xd unknown mutating device', { toolName: 'write', input: { path: 'xd://mcp__intellij_execute_run_configuration',
++      content: '{}' } }],
++  ];
++  for (const [label, event] of opaque)
++    p2v015Denied(guard.guardWrite(event, main), /preview|opaque|undetermined|determin/i, label);
++  // An adapter that names its file is judged by the resolved target.
++  p2v015Denied(guard.guardWrite({ toolName: 'mcp__intellij_replace_text_in_file',
++    input: { pathInProject: `${P2V015_RUNTIME}/wf-x.json`, oldText: '{}', newText: '[]' } }, main),
++  /runtime/i, 'mcp intellij replace_text_in_file in runtime');
++  p2v015Denied(guard.guardWrite({ toolName: 'mcp__intellij_create_new_file',
++    input: { pathInProject: 'src/rt-alias/not-yet/new.json', text: '{}' } }, main),
++  /runtime/i, 'mcp intellij create_new_file through a junction into runtime');
++  p2v015Allowed(guard.guardWrite({ toolName: 'mcp__intellij_replace_text_in_file',
++    input: { pathInProject: 'src/app.py', oldText: 'value', newText: 'v' } }, main), 'mcp intellij replace_text_in_file outside runtime');
++  // Read-only adapter calls stay open.
++  for (const event of [
++    { toolName: 'mcp__intellij_get_file_text_by_path', input: { pathInProject: 'src/app.py' } },
++    { toolName: 'mcp__codegraph_explore', input: { query: 'x' } },
++    { toolName: 'write', input: { path: 'xd://mcp__codegraph_explore', content: '{}' } },
++  ]) p2v015Allowed(guard.guardWrite(event, main), `read-only ${event.toolName}`);
++});
++
++test('p2-v015: main cannot reach the internal host through shell, python or bridge entrypoints', t => {
++  const f = p2v015Root(t);
++  const guard = f.guard();
++  const main = f.main();
++  for (const command of [
++    'python .agents/scripts/knowledge_runtime.py --host-server',
++    'python .agents/scripts/knowledge_runtime.py --host-operation inspect',
++    'python -c "import knowledge_operations"',
++    'python -m knowledge_operations',
++    'python .agents/scripts/runtime_state_publication.py',
++    'python .agents/scripts/knowledge_transition.py',
++  ]) p2v015Denied(guard.guardWrite({ toolName: 'bash', input: { command } }, main), /host|bridge|internal/i,
++    `main bash ${command}`);
++  p2v015Denied(guard.guardWrite({ toolName: 'python',
++    input: { code: 'import knowledge_operations\nknowledge_operations.main()' } }, main), /host|bridge|internal/i,
++  'main python import of a host module');
++  p2v015Allowed(guard.guardWrite({ toolName: 'bash',
++    input: { command: 'python .agents/scripts/knowledge_runtime.py --help' } }, main), 'host help text');
++});
++
++test('p2-v015: child writers keep role, scope and bridge limits while main is unrestricted', t => {
++  const f = p2v015Root(t);
++  const guard = f.guard();
++  const impl = scopeChildCtx(f, 'implementer', 'p2v015-impl', f.session('p2v015-impl'));
++  expectScopeBlock(guard.guardWrite({ toolName: 'write', input: { path: 'src/app.py', content: 'x' } }, impl), null,
++    'ungranted implementer write');
++  expectScopeBlock(guard.guardWrite({ toolName: 'write',
++    input: { path: `${P2V015_RUNTIME}/wf-x.json`, content: 'x' } }, impl), null, 'implementer runtime write');
++  expectScopeBlock(guard.guardWrite({ toolName: 'bash',
++    input: { command: 'python -c "import knowledge_operations"' } }, impl), /main host operation/,
++  'implementer host bridge');
++});

@@ -1,0 +1,33 @@
+# job=default-activation-shard3 step=2 name=Run default-activation shard 3 of 4
+# run:
+python .agents/scripts/unittest_shard.py --shard 3 --of 4
+# ---
+test_active_feature_with_preparation (test_knowledge_default_activation.DefaultActivationTests.test_active_feature_with_preparation) ... ok
+test_active_quick (test_knowledge_default_activation.DefaultActivationTests.test_active_quick) ... ok
+test_active_legacy_tester_refuses_before_writing_evidence (test_knowledge_default_activation.DefaultActivationTests.test_active_legacy_tester_refuses_before_writing_evidence) ... ok
+test_staged_release_boundary_and_profile_reader_compatibility (test_knowledge_default_activation.DefaultActivationTests.test_staged_release_boundary_and_profile_reader_compatibility) ... ok
+test_kgf_successful_case_protection_filters_failed_pre_and_ambiguous_mapping (test_knowledge_default_activation.DefaultActivationTests.test_kgf_successful_case_protection_filters_failed_pre_and_ambiguous_mapping)
+VP-012: only successfully demonstrated cases protect the canonical projection. ... ok
+test_s_profile_protected_index_lifecycle (test_knowledge_default_activation.DefaultActivationTests.test_s_profile_protected_index_lifecycle) ... ok
+test_s_profile_rejects_indexed_review_report_mismatch (test_knowledge_default_activation.DefaultActivationTests.test_s_profile_rejects_indexed_review_report_mismatch) ... ok
+test_s_protected_preparation_and_remediation_normalized_lifecycle (test_knowledge_default_activation.DefaultActivationTests.test_s_protected_preparation_and_remediation_normalized_lifecycle) ... ok
+test_w05c_legacy_sealed_tester_lifecycle (test_knowledge_default_activation.DefaultActivationTests.test_w05c_legacy_sealed_tester_lifecycle) ... ok
+
+Slowest test durations
+----------------------------------------------------------------------
+27.928s    test_s_protected_preparation_and_remediation_normalized_lifecycle (test_knowledge_default_activation.DefaultActivationTests.test_s_protected_preparation_and_remediation_normalized_lifecycle)
+13.104s    test_s_profile_protected_index_lifecycle (test_knowledge_default_activation.DefaultActivationTests.test_s_profile_protected_index_lifecycle)
+12.134s    test_s_profile_rejects_indexed_review_report_mismatch (test_knowledge_default_activation.DefaultActivationTests.test_s_profile_rejects_indexed_review_report_mismatch)
+10.067s    test_w05c_legacy_sealed_tester_lifecycle (test_knowledge_default_activation.DefaultActivationTests.test_w05c_legacy_sealed_tester_lifecycle)
+7.092s     test_active_feature_with_preparation (test_knowledge_default_activation.DefaultActivationTests.test_active_feature_with_preparation)
+6.037s     test_active_quick (test_knowledge_default_activation.DefaultActivationTests.test_active_quick)
+0.003s     test_kgf_successful_case_protection_filters_failed_pre_and_ambiguous_mapping (test_knowledge_default_activation.DefaultActivationTests.test_kgf_successful_case_protection_filters_failed_pre_and_ambiguous_mapping)
+0.001s     test_active_legacy_tester_refuses_before_writing_evidence (test_knowledge_default_activation.DefaultActivationTests.test_active_legacy_tester_refuses_before_writing_evidence)
+0.000s     test_staged_release_boundary_and_profile_reader_compatibility (test_knowledge_default_activation.DefaultActivationTests.test_staged_release_boundary_and_profile_reader_compatibility)
+
+----------------------------------------------------------------------
+Ran 9 tests in 76.382s
+
+OK
+
+# exit=0

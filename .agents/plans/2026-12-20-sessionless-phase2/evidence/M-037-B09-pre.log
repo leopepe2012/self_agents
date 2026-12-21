@@ -1,0 +1,190 @@
+cwd=F:\CodeSource\self_agents-sessionless-p2 head=2927d6c tree=8d7c838a138172682192a222b1bbfde68ed47960
+python=Python 3.12.10 exe=C:\Users\leope\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe
+status:
+ M .agents/plans/2026-12-20-sessionless-phase2/progress.md
+M  .agents/tests/test_contract_validators.py
+M  .agents/tests/test_knowledge_candidate_integration.py
+M  .agents/tests/test_knowledge_core.py
+M  .agents/tests/test_knowledge_core_task_guard.mjs
+M  .agents/tests/test_knowledge_crash_recovery.py
+M  .agents/tests/test_knowledge_default_activation.py
+M  .agents/tests/test_knowledge_recovery.py
+M  .agents/tests/test_knowledge_round2.py
+M  .agents/tests/test_tester_stage.py
+ M .omp/config.yml
+M  .omp/extensions/enforce-agent-boundaries.test.mjs
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/B/
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-027-B01-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-028-B02-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-029-B01b-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-030-B02b-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-031-B03-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-032-B04-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-033-B04b-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-034-B05-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-035-B06-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-036-B07-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-037-B09-pre.log
+worktree-diff-sha256(tests)=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_recovery.py' -k 'p2_v018' -v
+test_p2_v018_exhausted_work_needs_consented_grant_that_adds_one_attempt_and_launches_nothing (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v018_exhausted_work_needs_consented_grant_that_adds_one_attempt_and_launches_nothing) ... FAIL
+test_p2_v018_grant_is_refused_while_an_attempt_of_the_work_is_not_retired (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v018_grant_is_refused_while_an_attempt_of_the_work_is_not_retired) ... FAIL
+test_p2_v018_grant_successor_and_cancel_reject_missing_consent_with_unchanged_counters (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v018_grant_successor_and_cancel_reject_missing_consent_with_unchanged_counters) ... FAIL
+test_p2_v018_non_delivery_and_interrupted_need_no_consent_but_launch_and_accept_nothing (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v018_non_delivery_and_interrupted_need_no_consent_but_launch_and_accept_nothing) ... FAIL
+
+======================================================================
+FAIL: test_p2_v018_exhausted_work_needs_consented_grant_that_adds_one_attempt_and_launches_nothing (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v018_exhausted_work_needs_consented_grant_that_adds_one_attempt_and_launches_nothing)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 1548, in submit
+    return host_submit(root, workflow, view["revision"], f"{workflow}:p2-{name}", action,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 225, in host_submit
+    return _host_request(root, "submit", {
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 221, in _host_request
+    return host_request(root, method, params, reservation=reservation)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_runtime_state_publication.py", line 80, in host_request
+    return operations._serve_request(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1718, in _serve_request
+    return _dispatch(root, envelope, host)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1750, in _dispatch
+    result = function(root, host=host, **params)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1164, in submit
+    raise OperationError("invalid_request", "Select a supported action and revision", operation_id)
+knowledge_operations.OperationError: Select a supported action and revision
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 1975, in test_p2_v018_exhausted_work_needs_consented_grant_that_adds_one_attempt_and_launches_nothing
+    ctx, paths = self.p2_exhausted()
+                 ^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 1940, in p2_exhausted
+    self.non_deliver(ctx, f"p018-non-delivery-{round_no}")
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 1507, in non_deliver
+    return self.submit(ctx, name, "non-delivery",
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 1551, in submit
+    self.fail(f"Phase 2 behavior missing: {action!r} refused with "
+AssertionError: Phase 2 behavior missing: 'non-delivery' refused with invalid_request: Select a supported action and revision
+
+======================================================================
+FAIL: test_p2_v018_grant_is_refused_while_an_attempt_of_the_work_is_not_retired (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v018_grant_is_refused_while_an_attempt_of_the_work_is_not_retired)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 2002, in test_p2_v018_grant_is_refused_while_an_attempt_of_the_work_is_not_retired
+    payload = self.grant_payload(ctx, self.decision(ctx, "grant while the attempt is still unretired"))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 1475, in grant_payload
+    return {"work_id": self.work_id(ctx), "user_decision_ref": decision}
+                       ^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 1471, in work_id
+    self.assertIn("work_id", entry, "every attempt must carry its approval-issued work_id")
+AssertionError: 'work_id' not found in {'allowed_paths': ['tests/test_refund.py'], 'approval_ref': 'fixture-approval', 'attempt_id': '778bdd7b14921e10d6893b8cb9985a4cb3dcd9982b60bd5c5bb221fa134e7177', 'baseline': {'ref': '.agents/orchestration/runtime/wf-demo-1-evidence/pre_implement_testing-1-1-baseline.json', 'sha256': '568fb94f80390371ad46f557831e77a6d515bd65dde6a91e9b765aff53fdeca0'}, 'boundary': {'ref': '.agents/orchestration/runtime/wf-demo-1-evidence/pre_implement_testing-1-1-boundary.json', 'sha256': 'c138aad9d75a289515d36890b478e31236bfcd76e543d568f225d81dd3f0ad65'}, 'claim': {'ref': '.agents/orchestration/runtime/wf-demo-1-evidence/p1-claim-30b55647cc244a639730ca1fc8b6c033.json', 'sha256': 'f7fc27309de9a990ed4efe8ef06bb059378bc8808b9f2ce14c2dd88ec227b4e9'}, 'dispatch_id': 'pre_implement_testing-1-1', 'host': {'domain': {'boot_id': '0fca557b-2fdd-11f1-8955-9c6b0017229e', 'pid_namespace': '330e3b67f1b5341160f85a5e47a8325209de2883385866cdb218bcf8b7e778d3', 'provider': 'windows'}, 'pid': 30948, 'start_utc_ticks': '639333610567737310'}, 'late_events': [], 'native_lifecycle': {'admission': {'ref': '.agents/orchestration/runtime/wf-demo-1-evidence/core-lifecycle-c138aad9d75a289515d36890b478e31236bfcd76e543d568f225d81dd3f0ad65-admitted.json', 'sha256': 'f7dd1f53ff01e4cf39f25ccf726ae747e60fd2595a2f3eae5877db06e74556ea'}, 'started': {'ref': '.agents/orchestration/runtime/wf-demo-1-evidence/core-lifecycle-c138aad9d75a289515d36890b478e31236bfcd76e543d568f225d81dd3f0ad65-started.json', 'sha256': 'e51443c40555c44fbc5cbc8c92edb25dccb3129c6fc4479671c58fb3d6bc6d40'}, 'status': 'completed', 'terminal': {'ref': '.agents/orchestration/runtime/wf-demo-1-evidence/core-lifecycle-c138aad9d75a289515d36890b478e31236bfcd76e543d568f225d81dd3f0ad65-terminal.json', 'sha256': '135322671cca60bd467928e34ff1eea7a8344c8d15895ce03f7b017f107868df'}}, 'operation_id': 'wf-demo-1:claim-6cba71bdf2', 'phase': 'PRE_IMPLEMENT_TESTING', 'probe': None, 'role': 'tester', 'slot_id': 'd1f8b954b31e2c664720aafd0e92b92ff3414014943f387e700a992d47907cd8', 'snapshot': {'attempt_id': '778bdd7b14921e10d6893b8cb9985a4cb3dcd9982b60bd5c5bb221fa134e7177', 'base_oid': '5ef433c27f0cb8f7f3a6359d06debb5cee6222ce', 'branch_ref': 'refs/heads/knowledge-attempt/c3b0d49c04ad15f97413d083946a3c44139affbb8ffb6a338259997c8f0d231e', 'oid': 'b37f0f7df5e68c4d44cac1ef7f656d1a0c59344f', 'target_ref': 'refs/heads/master'}, 'status': 'open', 'workflow_id': 'wf-demo-1', 'workspace': 'C:\\Users\\leope\\AppData\\Local\\Temp\\p1-operations-6jkceflb\\.git\\knowledge-snapshots\\c3b0d49c04ad15f97413d083946a3c44139affbb8ffb6a338259997c8f0d231e', 'child_id': 'p2-child-1', 'terminal': {'ref': '.agents/orchestration/runtime/wf-demo-1-evidence/core-lifecycle-c138aad9d75a289515d36890b478e31236bfcd76e543d568f225d81dd3f0ad65-terminal.json', 'sha256': '135322671cca60bd467928e34ff1eea7a8344c8d15895ce03f7b017f107868df'}, 'outstanding': True} : every attempt must carry its approval-issued work_id
+
+======================================================================
+FAIL: test_p2_v018_grant_successor_and_cancel_reject_missing_consent_with_unchanged_counters (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v018_grant_successor_and_cancel_reject_missing_consent_with_unchanged_counters)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 1548, in submit
+    return host_submit(root, workflow, view["revision"], f"{workflow}:p2-{name}", action,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 225, in host_submit
+    return _host_request(root, "submit", {
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 221, in _host_request
+    return host_request(root, method, params, reservation=reservation)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_runtime_state_publication.py", line 80, in host_request
+    return operations._serve_request(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1718, in _serve_request
+    return _dispatch(root, envelope, host)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1750, in _dispatch
+    result = function(root, host=host, **params)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1164, in submit
+    raise OperationError("invalid_request", "Select a supported action and revision", operation_id)
+knowledge_operations.OperationError: Select a supported action and revision
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 1948, in test_p2_v018_grant_successor_and_cancel_reject_missing_consent_with_unchanged_counters
+    ctx = self.debted()
+          ^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 1538, in debted
+    self.non_deliver(ctx)
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 1507, in non_deliver
+    return self.submit(ctx, name, "non-delivery",
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 1551, in submit
+    self.fail(f"Phase 2 behavior missing: {action!r} refused with "
+AssertionError: Phase 2 behavior missing: 'non-delivery' refused with invalid_request: Select a supported action and revision
+
+======================================================================
+FAIL: test_p2_v018_non_delivery_and_interrupted_need_no_consent_but_launch_and_accept_nothing (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v018_non_delivery_and_interrupted_need_no_consent_but_launch_and_accept_nothing)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 1548, in submit
+    return host_submit(root, workflow, view["revision"], f"{workflow}:p2-{name}", action,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 225, in host_submit
+    return _host_request(root, "submit", {
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 221, in _host_request
+    return host_request(root, method, params, reservation=reservation)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_runtime_state_publication.py", line 80, in host_request
+    return operations._serve_request(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1718, in _serve_request
+    return _dispatch(root, envelope, host)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1750, in _dispatch
+    result = function(root, host=host, **params)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1164, in submit
+    raise OperationError("invalid_request", "Select a supported action and revision", operation_id)
+knowledge_operations.OperationError: Select a supported action and revision
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 2009, in test_p2_v018_non_delivery_and_interrupted_need_no_consent_but_launch_and_accept_nothing
+    response = self.non_deliver(ctx, "p018-non-delivery")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 1507, in non_deliver
+    return self.submit(ctx, name, "non-delivery",
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 1551, in submit
+    self.fail(f"Phase 2 behavior missing: {action!r} refused with "
+AssertionError: Phase 2 behavior missing: 'non-delivery' refused with invalid_request: Select a supported action and revision
+
+----------------------------------------------------------------------
+Ran 4 tests in 129.720s
+
+FAILED (failures=4)
+exit=1
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_core.py' -k 'test_w06_partial_unit_attempts_preserve_consumed_budget' -v
+test_w06_partial_unit_attempts_preserve_consumed_budget (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w06_partial_unit_attempts_preserve_consumed_budget) ... FAIL
+
+======================================================================
+FAIL: test_w06_partial_unit_attempts_preserve_consumed_budget (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w06_partial_unit_attempts_preserve_consumed_budget)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_core.py", line 1302, in test_w06_partial_unit_attempts_preserve_consumed_budget
+    self.assertEqual(ledger["TASK-002"]["remaining_original_attempts"],4,
+AssertionError: 1 != 4 : one failed attempt leaves four of the five
+
+----------------------------------------------------------------------
+Ran 1 test in 0.018s
+
+FAILED (failures=1)
+exit=1

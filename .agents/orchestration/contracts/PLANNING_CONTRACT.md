@@ -75,7 +75,7 @@ or `complete` check fails; return through plan revision and user approval.
 
 ### Knowledge v2 capture and prospective planning
 
-Default definition-6 delivery uses the v2 declaration below and the mandatory [core scope/semantic plan check](./RUNTIME_CONTRACT.md#default-v6-core-lifecycle). V1 and Batch E pilot procedures are pinned-v5 only. The raw preview alone is not approval evidence or authorization to write.
+Default definition-6 delivery uses the v2 declaration below and the mandatory [core scope/semantic plan check](./RUNTIME_CONTRACT.md#default-v6-core-lifecycle). V1 procedures are pinned-v5 only; Batch E pilot procedures are retired. The raw preview alone is not approval evidence or authorization to write.
 
 Resolve capability identity within normal analysis/exploration from task intent, verified source paths and
 existing registry/docs. A feature may extend an existing capability; do not invent an ID merely because a
@@ -86,7 +86,7 @@ for legacy docs, inventory, or backfill. A known contradiction introduced by the
 for deferral. Classification is a semantic judgment by the planner, challenged by orchestrator/reviewer;
 the checker verifies declared classification consistency, not truth.
 
-For default v6 delivery, a pinned-v5 enrolled pilot or explicit v2 preview, use one fenced YAML block starting
+For default v6 delivery or explicit v2 preview, use one fenced YAML block starting
 with `knowledge_bootstrap`. All item fields are flat; use inline flow lists for `tasks`, `sources`, and `paths`
 (quote scalars when needed). This restricted grammar avoids a new parser dependency. Example:
 
@@ -127,13 +127,12 @@ No files are written. The implementer must not use this preview as authority; th
 binds decisions and registry baseline to the approved plan revision. The v1 quick-update declaration placement
 remains unchanged; for v2 preview use the same placement but start the block with knowledge_bootstrap.
 
-For a v2 enforcement rehearsal, run the prospective preview before approval (enrolled pilots instead run
-the runtime adapter, including its cumulative revision check); after approval bind the exact reviewed plan
-SHA-256, scope, policy snapshot and pre-first-mutation baseline via the [intent protocol](./RUNTIME_APPENDIX_LEGACY.md#project-knowledge-v2-enforcement-rehearsal-inactive).
+Run the core plan check before approval; after approval bind the exact reviewed plan SHA-256, scope, policy
+snapshot and pre-first-mutation baseline via [core intent binding](./RUNTIME_CONTRACT.md#default-v6-core-lifecycle).
 Revalidate even on `plan_revision_ready` or remediation approval routes. A cumulative revision uses the same
 plan path and aggregate baseline, carries all previous paths, targets, mappings and rationales (additions
 allowed), and supplies the previous hash-pinned intent. A new explicit approval may promote a prior rationale
-to a stronger capture target using `--supersede-rationale <canonical-rationale-sha256>` on both the pilot
+to a stronger capture target using `--supersede-rationale <canonical-rationale-sha256>` on both the
 plan check and intent binding. All prior paths must remain covered; target/registry obligations cannot be
 erased. Retain the previous intent and latest accepted result by immutable refs and digests. Conflicting
 or unreconciled mutations block revision. The last accepted registry state is the allowed transition floor,
@@ -256,6 +255,15 @@ For every planner dispatch, use the canonical format, new-package `<TYPE>-NNN` I
 The plan resolves material solution ambiguity without prescribing routine code. Keep `verification_plan`
 separate and deterministic: `tester` must not invent expected behavior, and the orchestrator selects per-cycle
 test execution only after the actual delta is known.
+
+### Ordered PRE units (planner-owned)
+
+For delivery plans, `verification_plan` declares the ordered PRE units described in
+[multi-unit PRE](./RUNTIME_RECOVERY_CORRECTION.md#multi-unit-pre). For each unit give `unit_id`, its vector/check
+IDs, selector, `inputs`, `test_write_scope` and `required`/`optional`. Every approved PRE vector appears in exactly
+one unit, and the units together cover every PRE obligation. Partition reuse-first: prefer existing tests run by
+selector, add tests only for new behavior or named edge cases, and keep units small and bounded. A plan without
+units is one default unit. Units order PRE dispatch only; they never change expected results or POST selection.
 
 ### Optional PRE partition proposal (planner-owned)
 
@@ -431,10 +439,7 @@ the prior receipt/dependency proof in historical validation; first attempts, mis
 baseline entries, changed files, and shared/staged revalidation are not eligible.
 All mandatory units and their dependency closure must be satisfied before stage exit.
 Legacy plans without the declaration retain existing behavior. Unsupported explicit intent
-revisions, unapproved shared paths, and profiled execution fail closed. The one exception is
-a fresh checked plan on the S profile (`knowledge-core/flex-v2`, held as shipped; see the [authorized local trial](RUNTIME_APPENDIX_S.md#local-trial-and-drain)),
-whose unit, ordering, writer, debt and POST rules are the S unit decision table in
-[RUNTIME_CONTRACT](RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled).
+revisions, unapproved shared paths, and profiled execution fail closed.
 
 ### Logical knowledge staging v2
 

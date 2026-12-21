@@ -1,0 +1,11 @@
+cwd=F:\CodeSource\self_agents-sessionless-p2 head=7eb94eb tree=924df6b10cccae5f770169f7be1e2d5bf995af55
+python=Python 3.12.10 exe=C:\Users\leope\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe
+status:
+ M .agents/scripts/knowledge_execution_units.py
+ M .agents/scripts/tester_stage.py
+ M .omp/config.yml
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-052-A20-sweep.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-053-AFix1-compile.log
+worktree-diff-sha256(tests)=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+py_compile exit=0
+pyflakes-undefined grep-exit=1 (1 = none)

@@ -1,0 +1,21 @@
+head e7f12b2bad2b6a61002450873fc49d7bf1d5a96c
+preimage head-blob 25ad6e91e702713557be24b80b5a55c65f52818700286031a4cd20c32d4fc516 wt 1d87301a3bf0f3b50cc2ea1cd76e1dddb00366b7dede51b6a78a1f3a118e06c9 .agents/orchestration/contracts/RUNTIME_APPENDIX_S.md
+preimage head-blob c491c74d0dffe98e2d0840f2bfb07fd9fcd73de23d09e1d4789302cbd49a65ce wt 141d817e4e08b4ec06c2a22b444c2b506d800ec34bac25e0f6347223e3d2bc4d .agents/orchestration/contracts/RUNTIME_APPENDIX_HARNESS.md
+preimage head-blob d991622b2258f0a3f5c0eee6296119535b4c403232e06841070d6f57d1828e39 wt 4f0b46e48092ea10ae0dcebd8763b2416d7bd8881568a1a5e8ce8bc9a3f47dc5 .agents/orchestration/contracts/RUNTIME_APPENDIX_LEGACY.md
+--- link grep (active docs/scripts/CI, excluding the 3 files, plans, tests)
+grep-exit=1
+$ git rm -q -- <3 files>
+exit=0
+$ python .agents/scripts/validate_workflow_contracts.py
+Workflow contract validation passed: 4 workflows have consistent state models, transitions, approvals, and runtime templates.
+cold_read_bytes {"path":"selection","members":[".agents/orchestration/ORCHESTRATOR.md",".agents/orchestration/contracts/PLANNING_CONTRACT.md"],"total":57823,"baseline":64839,"delta":"-7016"}
+cold_read_bytes {"path":"fresh_v6","members":[".agents/orchestration/ORCHESTRATOR.md",".agents/orchestration/contracts/PLANNING_CONTRACT.md",".agents/orchestration/contracts/RUNTIME_CONTRACT.md",".agents/orchestration/contracts/DISPATCH_CONTRACT.md"],"total":216082,"baseline":302221,"delta":"-86139"}
+cold_read_bytes {"path":"pre","members":[".agents/orchestration/ORCHESTRATOR.md",".agents/orchestration/contracts/RUNTIME_CONTRACT.md",".agents/orchestration/contracts/DISPATCH_CONTRACT.md",".agents/orchestration/contracts/TESTING_CONTRACT.md",".agents/orchestration/contracts/RESULT_CONTRACT.md",".agents/orchestration/contracts/TESTING_APPENDIX_PRE.md"],"total":249066,"baseline":344766,"delta":"-95700"}
+cold_read_bytes {"path":"testing","members":[".agents/orchestration/ORCHESTRATOR.md",".agents/orchestration/contracts/RUNTIME_CONTRACT.md",".agents/orchestration/contracts/DISPATCH_CONTRACT.md",".agents/orchestration/contracts/TESTING_CONTRACT.md",".agents/orchestration/contracts/RESULT_CONTRACT.md",".agents/orchestration/contracts/TEST_SCOPE_SELECTOR.md"],"total":254160,"baseline":351053,"delta":"-96893"}
+cold_read_bytes {"path":"review","members":[".agents/orchestration/ORCHESTRATOR.md",".agents/orchestration/contracts/RUNTIME_CONTRACT.md",".agents/orchestration/contracts/RESULT_CONTRACT.md",".agents/orchestration/contracts/ADVISOR_RECONCILIATION.md"],"total":169023,"baseline":261867,"delta":"-92844"}
+exit=0
+$ py_compile validate_workflow_contracts unittest_shard
+exit=0
+$ yaml parse agent-contracts.yml
+yaml ok
+exit=0

@@ -189,7 +189,7 @@ def normalized_nonprotected_v3(root,workflow,boundary,resolution,*,historical=Fa
     return projection
 
 
-def record(workflow, boundary, base_resolution, entry, source_sha, *, indexed=False, indexed_hold=None, profile=None,
+def record(workflow, boundary, base_resolution, entry, source_sha, *, indexed=False, indexed_hold=None,
            normalized_return=None, historical=False):
     from knowledge_lifecycle import historical_owner
     owner = historical_owner(boundary, historical=historical)
@@ -222,12 +222,10 @@ def record(workflow, boundary, base_resolution, entry, source_sha, *, indexed=Fa
         value["normalized_return"]=normalized_return
     if indexed_hold is not None:
         value["indexed_hold"]=indexed_hold
-    if profile is not None:
-        value["contract_profile"]=profile
     return value
 
 
-def prepare(root, workflow, boundary, request, base_resolution, entry, expected, *, profile=None,normalize=False):
+def prepare(root, workflow, boundary, request, base_resolution, entry, expected, *, normalize=False):
     from knowledge_provenance import store
     from runtime_state_publication import read_expected_state
     active = request["boundary"]
@@ -264,7 +262,7 @@ def prepare(root, workflow, boundary, request, base_resolution, entry, expected,
         normalized=normalized_nonprotected_v3(root,workflow,boundary,base_resolution,stage=True)
     source = found[1]["source_state_sha256"] if found else expected
     value = record(workflow, boundary, base_resolution, entry, source,indexed=indexed,indexed_hold=hold,
-                   profile=profile,normalized_return=normalized)
+                   normalized_return=normalized)
     if value["request"] != request:
         reject("Prepared journal differs from finalization request")
     if found and found[1] != value:
@@ -283,6 +281,9 @@ def verify_committed(root, workflow, boundary, resolution, *, historical=False):
     value = pointer(root, workflow, ref, historical=historical)
     if not isinstance(value, dict) or not SHA.fullmatch(value.get("source_state_sha256", "")):
         reject("Invalid finalization journal preimage")
+    # Retired S/Harness contract profiles have no reader; fail closed for every caller.
+    if "contract_profile" in value:
+        reject("Journaled finalization carries a retired contract profile")
     base = {k: v for k, v in resolution.items() if k != "finalization_journal"}
     dispatch = pointer(root, workflow, boundary["dispatch"], historical=historical)
     entry = {"result_contract": "result-contract/v1", "dispatch_id": boundary["dispatch_id"],
@@ -296,23 +297,14 @@ def verify_committed(root, workflow, boundary, resolution, *, historical=False):
     hold=value.get("indexed_hold")
     normalized = None
     if value.get("contract") in (CONTRACT_V2, CONTRACT_V3):
-        from workflow_definition import S_CONTRACT_PROFILE
-        if indexed or "result_candidate" not in base or value.get("contract_profile") != S_CONTRACT_PROFILE:
-            reject("Normalized journal requires a fresh protected return")
-        normalized = normalized_return_v1(root, workflow, boundary, base, historical=historical)
-        if value["contract"]==CONTRACT_V3:
-            normalized=normalized_preparation_v2(root,workflow,boundary,base,normalized,historical=historical)
-        else:
-            from knowledge_stage_evidence import has_preparation_compile_reference
-            if has_preparation_compile_reference(normalized["envelope"]):
-                reject("Preparation compile reference requires versioned journal v3")
+        # Protected normalized journals were committable only under the retired S profile.
+        reject("Normalized protected-return journal belongs to a retired contract profile")
     elif value.get("contract")==CONTRACT_V4:
-        from workflow_definition import HARNESS_CONTRACT_PROFILE
-        if indexed or "result_candidate" in base or value.get("contract_profile") not in (None,HARNESS_CONTRACT_PROFILE):
-            reject("Non-protected normalized journal differs from supported fresh profile")
+        if indexed or "result_candidate" in base:
+            reject("Non-protected normalized journal differs from supported fresh shape")
         normalized=normalized_nonprotected_v3(root,workflow,boundary,base,historical=historical)
     if value != record(workflow, boundary, base, entry, value["source_state_sha256"],
-                       indexed=indexed,indexed_hold=hold,profile=value.get("contract_profile"),
+                       indexed=indexed,indexed_hold=hold,
                        normalized_return=normalized,historical=historical):
         reject("Committed resolution differs from prepared finalization journal")
     if hold is not None:
@@ -320,8 +312,8 @@ def verify_committed(root, workflow, boundary, resolution, *, historical=False):
             reject("Indexed hold requires original indexed reconciliation")
         from knowledge_indexed_hold import verify_bound_hold
         audit=verify_bound_hold(root,workflow,boundary,base,entry,hold,historical=historical)
-        if audit.get("contract_profile")!=value.get("contract_profile"):
-            reject("Indexed hold profile differs from journal")
+        if "contract_profile" in audit:
+            reject("Indexed hold carries a retired contract profile")
     return value
 
 

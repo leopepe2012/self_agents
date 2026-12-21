@@ -296,7 +296,7 @@ test('S provisional protected index does not create accepted advisor hint',t=>{
   assert.ok(!ledger.inventory.expected_dispatch_ids.includes('provisional'));
 });
 
-test('F2 DIRECT and observe workflows do not acquire native child inventory',t=>{
+test('F2 DIRECT sessions do not acquire native child inventory',t=>{
   const f=setup(t);
   const unrelated=f.hooks();
   const ctx={cwd:f.root,agent:{kind:'main'},sessionManager:{getSessionFile:()=>path.join(f.sessionDir,'unrelated.jsonl')}};

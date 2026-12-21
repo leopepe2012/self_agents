@@ -157,17 +157,11 @@ rows match the same dispatch.
 
 ### Project knowledge result check
 
-For definition 6 delivery, publish ordinary artifact slots (and close tester stage where applicable), then use [core finalization](./RUNTIME_CONTRACT.md#default-v6-core-lifecycle) via `activation-publish --publish-operation finalize-return` with exact evidence pointers. Do not separately index a new core return; low-level resolve/commit remain compatibility/debug paths. Failure or uncertainty retains the boundary until verified recovery. The remaining v1/pilot procedures are pinned-v5 only.
+For definition 6 delivery, publish ordinary artifact slots (and close tester stage where applicable), then use [core finalization](./RUNTIME_CONTRACT.md#default-v6-core-lifecycle) via `activation-publish --publish-operation finalize-return` with exact evidence pointers. Do not separately index a new core return; low-level resolve/commit remain compatibility/debug paths. Failure or uncertainty retains the boundary until verified recovery. Pilot/native enrollment is retired.
 
 For v1 instances of `wf_feature_development`, `wf_bug_resolving`, and `wf_quick_update`, after accepting each `implementer.change` result or legacy implementer or delegated-worker production result, run `python .agents/scripts/check_knowledge_targets.py result --root . --implementation-plan <path> --baseline <dispatch-baseline>`. Use that dispatch's own baseline, including for remediation. Exit 0 permits normal routing; a nonzero exit stops acceptance of further work on that scope and requires plan revision and user approval before continuing. Unusable input or evidence is a blocker, not a pass. Keep reported deviations for the final report. The result schema and `documentation_updates` are unchanged; the checker derives deviations from the verified delta instead.
 
-The dispatch baseline must use the [project knowledge baseline format](./RUNTIME_APPENDIX_LEGACY.md#project-knowledge-checkpoints).
-
-For an explicitly enrolled v2 pilot, use the [runtime adapter](./RUNTIME_APPENDIX_LEGACY.md#project-knowledge-v2-runtime-pilot)
-to apply the [intent/reconcile protocol](./RUNTIME_APPENDIX_LEGACY.md#project-knowledge-v2-enforcement-rehearsal-inactive)
-to each verified mutating return, including preparation and tester writes. Retain dispatch baseline and receipt
-identity; pending is phase-specific, never a final pass. V1 instances retain their existing routing; do not
-substitute v1 checks inside a pilot.
+The dispatch baseline must use the project knowledge baseline format.
 
 ## Dispatch boundary
 
@@ -209,7 +203,7 @@ match no row above is refused as `dispatch_record_invalid`.
 
 ## Persistence
 
-Before a declared dispatch the orchestrator writes the dispatch record. After the return it writes the verbatim result, the boundary evidence, runs the check with `--output`, and publishes one index entry to `metadata.raw_context.agent_outputs`. For pinned S core dispatches this is the dedicated protected indexing operation below, not an ordinary append. Files live under `.agents/orchestration/runtime/<workflow_id>-evidence/results/`:
+Before a declared dispatch the orchestrator writes the dispatch record. After the return it writes the verbatim result, the boundary evidence, runs the check with `--output`, and publishes one index entry to `metadata.raw_context.agent_outputs`. Files live under `.agents/orchestration/runtime/<workflow_id>-evidence/results/`:
 
 `<dispatch_id>.dispatch.json`, `.result.json` (or `.result.txt` for a marker block), `.boundary.json`, `.acceptance.json`.
 
@@ -251,42 +245,21 @@ it may lower `structural_completeness` and add `unknowns` from its own assessmen
 The check also requires `result.impact_handoff.changed_files` to equal `changed_paths` as sets (`impact_changed_files_mismatch`),
 as `dispatch_assurance.py` does.
 
-### Protected indexing (S)
-
-For pinned `knowledge-core/flex-v2`, `activation-publish --publish-operation index-result` consumes the exact
-`return`, `acceptance`, and `ordinary_evidence` pointers after native terminal and tester close (when a report
-is delivered). It reuses the existing checker and retains raw candidate, checker and boundary-evidence bytes.
-The added `candidate` pointer references the immutable record; superseded and committed records retain their
-own snapshots and do not require the old ordinary raw/checker/boundary aliases to remain live. Committed
-resolutions retain original pointer identities for provenance; historical readers resolve only exact path-and-digest
-pairs to verified retained copies, including ordinary decision evidence. Missing or tampered retained bytes
-fail closed even when the original alias exists. Live provisional eligibility and commit still verify original
-bytes. Committed tester receipts pin the entire selected delivery dependency projection. A matching candidate
-is idempotent; conflicting candidates require controlled supersession. Ordinary publication cannot append,
-delete or replace the protected result index. Non-core context records retain their existing semantics. Index
-entries express provisional eligibility only. Transitions depend on committed resolution.
-Unprofiled and Harness returns use ordinary indexes. See [S operations](./RUNTIME_APPENDIX_S.md#protected-returns-and-interruption).
-
 ### Versioned finalization projection
 
-Fresh protected S `finalize-return` retains `knowledge-normalized-return/v1` inside `knowledge-core-finalization-journal/v2`,
-derived from the pinned dispatch and immutable candidate raw snapshot, bound to the exact persisted claim.
-The original return, acceptance, ordinary evidence, candidate and factual payload remain unchanged. The existing
-checker, stage validation, lifecycle fences, journal replay and state CAS still govern eligibility; the projection
-grants no independent transition authority. Historical verification reconstructs the versioned projection
-from retained evidence without applying the current registry. Prepared v1 journals and previously indexed
-reconciliation retain their original encoding; complete non-protected envelopes retain v1, while the explicitly
-supported fresh normalization paths below use v4. For fresh protected S finalization of PREPARE_CODEBASE
+Core indexes are ordinary; there is no separate protected index or `index-result` operation. The existing
+checker, stage validation, lifecycle fences, journal replay and state CAS still govern eligibility; a versioned
+projection grants no independent transition authority. Historical verification reconstructs it from retained
+evidence without applying the current registry. Prepared v1 journals and previously indexed reconciliation
+retain their original encoding; complete envelopes retain v1. For fresh core finalization of PREPARE_CODEBASE
 (`implementer.prepare`), IMPLEMENTATION/REMEDIATION (`implementer.change`), PRE_IMPLEMENT_TESTING (`tester.pre`),
 TESTING (`tester.verify`) or CODE_REVIEW (`reviewer.review`), without caller-supplied acceptance or a previously
 prepared v1 journal, the core can derive omitted deterministic identity from its exact pinned dispatch after
-claim and terminal-lifecycle verification. All facts, including context receipt, proposed event, changed
-paths, gaps, result and compile/test claims, remain mandatory per existing schemas and guards. The same fresh
-core lanes in default unprofiled and Harness-v1 may omit deterministic identity or use the explicit preparation
-compile reference: journal v4 retains all three exact ordinary input snapshots and a versioned projection
-without adding a protected candidate or changing profile/index shape. Complete original envelopes keep v1.
-Harness-v1 still requires exact native context observation; settled correction lineage and existing prepared/indexed
-reconciliation remain on their strict original path. Standalone indexing, indexed reconciliation and unsupported
+claim and terminal-lifecycle verification, or use the explicit preparation compile reference. All facts,
+including context receipt, proposed event, changed paths, gaps, result and compile/test claims, remain
+mandatory per existing schemas and guards. Journal v4 retains all three exact ordinary input snapshots and a
+versioned projection without changing profile/index shape. Existing prepared/indexed reconciliation remains
+on its strict original path. Standalone indexing, indexed reconciliation and unsupported
 variants remain strict. The rejection path must not classify a schema-valid normalized fresh return as schema-invalid
 solely because the legacy checker rejects omitted identity; use finalization or retain the exact boundary
 for evidence review. Committed transitions, unit closure and historical audit use the verified versioned
@@ -297,7 +270,7 @@ Successful fresh core preparation may report `result.compile_validation_ref` as 
 pointer instead of inline `result.compile_validation`. The pointer must equal the canonical compile artifact
 selected by the approved manifest; compile facts are read from those bytes and validated as the same strict
 factual schema. Supplying both forms, missing/foreign/mismatched pointers, non-passed or non-executed evidence
-is refused. Protected journal v3 (or non-protected journal v4) retains a versioned normalized projection
+is refused. Journal v4 retains a versioned normalized projection
 with the exact compile snapshot and verifies it against the receipt and retained manifest. Inline legacy
 returns still require exact compile equality. The standalone checker/builder does not resolve factual references;
 use core finalization. Correct invalid manifest/compile evidence under the existing claim and artifact write
@@ -305,49 +278,12 @@ authority before journal preparation; retry exact original valid evidence, never
 or historical raw returns. Older runtimes that do not recognize the retained journal version are not certified
 for downgrade.
 
-### Explicit rejected-return resolution (S)
-
-`core-reject-return` is a read-only proposal; `activation-publish --publish-operation reject-return` commits
-its exact diagnostic and resolution pointers under the existing CAS/lease. The conservative lane accepts
-exact schema-invalid raw returns, schema-valid returns whose checker reports only unverified context-preflight
-receipt/gate findings, or verified ordinary returns with deterministic artifact mismatch (sealed report/dependency
-byte drift, tester return projection mismatch, reviewer report projection mismatch). Record a correction-unavailability
-reason; require native terminal, idle delegation, no scope/integrity violation, and original baseline restored
-(mutation) or unchanged review readiness. A rejected previously indexed return must identify its exact current
-provisional `candidate` and prove artifact mismatch; the index entry is withdrawn in the same state CAS as
-the rejected resolution. The immutable candidate and its raw/checker/ordinary evidence snapshots remain reachable
-via `rejected_candidate`. A valid candidate without proven mismatch cannot be revoked; a committed resolution
-cannot be reopened. Prefer eligible mechanical redelivery; historical replay verifies retained mismatch bytes
-and correction accounting. Boundary evidence is independently checked even when the checker short-circuits
-on invalid schema. Independent advisor-enrolled review requires separate reconciliation. Raw bytes and checker
-evidence are retained; `knowledge-core-resolution/v2` records `outcome: failed`, `return_disposition: rejected`
-with no ordinary return, acceptance, successful receipt or completed review cycle. Valid unsuccessful ordinary
-returns have `return_disposition: accepted`. S no-start/interruption records explicitly carry `not_delivered`
-using resolution v2; unprofiled/Harness records retain their original v1 meaning. A sealed delivery contradicts
-no-start. Explicit interrupted recovery may retain the exact sealed revision with `not_delivered` only when
-the ordinary return is unavailable and the boundary is reconciled; see the runtime contract. Rejection does
-not imply an infrastructure exemption or approval. Foreign identity, ambiguous lifecycle, scope/integrity
-violations and unresolved workspace delta remain fail-closed. No automatic correction of semantic claims
-is supported.
-
-For pinned S only, a reviewer correction is return-only against pinned findings. A correction cannot rerun
-work, create a new review cycle or alter facts, results, status, commands, findings, scope or approval.
-
-## Harness model-gate evidence and correction
-
-Pinned `knowledge-core/harness-v1` dispatches require `receipt_policy: model-gate/v1` and `agent_config`.
-After native terminal the orchestrator runs `capture_context_observation.py` on the exact child's native
-JSONL and passes `--context-observation` to this checker. The observation binds dispatch, boundary, native
-lifecycle, canonical session identity and session digest; each model epoch records its selected gate, completed
-read and first task action. Matching toolResult completion must precede the first action's assistant record;
-same-record call batches have no internal order. Native model fallback is `model_fallback`, not an automatic
-mismatch. Receipt actual model/gate must match the final epoch; any earlier invalid epoch remains `violated`
-even after revalidation. Missing/ambiguous evidence is `not_verified`. Legacy undeclared dispatches keep
-informational receipt behavior and exit codes; declared strict dispatches never downgrade.
-
-Harness `core-resolve` and bounded correction require an `evidenced` observation pointer. A certain completed
-invalid-preflight return is uncorrectable; unavailable transcript follows existing interruption rules or
-remains held. The correction protocol in [RUNTIME_CONTRACT](./RUNTIME_APPENDIX_HARNESS.md#harness-profile-admission-and-correction)
-permits only mechanical artifact repair, not new facts or retroactive gate compliance. It adds no S indexing
-or delivery revisions. See [capture procedure](../../domain/harness/result-contract-evidence.md#entry-points).
+Rejected-return, correction, uncorrectable and redelivery operations are retired. A return that cannot be
+accepted is reconciled as rejected or held; no automatic correction of semantic claims is supported.
+Accepted delivery is distinct from Git integration: an integrated snapshot whose return is not accepted keeps
+`git=integrated` as [integration debt](./RUNTIME_RECOVERY_CORRECTION.md#integration-debt-and-remediation)
+until a recorded settlement, never as delivery. Acceptance always keeps the strict original evidence; a
+[successor correction](./RUNTIME_RECOVERY_CORRECTION.md#successor-correction),
+non-delivery or maintenance action never rewrites it, manufactures a delivery or launches work.
+See [capture procedure](../../domain/harness/result-contract-evidence.md#entry-points).
 

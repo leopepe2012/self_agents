@@ -1,0 +1,17 @@
+TASK-011 planner window + slice4 fix tree; HEAD e9fd89ab6b017c48138f555eb951862eb545957a + working tree
+check scope-guard exit=0
+check test exit=0
+## .agents/tests/test_knowledge_core_task_guard.mjs
+not ok 3 - p1-v004: adapter interrupted consent confirms, declines, headless and replays
+not ok 86 - p2-v016: a bound planner is refused on its next write once the workflow leaves the planning window
+# tests 91
+# pass 88
+# fail 3
+## .agents/tests/test_knowledge_scope_autoconfirm.mjs
+# tests 6
+# pass 6
+# fail 0
+## .omp/extensions/enforce-agent-boundaries.test.mjs
+# tests 12
+# pass 12
+# fail 0

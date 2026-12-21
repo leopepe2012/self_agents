@@ -1,0 +1,203 @@
+diff --git a/.agents/tests/test_knowledge_candidate_integration.py b/.agents/tests/test_knowledge_candidate_integration.py
+index 496f5e7..d244a4b 100644
+--- a/.agents/tests/test_knowledge_candidate_integration.py
++++ b/.agents/tests/test_knowledge_candidate_integration.py
+@@ -107,11 +107,20 @@ def remove_git_dir(path):
+     shutil.rmtree(path, onexc=writable)
+ 
+ 
++def _admission_code(boundary, prior, *, historical):
++    """Refusal code of the shared retry admission, or None when the attempt is admitted."""
++    try:
++        _knowledge_core.check_retry_predecessor({}, boundary, prior, historical=historical)
++    except CheckError as refusal:
++        return refusal.code
++    return None
++
++
+ def assert_a_slot_ceiling(case):
+-    """PRE-O-001 / VP-001 (REQ-001): the unprofiled A slot keeps its two-attempt ceiling.
++    """PRE-O-012 / VP-004 (REQ-002): one work admits attempts one to five, the sixth is refused.
+ 
+-    Two retired attempts stay readable; a third on the unchanged slot is refused
+-    live and on historical replay. Đợt B (five attempts, work identity) is not asserted here.
++    Retired attempts stay readable; the sixth on the same work is refused with the single
++    public code `slot_attempts_exhausted`, live and on historical replay.
+     """
+     core = _knowledge_core
+     intent = "a" * 64
+@@ -120,15 +129,16 @@ def assert_a_slot_ceiling(case):
+     slot = core.logical_slot(state, intent, execution_unit_id="TASK-001", role="implementer")
+     first = {"dispatch_id": "impl-01", "state": "IMPLEMENTATION", "role": "implementer",
+              "intent_digest": intent, "execution_unit_id": "TASK-001", "slot_id": slot, "attempt": 1}
+-    second = {**first, "dispatch_id": "impl-02", "attempt": 2}
+-    third = {**first, "dispatch_id": "impl-03", "attempt": 3}
+-    retired = [(first, {"outcome": "failed"}), (second, {"outcome": "failed"})]
++    def numbered(n):
++        return {**first, "dispatch_id": f"impl-{n:02d}", "attempt": n}
++    retired = [(numbered(n), {"outcome": "failed"}) for n in range(1, 6)]
+     for historical in (False, True):
+         with case.subTest(ceiling_historical=historical):
+-            core.check_retry_predecessor({}, second, retired[:1], historical=historical)
+-            with case.assertRaises(CheckError) as caught:
+-                core.check_retry_predecessor({}, third, retired, historical=historical)
+-            case.assertEqual(caught.exception.code, "slot_attempts_exhausted")
++            for n in range(1, 6):
++                case.assertIsNone(_admission_code(numbered(n), retired[:n - 1], historical=historical),
++                                  f"attempt {n} of one work must be admitted (budget is five)")
++            case.assertEqual(_admission_code(numbered(6), retired, historical=historical),
++                             "slot_attempts_exhausted")
+ 
+ 
+ def checkout_inventory(root):
+@@ -221,6 +231,84 @@ class CandidateIntegrationTests(unittest.TestCase):
+         self.exercise_disabled_intent(multi_unit=True)
+         assert_a_slot_ceiling(self)
+ 
++    def test_p2_v004_work_budget_no_start_economics_and_generation(self):
++        """PRE-O-012 / VP-004 (REQ-002): proven no-start is free but cannot be repeated unchanged."""
++        core = _knowledge_core
++        assert_a_slot_ceiling(self)
++        intent = "a" * 64
++        def work_state(generation, new_generation=False):
++            return {"workflow_id": "w", "current_state": "IMPLEMENTATION",
++                    "history": [{"sequence": 1, "from_state": "PRE_IMPLEMENT_TESTING", "to_state": "IMPLEMENTATION"}],
++                    "approval": {"works": [{"role": "implementer", "phase": "IMPLEMENTATION", "unit_id": "TASK-001",
++                                            "generation": generation, "new_generation": new_generation}]}}
++        g1, g2 = work_state(1), work_state(2, True)
++        work = core.logical_slot(g1, intent, execution_unit_id="TASK-001", role="implementer")
++        def boundary(n, slot=work, prompt="prompt-a.json", intent_digest=intent, did=None):
++            return {"dispatch_id": did or f"impl-{n:02d}-{prompt}", "state": "IMPLEMENTATION", "role": "implementer",
++                    "intent_digest": intent_digest, "execution_unit_id": "TASK-001", "slot_id": slot,
++                    "attempt": n, "dispatch": prompt, "allowed_paths": ["src/a.py"]}
++        failed = {"outcome": "failed"}
++        four_failed = [(boundary(n), failed) for n in range(1, 5)]
++        vetoed = (boundary(5), {"outcome": "not_started", "diagnostic": "veto-diagnostic.json"})
++        after_veto = four_failed + [vetoed]
++        changed = boundary(5, prompt="prompt-b.json")
++        for historical in (False, True):
++            with self.subTest(no_start_historical=historical):
++                unchanged = _admission_code(boundary(5, did="impl-05-auto-retry"), after_veto, historical=historical)
++                self.assertIsNotNone(unchanged, "the same automatic retry after a proven no-start must be refused")
++                self.assertNotEqual(unchanged, "slot_attempts_exhausted",
++                                    "a proven no-start must not spend one of the five attempts")
++                self.assertIsNone(_admission_code(changed, after_veto, historical=historical),
++                                  "a changed prompt must admit the fifth turn after a free no-start")
++                self.assertEqual(
++                    _admission_code(boundary(6, prompt="prompt-c.json"), after_veto + [(changed, failed)],
++                                    historical=historical),
++                    "slot_attempts_exhausted", "the no-start must not add a sixth turn either")
++        # Intent revision keeps the work and its spend; only a new approved generation resets.
++        self.assertEqual(work, core.logical_slot(g1, "b" * 64, execution_unit_id="TASK-001", role="implementer"))
++        fresh = core.logical_slot(g2, intent, execution_unit_id="TASK-001", role="implementer")
++        self.assertNotEqual(fresh, work, "new_generation must open a new work")
++        exhausted = [(boundary(n), failed) for n in range(1, 6)]
++        reset = [(b, e) for b, e in exhausted if b["slot_id"] == fresh]
++        self.assertEqual(reset, [])
++        for historical in (False, True):
++            self.assertIsNone(_admission_code(boundary(1, slot=fresh), reset, historical=historical))
++            self.assertEqual(_admission_code(boundary(6, intent_digest="b" * 64), exhausted, historical=historical),
++                             "slot_attempts_exhausted")
++
++    def test_p2_v005_failure_route_and_blocked_resume_keep_independent_works(self):
++        """PRE-O-012 / VP-005 (REQ-002, REQ-005): re-entry keeps both works and their consumed spend."""
++        core = _knowledge_core
++        intent = "a" * 64
++        state = {"workflow_id": "w", "current_state": "IMPLEMENTATION",
++                 "history": [{"sequence": 1, "from_state": "PRE_IMPLEMENT_TESTING", "to_state": "IMPLEMENTATION"}]}
++        def work(unit, current):
++            return core.logical_slot(current, intent, execution_unit_id=unit, role="implementer")
++        def boundary(unit, n, slot, did):
++            return {"dispatch_id": did, "state": "IMPLEMENTATION", "role": "implementer", "intent_digest": intent,
++                    "execution_unit_id": unit, "slot_id": slot, "attempt": n}
++        first = boundary("TASK-001", 1, work("TASK-001", state), "impl-01")
++        second = boundary("TASK-002", 1, work("TASK-002", state), "impl-02")
++        records = [(first, {"outcome": "accepted"}), (second, {"outcome": "accepted"})]
++        # TESTING production_failure routes back to IMPLEMENTATION, then BLOCKED resumes it.
++        reentered = {**state, "history": state["history"] + [
++            {"sequence": 2, "from_state": "IMPLEMENTATION", "to_state": "TESTING"},
++            {"sequence": 3, "from_state": "TESTING", "to_state": "IMPLEMENTATION"},
++            {"sequence": 4, "from_state": "IMPLEMENTATION", "to_state": "BLOCKED"},
++            {"sequence": 5, "from_state": "BLOCKED", "to_state": "IMPLEMENTATION"}]}
++        for unit, accepted in (("TASK-001", first), ("TASK-002", second)):
++            reopened = work(unit, reentered)
++            self.assertEqual(reopened, accepted["slot_id"], f"{unit} must stay the same work after re-entry")
++            prior = [(b, e) for b, e in records if b["slot_id"] == reopened]
++            self.assertEqual(prior, [(accepted, {"outcome": "accepted"})],
++                             f"{unit} must see its earlier spend so the next ordinal is {len(prior) + 1}")
++        self.assertNotEqual(work("TASK-001", reentered), work("TASK-002", reentered))
++        # The fresh second unit keeps its accepted head: no duplicate admission.
++        duplicate = boundary("TASK-002", 2, work("TASK-002", reentered), "impl-03")
++        for historical in (False, True):
++            self.assertEqual(_admission_code(duplicate, [records[1]], historical=historical),
++                             "retry_predecessor_invalid")
++
+     def test_w04b_pre_unit_mapping_revision_requires_reapproval(self):
+         self.run_stages(lifecycle=True,active_v6=True,revision=True,unit_revision=True)
+ 
+diff --git a/.agents/tests/test_knowledge_core.py b/.agents/tests/test_knowledge_core.py
+index 65c6cf5..bc10e78 100644
+--- a/.agents/tests/test_knowledge_core.py
++++ b/.agents/tests/test_knowledge_core.py
+@@ -1058,7 +1058,6 @@ execution_units:
+                 verify_retained(Path("."), plan, approval, historical=True)
+ 
+     def test_w04b_slot_v2_independent_attempts_and_intent_stability(self):
+-        from check_knowledge_targets import canonical_digest
+         state = {"workflow_id": "w", "current_state": "IMPLEMENTATION",
+                  "history": [{"sequence": 1, "from_state": "PRE_IMPLEMENT_TESTING",
+                               "to_state": "IMPLEMENTATION"}]}
+@@ -1068,10 +1067,25 @@ execution_units:
+         a, b = slot("TASK-001"), slot("TASK-002")
+         self.assertNotEqual(a, b)
+         self.assertEqual(a, slot("TASK-001", "b" * 64))
+-        self.assertEqual(a, canonical_digest({"workflow_id": "w", "state_entry_sequence": 1,
+-                                               "role": "implementer", "execution_unit_id": "TASK-001"}))
+-        self.assertEqual(core.logical_slot(state, intent), canonical_digest(
+-            {"workflow_id": "w", "state": "IMPLEMENTATION", "entry_sequence": 1, "intent_digest": intent}))
++        # REQ-002 / VP-004: work identity is (role, phase, unit, generation). Neither the
++        # stage-entry sequence nor the intent digest is part of it, so a failure-route
++        # re-entry and an intent revision keep the same work and its consumed budget.
++        reentered = {**state, "history": state["history"] + [
++            {"sequence": 2, "from_state": "IMPLEMENTATION", "to_state": "TESTING"},
++            {"sequence": 3, "from_state": "TESTING", "to_state": "IMPLEMENTATION"}]}
++        self.assertEqual(a, core.logical_slot(reentered, intent, execution_unit_id="TASK-001", role="implementer"),
++                         "re-entering IMPLEMENTATION after a TESTING failure must keep the same work")
++        self.assertEqual(core.logical_slot(state, intent), core.logical_slot(state, "b" * 64),
++                         "the default work of a role/phase must not depend on the intent digest")
++        def approved(generation, new_generation=False):
++            return {**state, "approval": {"works": [{
++                "role": "implementer", "phase": "IMPLEMENTATION", "unit_id": "TASK-001",
++                "generation": generation, "new_generation": new_generation}]}}
++        g1, g2 = approved(1), approved(2, True)
++        work_g1 = core.logical_slot(g1, intent, execution_unit_id="TASK-001", role="implementer")
++        self.assertEqual(work_g1, core.logical_slot(g1, "b" * 64, execution_unit_id="TASK-001", role="implementer"))
++        self.assertNotEqual(work_g1, core.logical_slot(g2, intent, execution_unit_id="TASK-001", role="implementer"),
++                            "an approval declaring new_generation must open a new work with a fresh budget")
+         first = {"dispatch_id": "impl-01", "state": "IMPLEMENTATION", "role": "implementer",
+                  "intent_digest": intent, "execution_unit_id": "TASK-001", "slot_id": a, "attempt": 1}
+         second = {**first, "dispatch_id": "impl-02", "execution_unit_id": "TASK-002", "slot_id": b}
+@@ -1089,6 +1103,23 @@ execution_units:
+             with self.assertRaises(CheckError):
+                 core.check_retry_predecessor({}, {**retry, "intent_digest": "b" * 64},
+                                              failed, historical=historical)
++        # VP-004: five attempts per work on any unit, the sixth is refused with the single public code.
++        def refusal(boundary, prior, historical):
++            try:
++                core.check_retry_predecessor({}, boundary, prior, historical=historical)
++            except CheckError as caught:
++                return caught.code
++            return None
++        def numbered(n):
++            return {**first, "dispatch_id": f"impl-b{n:02d}", "attempt": n}
++        spent = [(numbered(n), {"outcome": "failed"}) for n in range(1, 6)]
++        for historical in (False, True):
++            for n in range(1, 6):
++                self.assertIsNone(refusal(numbered(n), spent[:n - 1], historical),
++                                  f"attempt {n} of one work must be admitted (budget is five, historical={historical})")
++            self.assertEqual(refusal(numbered(6), spent, historical), "slot_attempts_exhausted")
++            self.assertEqual(refusal({**numbered(6), "intent_digest": "b" * 64}, spent, historical),
++                             "slot_attempts_exhausted", "an intent revision must keep the consumed spend")
+         state["history"] += [{"sequence": 2, "from_state": "IMPLEMENTATION", "to_state": "BLOCKED"},
+                              {"sequence": 3, "from_state": "BLOCKED", "to_state": "IMPLEMENTATION"}]
+         self.assertEqual(a, slot("TASK-001"))

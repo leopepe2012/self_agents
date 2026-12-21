@@ -3,17 +3,18 @@
 ## Purpose
 
 Resume by workflow ID after host loss without treating a missing callback as permission to run again.
-Follow the [recovery procedure](../../orchestration/contracts/RUNTIME_APPENDIX_RECOVERY.md#interrupted-work-and-retained-evidence).
+Follow the [recovery procedure](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#interrupted-work-and-retained-evidence).
 
 ## Business rules and invariants
 
 - Any main can inspect. Look up a lost reply by operation ID and check the original attempt, claim, lifecycle and holds. A recorded claim is not proof of execution. Only a durable synchronous pre-start veto proves claimed nonexecution.
 - With terminal evidence, reconcile the frozen snapshot or no-delta disposition even if the host still lives. Without terminal, an open attempt fences conflicting work. Verify the host's PID and OS start time; alive or unknown blocks interruption.
-- Match `attempt.host.domain` before interpreting PID or start. Windows uses CIM, boot GUID and hashed `MachineGuid`; Linux uses `/proc`, kernel boot ID and PID namespace inode. Linux `start_utc_ticks` is boot-relative, not UTC. macOS uses `ps` with one-second precision, `kern.boottime` and hostname. See [platform limits](../../orchestration/contracts/RUNTIME_APPENDIX_RECOVERY.md#host-liveness-and-one-way-descendant-scan).
+- Match `attempt.host.domain` before interpreting PID or start. Windows uses CIM, boot GUID and hashed `MachineGuid`; Linux uses `/proc`, kernel boot ID and PID namespace inode. Linux `start_utc_ticks` is boot-relative, not UTC. macOS uses `ps` with one-second precision, `kern.boottime` and hostname. See [platform limits](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#host-liveness-and-one-way-descendant-scan).
 - A shared checkout does not imply the same process table. Cross-domain observations (including WSL versus Windows) are unknown. On macOS the descendant scan is always unknown. Neither permits interruption.
 - After exit Windows and Linux scans follow only chronologically possible parent links. Matches block unless the operator stops them or explicitly accepts risk for exactly that list through the adapter UI. An empty scan means not detected, never proof of cessation.
-- Submit `interrupted` for that attempt with the observed revision and unique operation ID. Only a committed outcome retires the claim without delivery. Keep workspace, delta and evidence, clean only exact matching markers and preserve retry accounting. One eligible replacement needs its own arm, claim and workspace. Late callbacks belong to the original.
-- No approval, retry credit, transition, integration or signed S exemption follows from interruption. S infrastructure evidence still requires a pinned public key, verified signature, matching attempt and unchanged baseline.
+- Submit `interrupted` for that attempt with the observed revision and unique operation ID. Only a committed outcome retires the claim without delivery. Keep workspace, delta and evidence, clean only exact matching markers and keep the consumed attempt in the work's [attempt budget](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#attempt-budget-and-no-start). A later occurrence of the same work needs its own arm, claim and workspace. Late callbacks belong to the original.
+- No approval, retry credit, transition, integration or execution-charge exemption follows from interruption.
+- Cancellation is the user-consented host [`cancel` action](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action) from any nonterminal state, not an idle-frontier transition; it uses the same retirement. A writer not proven stopped, or drifted paths, leave a [writer fence](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#writer-fences). Only `release-fence` settles each cause; cancel and interruption release nothing.
 
 ### Emergency snapshot inspection
 
@@ -31,7 +32,7 @@ OMP children may run inside their host. A host exit can leave independent shell 
 
 ## Known pitfalls
 
-- An interrupted publication can leave marker cleanup pending. Use exact replay or guarded replacement admission, not manual deletion. Uncertain controls, indexed deliveries or prepared finalization require independent reconciliation.
+- An interrupted publication can leave marker cleanup pending. Use exact replay or guarded admission of a new occurrence, not manual deletion. Uncertain controls, indexed deliveries or prepared finalization require independent reconciliation.
 - A launcher can establish its own channel. Server capability checks protect channel integrity, not host authenticity or files from deliberate same-user writes.
 
 ## Entry points
@@ -39,7 +40,6 @@ OMP children may run inside their host. A host exit can leave independent shell 
 - `.agents/scripts/knowledge_operations.py`: `inspect`, `operation`, `submit`, interruption and marker retirement.
 - `.agents/scripts/knowledge_process.py`: `host_identity`, `liveness`, `scan_descendants`.
 - `.agents/scripts/knowledge_operator_recovery.py` and `knowledge_emergency_status.py`: read-only diagnostics.
-- `.agents/scripts/knowledge_owner_recovery.py` and `knowledge_infrastructure_evidence.py`: S signature checks.
 - `.omp/extensions/advisor-reconciliation-gate.mjs`: private decision channel and UI consent.
 
 ## Not yet surveyed
@@ -47,6 +47,10 @@ OMP children may run inside their host. A host exit can leave independent shell 
 Installed host acceptance, native macOS verification and protection against non-cooperating processes.
 
 ## Change history
+
+- [Moved the recovery procedure into the recovery and correction owner; host cancel and writer fences](../../plans/2026-12-20-sessionless-phase2/).
+
+- [Retired signed S nonexecution evidence and owner recovery](../../plans/2026-12-20-sessionless-phase2/).
 
 - [Workflow-addressed recovery and exact attempt retirement](../../plans/2026-12-19-sessionless-workflow-authority/).
 

@@ -80,6 +80,25 @@ function fixture(t, { mode = 'checkpoint', advisor = true, git = true, workflowI
     evidenceDir,ledgerFile};
 }
 
+function zodStub() {
+  const make = () => {
+    const node = {};
+    for (const name of ['string', 'number', 'boolean', 'array', 'record', 'any', 'unknown',
+      'literal', 'enum', 'nativeEnum', 'bigint', 'date', 'null', 'undefined']) {
+      node[name] = () => make();
+    }
+    node.object = shape => ({ shape, ...make() });
+    node.union = options => ({ options, ...make() });
+    node.intersection = options => ({ options, ...make() });
+    for (const name of ['regex', 'min', 'max', 'int', 'nonempty', 'optional', 'nullable',
+      'default', 'describe', 'refine', 'transform']) {
+      node[name] = () => make();
+    }
+    return node;
+  };
+  return make();
+}
+
 function nativeReview(f) {
   assert.equal(f.reviewer(),undefined);
   f.lifecycle();
@@ -119,6 +138,7 @@ test('VP-008 missing session preserves startup and blocks protected operations',
 test('successful native review dispatch records one workflow obligation without main session binding',t=>{
   const f=fixture(t);
   const ledger=loadLedger(f.root,f.workflowId);
+  assert.equal(ledger.mode,'checkpoint','the only advisor ledger mode is checkpoint');
   assert.equal(ledger.inventory.sessions.length,0);
   assert.equal(loadWorkflowRuntime(f.root,f.workflowId)?.workflow_id,f.workflowId);
   nativeReview(f);
@@ -126,6 +146,15 @@ test('successful native review dispatch records one workflow obligation without 
   f.lifecycle();
   assert.deepEqual(fs.readFileSync(f.ledgerFile),bytes,'duplicate lifecycle callback must not rewrite the ledger');
   assert.equal(loadLedger(f.root,f.workflowId).pending_review.state,'pending');
+});
+
+test('successful native review dispatch needs no pilot arm: the gate registers no knowledge_dispatch_arm tool',t=>{
+  const registered=[];
+  advisorReconciliationGate({zod:zodStub(),registerTool:tool=>registered.push(tool.name),
+    on:()=>{},events:{on:()=>{}}});
+  assert.ok(registered.includes('inspect'),`host tools remain registered: ${registered.join(',')}`);
+  assert.equal(registered.includes('knowledge_dispatch_arm'),false,
+    'native pilot arming is deleted; checkpoint review dispatch needs no arm');
 });
 
 test('no advisor transcript does not manufacture disabled/settled advisor coverage',t=>{

@@ -1,0 +1,18 @@
+Settle contradiction-only + uncertain view + drift release; HEAD baedd9bc3ea8c8a2d8fff77bc83a789638674a7f + working tree
+compile exit=0
+## r2
+FAIL: test_p2_v013_uncertain_effect_survives_cancel_and_settles_only_after_exit_clearance_and_baseline_consent (test_knowledge_round2.SessionlessCorruptionTests.test_p2_v013_uncertain_effect_survives_cancel_and_settles_o
+check_knowledge_targets.CheckError: Each successor needs its own user decision
+knowledge_operations.OperationError: Each successor needs its own user decision
+AssertionError: Phase 2 behavior missing: 'successor' refused with user_decision_used: Each successor needs its own user decision
+Ran 11 tests in 393.489s
+FAILED (failures=1)
+## cr
+Ran 7 tests in 253.056s
+OK
+## race
+Ran 8 tests in 167.595s
+OK
+## core
+Ran 59 tests in 13.112s
+OK

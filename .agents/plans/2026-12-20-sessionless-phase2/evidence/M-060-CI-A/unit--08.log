@@ -1,0 +1,960 @@
+# job=unit step=8 name=Test advisor reconciliation reviewer lifecycle and regressions
+# run:
+node --test .agents/tests/test_advisor_reconciliation*.mjs .agents/tests/test_advisor_review_lifecycle.mjs
+# ---
+TAP version 13
+# Subtest: extracts native assistant advise with structured fields and severity
+ok 1 - extracts native assistant advise with structured fields and severity
+  ---
+  duration_ms: 4.365
+  type: 'test'
+  ...
+# Subtest: incremental scan is idempotent, exact duplicates preserve provenance
+ok 2 - incremental scan is idempotent, exact duplicates preserve provenance
+  ---
+  duration_ms: 24.4612
+  type: 'test'
+  ...
+# Subtest: missing redispatch cannot produce complete coverage
+ok 3 - missing redispatch cannot produce complete coverage
+  ---
+  duration_ms: 10.1181
+  type: 'test'
+  ...
+# Subtest: unknown advisor status is incomplete, disabled is not missing transcript
+ok 4 - unknown advisor status is incomplete, disabled is not missing transcript
+  ---
+  duration_ms: 5.218
+  type: 'test'
+  ...
+# Subtest: missing and malformed advisor files remain incomplete
+ok 5 - missing and malformed advisor files remain incomplete
+  ---
+  duration_ms: 16.8405
+  type: 'test'
+  ...
+# Subtest: incomplete trailing line does not advance cursor
+ok 6 - incomplete trailing line does not advance cursor
+  ---
+  duration_ms: 21.1164
+  type: 'test'
+  ...
+# Subtest: rewritten and truncated prefix detected, no silent rescan
+ok 7 - rewritten and truncated prefix detected, no silent rescan
+  ---
+  duration_ms: 16.7291
+  type: 'test'
+  ...
+# Subtest: rejects traversal, duplicate dispatch, and unverified lineage even without notes
+ok 8 - rejects traversal, duplicate dispatch, and unverified lineage even without notes
+  ---
+  duration_ms: 5.5879
+  type: 'test'
+  ...
+# Subtest: persistent ledger survives restart by workflow lookup
+ok 9 - persistent ledger survives restart by workflow lookup
+  ---
+  duration_ms: 80.8514
+  type: 'test'
+  ...
+# Subtest: malformed advise arguments cannot yield clean status
+ok 10 - malformed advise arguments cannot yield clean status
+  ---
+  duration_ms: 56.3962
+  type: 'test'
+  ...
+# Subtest: review checkpoint binds accepted artifact and refuses missing evidence
+ok 11 - review checkpoint binds accepted artifact and refuses missing evidence
+  ---
+  duration_ms: 71.4827
+  type: 'test'
+  ...
+# Subtest: resolution evidence is hash-pinned and re-review needs revalidation
+ok 12 - resolution evidence is hash-pinned and re-review needs revalidation
+  ---
+  duration_ms: 32.8681
+  type: 'test'
+  ...
+# Subtest: new note on previously fixed concern reopens it
+ok 13 - new note on previously fixed concern reopens it
+  ---
+  duration_ms: 33.921
+  type: 'test'
+  ...
+# Subtest: decision validation rejects fabricated evidence and unapproved deferral
+ok 14 - decision validation rejects fabricated evidence and unapproved deferral
+  ---
+  duration_ms: 17.6558
+  type: 'test'
+  ...
+# Subtest: sync-dispatches accepts checked result contract hints without attesting ancestry
+ok 15 - sync-dispatches accepts checked result contract hints without attesting ancestry
+  ---
+  duration_ms: 31.4717
+  type: 'test'
+  ...
+# Subtest: replayed accepted reviews and decisions remain deterministic
+ok 16 - replayed accepted reviews and decisions remain deterministic
+  ---
+  duration_ms: 33.152
+  type: 'test'
+  ...
+# Subtest: CLI exposes review/check/decide; never certifies clean completion
+ok 17 - CLI exposes review/check/decide; never certifies clean completion
+  ---
+  duration_ms: 205.4551
+  type: 'test'
+  ...
+# Subtest: stale writer cannot silently overwrite concurrent collector changes
+ok 18 - stale writer cannot silently overwrite concurrent collector changes
+  ---
+  duration_ms: 39.9876
+  type: 'test'
+  ...
+# Subtest: decision evidence fingerprint mismatches are rejected
+ok 19 - decision evidence fingerprint mismatches are rejected
+  ---
+  duration_ms: 17.4342
+  type: 'test'
+  ...
+# advisor-reconciliation: {"contract":"advisor-completion-assessment/v1","workflow_id":"BATCH_C","completion_profile":null,"profile_pin":null,"boundary":{"review_cycle":1,"review_ref":".agents/orchestration/runtime/BATCH_C-evidence/review.json","review_sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22","invocation_key":null},"raw_verdict":{"status":"incomplete","problems":["reviewer_completion_marker_missing","post_review_reconciliation_receipt_missing_or_invalid","collection_receipt_unverified","collection_incomplete_or_unverified","reviewer_receipt_binding_mismatch","workspace_fingerprint_unavailable"],"outstanding":[],"coverage_warnings":["native_advisor_delivery_and_settlement_not_certified","session_lineage_unverified","dispatch_inventory_not_exhaustive","advisor_settlement_unverified:main1"]},"observations":{"transcript_drift":[]},"coverage_certified":false,"items":[{"key":"ff6677a28a1a963b0c09457a7312bf4d50e934a7fa3a1fa5e77fbddc8c30f97b","id":"reviewer_completion_marker_missing","kind":"gap","evidence_digest":"12952ef5434542f65dd32b9b8c59bd5a04a85d8e6f1ea04860ab24ab62fb29b6","evidence":{"reason":"reviewer_completion_marker_missing","boundary":{"review_cycle":1,"review_ref":".agents/orchestration/runtime/BATCH_C-evidence/review.json","review_sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22","invocation_key":null},"concern":null,"diagnostics":[],"receipt":null,"collection":null},"eligible":false,"excluded_reason":"gap_requires_independently_proven_underlying_obligation","actions":["resolve","exit"]},{"key":"73f391bcdfda2fe2a8b3c6704e58d97bc44a865d7847a480d84f222b80ca80ad","id":"post_review_reconciliation_receipt_missing_or_invalid","kind":"gap","evidence_digest":"8940ae59261f8bec4c054a6048ece46bbb9399773c0c9c56251b431f2f69d243","evidence":{"reason":"post_review_reconciliation_receipt_missing_or_invalid","boundary":{"review_cycle":1,"review_ref":".agents/orchestration/runtime/BATCH_C-evidence/review.json","review_sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22","invocation_key":null},"concern":null,"diagnostics":[],"receipt":null,"collection":null},"eligible":false,"excluded_reason":"gap_requires_independently_proven_underlying_obligation","actions":["resolve","exit"]},{"key":"383cb0dfeed32116615bc66b14bc47cfaa5940448fc8f64cb8641a2a53e44275","id":"collection_receipt_unverified","kind":"gap","evidence_digest":"93637a1ceb0ad58153d377a61223bc11545bcdd262c60fe54f361b1097e79cc3","evidence":{"reason":"collection_receipt_unverified","boundary":{"review_cycle":1,"review_ref":".agents/orchestration/runtime/BATCH_C-evidence/review.json","review_sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22","invocation_key":null},"concern":null,"diagnostics":[],"receipt":null,"collection":null},"eligible":false,"excluded_reason":"gap_requires_independently_proven_underlying_obligation","actions":["resolve","exit"]},{"key":"ba23d77b78ad481ceed03b2d774ed393adedc05c9d0fd459fa581050ba6fae08","id":"collection_incomplete_or_unverified","kind":"gap","evidence_digest":"d63de2b1f27e4bb595597275e80f9367ec28a3f2bf18ff671c229868530e9cc0","evidence":{"reason":"collection_incomplete_or_unverified","boundary":{"review_cycle":1,"review_ref":".agents/orchestration/runtime/BATCH_C-evidence/review.json","review_sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22","invocation_key":null},"concern":null,"diagnostics":[],"receipt":null,"collection":null},"eligible":false,"excluded_reason":"gap_requires_independently_proven_underlying_obligation","actions":["resolve","exit"]},{"key":"40ac536b2751aaf71ca392a5edc98a78dfaa06d462fd9ebe6ed1e8dc777dedf5","id":"reviewer_receipt_binding_mismatch","kind":"gap","evidence_digest":"b57964619a710973e8d3b72b007454a4f3baed735012ec6b4e46f99e4c847ab3","evidence":{"reason":"reviewer_receipt_binding_mismatch","boundary":{"review_cycle":1,"review_ref":".agents/orchestration/runtime/BATCH_C-evidence/review.json","review_sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22","invocation_key":null},"concern":null,"diagnostics":[],"receipt":null,"collection":null},"eligible":false,"excluded_reason":"gap_requires_independently_proven_underlying_obligation","actions":["resolve","exit"]},{"key":"f8ae47a6a3db7bce7c536428bbda1b920304f8949c5f8163cf71b8d9c64e85e1","id":"workspace_fingerprint_unavailable","kind":"gap","evidence_digest":"694f5deee9d458e5df0136e3c17db1a00de4404d3204b8abd16a4cdba9de3cf1","evidence":{"reason":"workspace_fingerprint_unavailable","boundary":{"review_cycle":1,"review_ref":".agents/orchestration/runtime/BATCH_C-evidence/review.json","review_sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22","invocation_key":null},"concern":null,"diagnostics":[],"receipt":null,"collection":null},"eligible":false,"excluded_reason":"gap_requires_independently_proven_underlying_obligation","actions":["resolve","exit"]}],"decision_required":true,"unanswered_keys":["ff6677a28a1a963b0c09457a7312bf4d50e934a7fa3a1fa5e77fbddc8c30f97b","73f391bcdfda2fe2a8b3c6704e58d97bc44a865d7847a480d84f222b80ca80ad","383cb0dfeed32116615bc66b14bc47cfaa5940448fc8f64cb8641a2a53e44275","ba23d77b78ad481ceed03b2d774ed393adedc05c9d0fd459fa581050ba6fae08","40ac536b2751aaf71ca392a5edc98a78dfaa06d462fd9ebe6ed1e8dc777dedf5","f8ae47a6a3db7bce7c536428bbda1b920304f8949c5f8163cf71b8d9c64e85e1"],"question":"Resolve now, or defer these eligible items individually?","available_actions":["resolve_now","settled_cancel","isolated_successor"],"unassigned":{"contract":"advisor-workflow-inventory/v1","workflow_id":null,"records":[],"diagnostics":[]},"answered_keys":[],"settled_warnings":[],"ledger_sha256":"bf8ad2ad771fc57456ae53b371997a7a2e17f2728a9f61ede08fc5a510578390"}
+# advisor-reconciliation: {"contract":"advisor-completion-assessment/v1","workflow_id":"BATCH_C","completion_profile":null,"profile_pin":null,"boundary":{"review_cycle":1,"review_ref":".agents/orchestration/runtime/BATCH_C-evidence/review.json","review_sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22","invocation_key":null},"raw_verdict":{"status":"incomplete","problems":["reviewer_completion_marker_missing","post_review_reconciliation_receipt_missing_or_invalid","collection_receipt_unverified","collection_incomplete_or_unverified","reviewer_receipt_binding_mismatch","workspace_fingerprint_unavailable"],"outstanding":[],"coverage_warnings":["native_advisor_delivery_and_settlement_not_certified","session_lineage_unverified","dispatch_inventory_not_exhaustive","advisor_settlement_unverified:main1"]},"observations":{"transcript_drift":[]},"coverage_certified":false,"items":[{"key":"ff6677a28a1a963b0c09457a7312bf4d50e934a7fa3a1fa5e77fbddc8c30f97b","id":"reviewer_completion_marker_missing","kind":"gap","evidence_digest":"12952ef5434542f65dd32b9b8c59bd5a04a85d8e6f1ea04860ab24ab62fb29b6","evidence":{"reason":"reviewer_completion_marker_missing","boundary":{"review_cycle":1,"review_ref":".agents/orchestration/runtime/BATCH_C-evidence/review.json","review_sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22","invocation_key":null},"concern":null,"diagnostics":[],"receipt":null,"collection":null},"eligible":false,"excluded_reason":"gap_requires_independently_proven_underlying_obligation","actions":["resolve","exit"]},{"key":"73f391bcdfda2fe2a8b3c6704e58d97bc44a865d7847a480d84f222b80ca80ad","id":"post_review_reconciliation_receipt_missing_or_invalid","kind":"gap","evidence_digest":"8940ae59261f8bec4c054a6048ece46bbb9399773c0c9c56251b431f2f69d243","evidence":{"reason":"post_review_reconciliation_receipt_missing_or_invalid","boundary":{"review_cycle":1,"review_ref":".agents/orchestration/runtime/BATCH_C-evidence/review.json","review_sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22","invocation_key":null},"concern":null,"diagnostics":[],"receipt":null,"collection":null},"eligible":false,"excluded_reason":"gap_requires_independently_proven_underlying_obligation","actions":["resolve","exit"]},{"key":"383cb0dfeed32116615bc66b14bc47cfaa5940448fc8f64cb8641a2a53e44275","id":"collection_receipt_unverified","kind":"gap","evidence_digest":"93637a1ceb0ad58153d377a61223bc11545bcdd262c60fe54f361b1097e79cc3","evidence":{"reason":"collection_receipt_unverified","boundary":{"review_cycle":1,"review_ref":".agents/orchestration/runtime/BATCH_C-evidence/review.json","review_sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22","invocation_key":null},"concern":null,"diagnostics":[],"receipt":null,"collection":null},"eligible":false,"excluded_reason":"gap_requires_independently_proven_underlying_obligation","actions":["resolve","exit"]},{"key":"ba23d77b78ad481ceed03b2d774ed393adedc05c9d0fd459fa581050ba6fae08","id":"collection_incomplete_or_unverified","kind":"gap","evidence_digest":"d63de2b1f27e4bb595597275e80f9367ec28a3f2bf18ff671c229868530e9cc0","evidence":{"reason":"collection_incomplete_or_unverified","boundary":{"review_cycle":1,"review_ref":".agents/orchestration/runtime/BATCH_C-evidence/review.json","review_sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22","invocation_key":null},"concern":null,"diagnostics":[],"receipt":null,"collection":null},"eligible":false,"excluded_reason":"gap_requires_independently_proven_underlying_obligation","actions":["resolve","exit"]},{"key":"40ac536b2751aaf71ca392a5edc98a78dfaa06d462fd9ebe6ed1e8dc777dedf5","id":"reviewer_receipt_binding_mismatch","kind":"gap","evidence_digest":"b57964619a710973e8d3b72b007454a4f3baed735012ec6b4e46f99e4c847ab3","evidence":{"reason":"reviewer_receipt_binding_mismatch","boundary":{"review_cycle":1,"review_ref":".agents/orchestration/runtime/BATCH_C-evidence/review.json","review_sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22","invocation_key":null},"concern":null,"diagnostics":[],"receipt":null,"collection":null},"eligible":false,"excluded_reason":"gap_requires_independently_proven_underlying_obligation","actions":["resolve","exit"]},{"key":"f8ae47a6a3db7bce7c536428bbda1b920304f8949c5f8163cf71b8d9c64e85e1","id":"workspace_fingerprint_unavailable","kind":"gap","evidence_digest":"694f5deee9d458e5df0136e3c17db1a00de4404d3204b8abd16a4cdba9de3cf1","evidence":{"reason":"workspace_fingerprint_unavailable","boundary":{"review_cycle":1,"review_ref":".agents/orchestration/runtime/BATCH_C-evidence/review.json","review_sha256":"dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22","invocation_key":null},"concern":null,"diagnostics":[],"receipt":null,"collection":null},"eligible":false,"excluded_reason":"gap_requires_independently_proven_underlying_obligation","actions":["resolve","exit"]}],"decision_required":true,"unanswered_keys":["ff6677a28a1a963b0c09457a7312bf4d50e934a7fa3a1fa5e77fbddc8c30f97b","73f391bcdfda2fe2a8b3c6704e58d97bc44a865d7847a480d84f222b80ca80ad","383cb0dfeed32116615bc66b14bc47cfaa5940448fc8f64cb8641a2a53e44275","ba23d77b78ad481ceed03b2d774ed393adedc05c9d0fd459fa581050ba6fae08","40ac536b2751aaf71ca392a5edc98a78dfaa06d462fd9ebe6ed1e8dc777dedf5","f8ae47a6a3db7bce7c536428bbda1b920304f8949c5f8163cf71b8d9c64e85e1"],"question":"Resolve now, or defer these eligible items individually?","available_actions":["resolve_now","settled_cancel","isolated_successor"],"unassigned":{"contract":"advisor-workflow-inventory/v1","workflow_id":null,"records":[],"diagnostics":[]},"answered_keys":[],"settled_warnings":[],"ledger_sha256":"bf8ad2ad771fc57456ae53b371997a7a2e17f2728a9f61ede08fc5a510578390"}
+# Subtest: unenrolled and checkpoint assessments surface real warnings; only checkpoint carries obligations
+ok 20 - unenrolled and checkpoint assessments surface real warnings; only checkpoint carries obligations
+  ---
+  duration_ms: 132.2701
+  type: 'test'
+  ...
+# Subtest: user acknowledgement settles exact warning while repair evidence alone does not
+ok 21 - user acknowledgement settles exact warning while repair evidence alone does not
+  ---
+  duration_ms: 101.8839
+  type: 'test'
+  ...
+# Subtest: user acknowledgement scope excludes retired enforce and observe modes, which are never evaluated as enrolled
+ok 22 - user acknowledgement scope excludes retired enforce and observe modes, which are never evaluated as enrolled
+  ---
+  duration_ms: 44.3114
+  type: 'test'
+  ...
+# Subtest: checkpoint assessments retain D2 D3 and D5 warnings while the verdict has open problems
+ok 23 - checkpoint assessments retain D2 D3 and D5 warnings while the verdict has open problems
+  ---
+  duration_ms: 68.4572
+  type: 'test'
+  ...
+# Subtest: mixed acknowledgement and defer and forged approvals are refused
+ok 24 - mixed acknowledgement and defer and forged approvals are refused
+  ---
+  duration_ms: 106.6689
+  type: 'test'
+  ...
+# Subtest: acknowledging a non-warning item is refused
+ok 25 - acknowledging a non-warning item is refused
+  ---
+  duration_ms: 44.3919
+  type: 'test'
+  ...
+# Subtest: D4 lifecycle warning settles only after matching terminal child evidence
+ok 26 - D4 lifecycle warning settles only after matching terminal child evidence
+  ---
+  duration_ms: 120.8665
+  type: 'test'
+  ...
+# Subtest: read-only source check flags late append and same-size transcript replacement
+ok 27 - read-only source check flags late append and same-size transcript replacement
+  ---
+  duration_ms: 50.8743
+  type: 'test'
+  ...
+# Subtest: new advisor transcript not yet scanned invalidates terminal check
+ok 28 - new advisor transcript not yet scanned invalidates terminal check
+  ---
+  duration_ms: 26.1015
+  type: 'test'
+  ...
+# Subtest: new session and expected redispatch cannot become false-green
+ok 29 - new session and expected redispatch cannot become false-green
+  ---
+  duration_ms: 26.616
+  type: 'test'
+  ...
+# Subtest: checkpoint without a native reviewer marker never returns pass, even with forged attestation flags
+ok 30 - checkpoint without a native reviewer marker never returns pass, even with forged attestation flags
+  ---
+  duration_ms: 26.4508
+  type: 'test'
+  ...
+# Subtest: completion assessment exposes the incomplete checkpoint decision without changing evidence
+ok 31 - completion assessment exposes the incomplete checkpoint decision without changing evidence
+  ---
+  duration_ms: 28.4564
+  type: 'test'
+  ...
+# Subtest: CLI check is read-only and fails closed for checkpoint mode
+ok 32 - CLI check is read-only and fails closed for checkpoint mode
+  ---
+  duration_ms: 30.7767
+  type: 'test'
+  ...
+# Subtest: main session_stop does not veto incomplete checkpoint or DIRECT
+ok 33 - main session_stop does not veto incomplete checkpoint or DIRECT
+  ---
+  duration_ms: 63.6298
+  type: 'test'
+  ...
+# Subtest: session_stop skips cancelled checkpoint assessments but not active ones
+ok 34 - session_stop skips cancelled checkpoint assessments but not active ones
+  ---
+  duration_ms: 58.7449
+  type: 'test'
+  ...
+# Subtest: workspace fingerprint catches content edits without HEAD movement
+ok 35 - workspace fingerprint catches content edits without HEAD movement
+  ---
+  duration_ms: 1060.6258
+  type: 'test'
+  ...
+# Subtest: unknown or unavailable git snapshot refuses fingerprint
+ok 36 - unknown or unavailable git snapshot refuses fingerprint
+  ---
+  duration_ms: 53.9802
+  type: 'test'
+  ...
+# Subtest: terminal stop hook is read-only even when ledger writer lock exists
+ok 37 - terminal stop hook is read-only even when ledger writer lock exists
+  ---
+  duration_ms: 33.3637
+  type: 'test'
+  ...
+# Subtest: workspace snapshot excludes generated workflow ledger housekeeping
+ok 38 - workspace snapshot excludes generated workflow ledger housekeeping
+  ---
+  duration_ms: 613.0271
+  type: 'test'
+  ...
+# Subtest: one reconciliation per completed review event; duplicate invocation neither scans nor writes
+ok 39 - one reconciliation per completed review event; duplicate invocation neither scans nor writes
+  ---
+  duration_ms: 170.601
+  type: 'test'
+  ...
+# Subtest: session_stop never collects or writes for running and unenrolled workflows
+ok 40 - session_stop never collects or writes for running and unenrolled workflows
+  ---
+  duration_ms: 92.9621
+  type: 'test'
+  ...
+# Subtest: p1-v010: checkpoint assessment and decisions resolve by workflow ID without session binding
+ok 41 - p1-v010: checkpoint assessment and decisions resolve by workflow ID without session binding
+  ---
+  duration_ms: 17.9016
+  type: 'test'
+  ...
+# Subtest: terminal checkpoint rejects missing one-shot review event receipt
+ok 42 - terminal checkpoint rejects missing one-shot review event receipt
+  ---
+  duration_ms: 80.1585
+  type: 'test'
+  ...
+# Subtest: p1-v001: another main session inspects and continues by workflow ID without binding tools or touching unrelated work
+ok 43 - p1-v001: another main session inspects and continues by workflow ID without binding tools or touching unrelated work
+  ---
+  duration_ms: 5453.9852
+  type: 'test'
+  ...
+# Subtest: p1-v012: Windows case alias reopens workflow without selection
+ok 44 - p1-v012: Windows case alias reopens workflow without selection
+  ---
+  duration_ms: 1826.2921
+  type: 'test'
+  ...
+# Subtest: advisor warning does not bypass independent core claim admission
+ok 45 - advisor warning does not bypass independent core claim admission
+  ---
+  duration_ms: 59.9866
+  type: 'test'
+  ...
+# advisor-reconciliation: {"contract":"advisor-warning/v1","workspace":"C:\\\\Users\\\\leope\\\\AppData\\\\Local\\\\Temp\\\\advisor-f2-7Y81wZ","workspace_sha256":"aa6700efc87bfd046f16180c43ca61bbe83fb45874e5db53dec909a33d92d2a1","category":"D4","reason":"native_child_not_recorded","stage":"unavailable","actor":{"kind":"main","id":"main"},"correlation":{"call_id":"task-1","child_id":"agent-1","index":0,"lifecycle":"completed"},"evidence":"unavailable","workflow_id":"F2_NATIVE","occurrence_id":"7d3fe444f72a8e58c228b5f4a1169aa9892c55df4c172f02b6cbf9e1436b247d","observed_at":"2026-12-20T18:00:55.807Z","persistence":"persisted"}
+# advisor-reconciliation: {"contract":"advisor-warning/v1","workspace":"C:\\\\Users\\\\leope\\\\AppData\\\\Local\\\\Temp\\\\advisor-f2-eFS5mH","workspace_sha256":"75e50a271fd9d00670c8dd6ae2f1dc61a40fe530396470878971cfc9154e345d","category":"D4","reason":"native_child_not_recorded","stage":"unavailable","actor":{"kind":"main","id":"main"},"correlation":{"call_id":"task-1","child_id":"agent-1","index":0,"lifecycle":"completed"},"evidence":"unavailable","workflow_id":"F2_NATIVE","occurrence_id":"7d3fe444f72a8e58c228b5f4a1169aa9892c55df4c172f02b6cbf9e1436b247d","observed_at":"2026-12-20T18:00:55.870Z","persistence":"persisted"}
+# Subtest: F2 flat native task creates an expected dispatch before child lifecycle
+ok 46 - F2 flat native task creates an expected dispatch before child lifecycle
+  ---
+  duration_ms: 69.5306
+  type: 'test'
+  ...
+# Subtest: F2 child artifact outside main sessions_root is scanned only after correlated lifecycle
+ok 47 - F2 child artifact outside main sessions_root is scanned only after correlated lifecycle
+  ---
+  duration_ms: 143.302
+  type: 'test'
+  ...
+# Subtest: F2 native batch tracks each index and report gaps for missing child completion
+ok 48 - F2 native batch tracks each index and report gaps for missing child completion
+  ---
+  duration_ms: 62.2943
+  type: 'test'
+  ...
+# Subtest: F2 lifecycle duplicate/start-after-complete does not rewrite evidence or regress status
+ok 49 - F2 lifecycle duplicate/start-after-complete does not rewrite evidence or regress status
+  ---
+  duration_ms: 71.7719
+  type: 'test'
+  ...
+# Subtest: F2 terminal event with no session file remains a durable known gap
+ok 50 - F2 terminal event with no session file remains a durable known gap
+  ---
+  duration_ms: 98.0673
+  type: 'test'
+  ...
+# Subtest: F2 reviewer terminal lifecycle without session file persists native gap and no reviewer identity
+ok 51 - F2 reviewer terminal lifecycle without session file persists native gap and no reviewer identity
+  ---
+  duration_ms: 92.7594
+  type: 'test'
+  ...
+# Subtest: F2 unobserved or wrong-role child cannot forge a registered session
+ok 52 - F2 unobserved or wrong-role child cannot forge a registered session
+  ---
+  duration_ms: 51.9681
+  type: 'test'
+  ...
+# Subtest: F2 nested child task can be mapped using its registered native agent id and session
+ok 53 - F2 nested child task can be mapped using its registered native agent id and session
+  ---
+  duration_ms: 104.1188
+  type: 'test'
+  ...
+# Subtest: F2 nested caller with incorrect native id or session cannot register a child
+ok 54 - F2 nested caller with incorrect native id or session cannot register a child
+  ---
+  duration_ms: 56.5435
+  type: 'test'
+  ...
+# Subtest: F2 same native session reused for multiple dispatches is scanned once
+ok 55 - F2 same native session reused for multiple dispatches is scanned once
+  ---
+  duration_ms: 91.8268
+  type: 'test'
+  ...
+# Subtest: F2 rejects same agent id with another session file rather than silently rebinding
+ok 56 - F2 rejects same agent id with another session file rather than silently rebinding
+  ---
+  duration_ms: 88.6696
+  type: 'test'
+  ...
+# Subtest: F2 result-contract hint sync preserves native expected IDs and cannot claim exhaustive coverage
+ok 57 - F2 result-contract hint sync preserves native expected IDs and cannot claim exhaustive coverage
+  ---
+  duration_ms: 30.5038
+  type: 'test'
+  ...
+# Subtest: S provisional protected index does not create accepted advisor hint
+ok 58 - S provisional protected index does not create accepted advisor hint
+  ---
+  duration_ms: 19.3197
+  type: 'test'
+  ...
+# Subtest: F2 DIRECT sessions do not acquire native child inventory
+ok 59 - F2 DIRECT sessions do not acquire native child inventory
+  ---
+  duration_ms: 19.7792
+  type: 'test'
+  ...
+# Subtest: F2 async lifecycle delivered after task tool_result remains correlated
+ok 60 - F2 async lifecycle delivered after task tool_result remains correlated
+  ---
+  duration_ms: 59.8924
+  type: 'test'
+  ...
+# Subtest: F2 terminal lifecycle with a named but missing source file records known gap
+ok 61 - F2 terminal lifecycle with a named but missing source file records known gap
+  ---
+  duration_ms: 45.2307
+  type: 'test'
+  ...
+# Subtest: F2 absent advisor transcript remains unknown rather than false disabled
+ok 62 - F2 absent advisor transcript remains unknown rather than false disabled
+  ---
+  duration_ms: 41.2371
+  type: 'test'
+  ...
+# Subtest: F3 no inventory: collection_incomplete, zero concerns is not a clean checkpoint
+ok 63 - F3 no inventory: collection_incomplete, zero concerns is not a clean checkpoint
+  ---
+  duration_ms: 766.5301
+  type: 'test'
+  ...
+# Subtest: F3 unknown advisor remains incomplete; a materialized advisor source is refreshed on retry
+ok 64 - F3 unknown advisor remains incomplete; a materialized advisor source is refreshed on retry
+  ---
+  duration_ms: 969.9135
+  type: 'test'
+  ...
+# Subtest: F3 malformed advisor transcript leaves pending marker and retries after correction
+ok 65 - F3 malformed advisor transcript leaves pending marker and retries after correction
+  ---
+  duration_ms: 572.2995
+  type: 'test'
+  ...
+# Subtest: F3 missing native child dispatch stays incomplete, then can be recovered by real lifecycle evidence
+ok 66 - F3 missing native child dispatch stays incomplete, then can be recovered by real lifecycle evidence
+  ---
+  duration_ms: 1500.5872
+  type: 'test'
+  ...
+# Subtest: F3 invalid submitted accepted-result index blocks acknowledgement
+ok 67 - F3 invalid submitted accepted-result index blocks acknowledgement
+  ---
+  duration_ms: 304.7109
+  type: 'test'
+  ...
+# Subtest: F3 missing optional agent_outputs index is not a fabricated blocking dispatch gap
+ok 68 - F3 missing optional agent_outputs index is not a fabricated blocking dispatch gap
+  ---
+  duration_ms: 981.5549
+  type: 'test'
+  ...
+# Subtest: F3 invalid agent_outputs shape is known failure, not optional absence
+ok 69 - F3 invalid agent_outputs shape is known failure, not optional absence
+  ---
+  duration_ms: 319.9265
+  type: 'test'
+  ...
+# Subtest: F3 git snapshot unavailable refuses acknowledgement until workspace is recoverable
+ok 70 - F3 git snapshot unavailable refuses acknowledgement until workspace is recoverable
+  ---
+  duration_ms: 103.3773
+  type: 'test'
+  ...
+# Subtest: F3 successful one-shot remains byte-identical and read-only check reports explicit limits
+ok 71 - F3 successful one-shot remains byte-identical and read-only check reports explicit limits
+  ---
+  duration_ms: 498.9502
+  type: 'test'
+  ...
+# Subtest: F3 check refuses pre-F3 completed receipt with no collection proof
+ok 72 - F3 check refuses pre-F3 completed receipt with no collection proof
+  ---
+  duration_ms: 697.7694
+  type: 'test'
+  ...
+# Subtest: F3 explicit collect recovery reopens old acknowledged event without fabricating a new reviewer
+ok 73 - F3 explicit collect recovery reopens old acknowledged event without fabricating a new reviewer
+  ---
+  duration_ms: 732.8853
+  type: 'test'
+  ...
+# Subtest: F3 late advisor append causes stale terminal check but does not auto-rescan
+ok 74 - F3 late advisor append causes stale terminal check but does not auto-rescan
+  ---
+  duration_ms: 551.904
+  type: 'test'
+  ...
+# Subtest: F3 no inventory: retired observe and enforce modes never pass and never claim runtime certification
+    # Subtest: observe
+    ok 1 - observe
+      ---
+      duration_ms: 78.9816
+      type: 'test'
+      ...
+    # Subtest: enforce
+    ok 2 - enforce
+      ---
+      duration_ms: 87.0023
+      type: 'test'
+      ...
+    1..2
+ok 75 - F3 no inventory: retired observe and enforce modes never pass and never claim runtime certification
+  ---
+  duration_ms: 166.4386
+  type: 'test'
+  ...
+# Subtest: snapshot is deterministic, strict and only allows presentation-safe fields
+ok 76 - snapshot is deterministic, strict and only allows presentation-safe fields
+  ---
+  duration_ms: 3.8877
+  type: 'test'
+  ...
+# Subtest: valid zero notes with incomplete inventory never claim coverage or receipt
+ok 77 - valid zero notes with incomplete inventory never claim coverage or receipt
+  ---
+  duration_ms: 2.2608
+  type: 'test'
+  ...
+# Subtest: valid zero notes without advisor enrollment never present a retired observe or enforce mode
+ok 78 - valid zero notes without advisor enrollment never present a retired observe or enforce mode
+  ---
+  duration_ms: 0.8326
+  type: 'test'
+  ...
+# Subtest: script boundaries, SVG, hostile attributes and Unicode separators are escaped
+ok 79 - script boundaries, SVG, hostile attributes and Unicode separators are escaped
+  ---
+  duration_ms: 32.5473
+  type: 'test'
+  ...
+# Subtest: template is standalone, read-only and does not load remote resources
+ok 80 - template is standalone, read-only and does not load remote resources
+  ---
+  duration_ms: 0.7676
+  type: 'test'
+  ...
+# Subtest: writer embeds persisted ledger SHA and leaves no temp or lock residue
+ok 81 - writer embeds persisted ledger SHA and leaves no temp or lock residue
+  ---
+  duration_ms: 80.2703
+  type: 'test'
+  ...
+# Subtest: links are only emitted for top-level regular evidence in this workflow
+ok 82 - links are only emitted for top-level regular evidence in this workflow
+  ---
+  duration_ms: 78.2737
+  type: 'test'
+  ...
+# Subtest: embedded browser script parses as JavaScript without a server
+ok 83 - embedded browser script parses as JavaScript without a server
+  ---
+  duration_ms: 1.7742
+  type: 'test'
+  ...
+# Subtest: report artifact written after successful reconciliation, includes note statuses and provenance
+ok 84 - report artifact written after successful reconciliation, includes note statuses and provenance
+  ---
+  duration_ms: 795.6518
+  type: 'test'
+  ...
+# Subtest: resolved and explicitly suppressed are distinct dispositions in live report
+ok 85 - resolved and explicitly suppressed are distinct dispositions in live report
+  ---
+  duration_ms: 819.2148
+  type: 'test'
+  ...
+# Subtest: suppression fails closed without explicit owner, approval and workflow-local evidence
+ok 86 - suppression fails closed without explicit owner, approval and workflow-local evidence
+  ---
+  duration_ms: 423.4563
+  type: 'test'
+  ...
+# Subtest: new accepted review invalidates old suppression and report displays NEEDS_REVALIDATION
+ok 87 - new accepted review invalidates old suppression and report displays NEEDS_REVALIDATION
+  ---
+  duration_ms: 435.3143
+  type: 'test'
+  ...
+# Subtest: collection incomplete still produces non-green report even with zero known concerns
+ok 88 - collection incomplete still produces non-green report even with zero known concerns
+  ---
+  duration_ms: 396.9777
+  type: 'test'
+  ...
+# Subtest: collection incomplete report for a workflow without advisor enrollment never labels it observe or enforce
+ok 89 - collection incomplete report for a workflow without advisor enrollment never labels it observe or enforce
+  ---
+  duration_ms: 538.8129
+  type: 'test'
+  ...
+# Subtest: same-event replay does not rewrite report, but explicit report regenerates without scans
+ok 90 - same-event replay does not rewrite report, but explicit report regenerates without scans
+  ---
+  duration_ms: 398.7728
+  type: 'test'
+  ...
+# Subtest: manual collect recovery refreshes report and does not claim successful receipt
+ok 91 - manual collect recovery refreshes report and does not claim successful receipt
+  ---
+  duration_ms: 604.8326
+  type: 'test'
+  ...
+# Subtest: explicit Markdown export is optional and does not rewrite HTML or ledger
+ok 92 - explicit Markdown export is optional and does not rewrite HTML or ledger
+  ---
+  duration_ms: 341.529
+  type: 'test'
+  ...
+# Subtest: a broken report target preserves the committed reconciliation result and CLI status
+ok 93 - a broken report target preserves the committed reconciliation result and CLI status
+  ---
+  duration_ms: 322.128
+  type: 'test'
+  ...
+# Subtest: missing runtime fails explicit report without synthesizing a default advisor mode
+ok 94 - missing runtime fails explicit report without synthesizing a default advisor mode
+  ---
+  duration_ms: 259.4346
+  type: 'test'
+  ...
+# Subtest: checkpoint requires native pending reviewer event before any transcript collection
+ok 95 - checkpoint requires native pending reviewer event before any transcript collection
+  ---
+  duration_ms: 149.3417
+  type: 'test'
+  ...
+# Subtest: single reviewer event is bound to one read-only checkpoint receipt
+ok 96 - single reviewer event is bound to one read-only checkpoint receipt
+  ---
+  duration_ms: 634.7316
+  type: 'test'
+  ...
+# Subtest: checkpoint requires a checkpoint-mode runtime: retired observe and enforce modes are not honored by check
+ok 97 - checkpoint requires a checkpoint-mode runtime: retired observe and enforce modes are not honored by check
+  ---
+  duration_ms: 300.673
+  type: 'test'
+  ...
+# Subtest: review cycle must advance beyond dispatch snapshot
+ok 98 - review cycle must advance beyond dispatch snapshot
+  ---
+  duration_ms: 120.9846
+  type: 'test'
+  ...
+# Subtest: failed/conflicted reviewer cannot be acknowledged
+ok 99 - failed/conflicted reviewer cannot be acknowledged
+  ---
+  duration_ms: 201.5185
+  type: 'test'
+  ...
+# Subtest: new reviewer redispatch even with identical report requires fresh receipt
+ok 100 - new reviewer redispatch even with identical report requires fresh receipt
+  ---
+  duration_ms: 839.782
+  type: 'test'
+  ...
+# Subtest: material advisor concern must have an evidence-backed disposition
+ok 101 - material advisor concern must have an evidence-backed disposition
+  ---
+  duration_ms: 880.8449
+  type: 'test'
+  ...
+# Subtest: known transcript drift and modified review evidence invalidate checkpoint without rescanning
+ok 102 - known transcript drift and modified review evidence invalidate checkpoint without rescanning
+  ---
+  duration_ms: 863.1653
+  type: 'test'
+  ...
+# Subtest: workspace snapshot unavailable is not silently treated as an approved checkpoint
+ok 103 - workspace snapshot unavailable is not silently treated as an approved checkpoint
+  ---
+  duration_ms: 93.7697
+  type: 'test'
+  ...
+# Subtest: VP-008 missing session preserves startup and blocks protected operations
+    # Subtest: read remains usable
+    ok 1 - read remains usable
+      ---
+      duration_ms: 1.8227
+      type: 'test'
+      ...
+    # Subtest: grep remains usable
+    ok 2 - grep remains usable
+      ---
+      duration_ms: 0.1949
+      type: 'test'
+      ...
+    # Subtest: glob remains usable
+    ok 3 - glob remains usable
+      ---
+      duration_ms: 0.1416
+      type: 'test'
+      ...
+    # Subtest: find remains usable
+    ok 4 - find remains usable
+      ---
+      duration_ms: 0.1336
+      type: 'test'
+      ...
+    # Subtest: ls remains usable
+    ok 5 - ls remains usable
+      ---
+      duration_ms: 0.115
+      type: 'test'
+      ...
+    # Subtest: ordinary bash remains usable
+    ok 6 - ordinary bash remains usable
+      ---
+      duration_ms: 0.1757
+      type: 'test'
+      ...
+    # Subtest: unmarked thinker remains usable
+    ok 7 - unmarked thinker remains usable
+      ---
+      duration_ms: 2.1506
+      type: 'test'
+      ...
+    # Subtest: marked task is refused
+    ok 8 - marked task is refused
+      ---
+      duration_ms: 0.9377
+      type: 'test'
+      ...
+    # Subtest: bash recovery is not granted by absent session
+    ok 9 - bash recovery is not granted by absent session
+      ---
+      duration_ms: 0.5032
+      type: 'test'
+      ...
+    # Subtest: python recovery is not granted by absent session
+    ok 10 - python recovery is not granted by absent session
+      ---
+      duration_ms: 0.2804
+      type: 'test'
+      ...
+    # Subtest: bash recovery is not granted by absent session
+    ok 11 - bash recovery is not granted by absent session
+      ---
+      duration_ms: 0.1491
+      type: 'test'
+      ...
+    1..11
+ok 104 - VP-008 missing session preserves startup and blocks protected operations
+  ---
+  duration_ms: 155.5699
+  type: 'test'
+  ...
+# Subtest: successful native review dispatch records one workflow obligation without main session binding
+ok 105 - successful native review dispatch records one workflow obligation without main session binding
+  ---
+  duration_ms: 162.8397
+  type: 'test'
+  ...
+# Subtest: successful native review dispatch needs no pilot arm: the gate registers no knowledge_dispatch_arm tool
+ok 106 - successful native review dispatch needs no pilot arm: the gate registers no knowledge_dispatch_arm tool
+  ---
+  duration_ms: 1.454
+  type: 'test'
+  ...
+# Subtest: no advisor transcript does not manufacture disabled/settled advisor coverage
+ok 107 - no advisor transcript does not manufacture disabled/settled advisor coverage
+  ---
+  duration_ms: 134.3052
+  type: 'test'
+  ...
+# Subtest: failed/unrelated write and child task do not bind workflow
+ok 108 - failed/unrelated write and child task do not bind workflow
+  ---
+  duration_ms: 146.3903
+  type: 'test'
+  ...
+# Subtest: DIRECT session without workflow state never gets a checkpoint obligation
+ok 109 - DIRECT session without workflow state never gets a checkpoint obligation
+  ---
+  duration_ms: 109.8628
+  type: 'test'
+  ...
+# Subtest: pending successful reviewer does not veto otherwise allowed dispatch or replace its evidence
+ok 110 - pending successful reviewer does not veto otherwise allowed dispatch or replace its evidence
+  ---
+  duration_ms: 145.5017
+  type: 'test'
+  ...
+# Subtest: accepted reviewer reconciles once; non-review dispatch after clean receipt is allowed
+ok 111 - accepted reviewer reconciles once; non-review dispatch after clean receipt is allowed
+  ---
+  duration_ms: 433.2214
+  type: 'test'
+  ...
+# Subtest: material unresolved concern does not veto dispatch or established remediation route
+ok 112 - material unresolved concern does not veto dispatch or established remediation route
+  ---
+  duration_ms: 396.4597
+  type: 'test'
+  ...
+# Subtest: failed reviewer may be redispatched in the same active review state
+ok 113 - failed reviewer may be redispatched in the same active review state
+  ---
+  duration_ms: 167.3107
+  type: 'test'
+  ...
+# Subtest: report replaced after reconciliation does not veto dispatch or rewrite evidence
+ok 114 - report replaced after reconciliation does not veto dispatch or rewrite evidence
+  ---
+  duration_ms: 395.0644
+  type: 'test'
+  ...
+# Subtest: completion assessment requests a decision for an unresolved review receipt
+ok 115 - completion assessment requests a decision for an unresolved review receipt
+  ---
+  duration_ms: 140.573
+  type: 'test'
+  ...
+# Subtest: terminal checkpoint stop is read-only and does not veto a missing receipt
+ok 116 - terminal checkpoint stop is read-only and does not veto a missing receipt
+  ---
+  duration_ms: 399.2802
+  type: 'test'
+  ...
+# Subtest: review obligation survives extension re-initialization without vetoing dispatch
+ok 117 - review obligation survives extension re-initialization without vetoing dispatch
+  ---
+  duration_ms: 130.1164
+  type: 'test'
+  ...
+# Subtest: one main session cannot silently bind to two checkpoint workflows
+ok 118 - one main session cannot silently bind to two checkpoint workflows
+  ---
+  duration_ms: 135.676
+  type: 'test'
+  ...
+# Subtest: native reviewer lifecycle records a compact obligation without collecting notes
+not ok 119 - native reviewer lifecycle records a compact obligation without collecting notes
+  ---
+  duration_ms: 149.614
+  type: 'test'
+  location: 'F:\\tmp\\p2\\ci-A\\.agents\\tests\\test_advisor_review_lifecycle.mjs:56:1'
+  failureType: 'testCodeFailure'
+  error: "Cannot read properties of undefined (reading 'state')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    TestContext.<anonymous> (file:///F:/tmp/p2/ci-A/.agents/tests/test_advisor_review_lifecycle.mjs:60:38)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.start (node:internal/test_runner/test:944:17)
+    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)
+  ...
+# Subtest: duplicate completion is idempotent, redispatch is not silently merged
+not ok 120 - duplicate completion is idempotent, redispatch is not silently merged
+  ---
+  duration_ms: 27.3291
+  type: 'test'
+  location: 'F:\\tmp\\p2\\ci-A\\.agents\\tests\\test_advisor_review_lifecycle.mjs:67:1'
+  failureType: 'testCodeFailure'
+  error: "Cannot read properties of undefined (reading 'state')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    TestContext.<anonymous> (file:///F:/tmp/p2/ci-A/.agents/tests/test_advisor_review_lifecycle.mjs:75:44)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+    Test.postRun (node:internal/test_runner/test:1173:19)
+    Test.run (node:internal/test_runner/test:1101:12)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)
+  ...
+# Subtest: a failed reviewer is not a clean completed review and may be redispatched
+not ok 121 - a failed reviewer is not a clean completed review and may be redispatched
+  ---
+  duration_ms: 22.5585
+  type: 'test'
+  location: 'F:\\tmp\\p2\\ci-A\\.agents\\tests\\test_advisor_review_lifecycle.mjs:78:1'
+  failureType: 'testCodeFailure'
+  error: "Cannot read properties of undefined (reading 'state')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    TestContext.<anonymous> (file:///F:/tmp/p2/ci-A/.agents/tests/test_advisor_review_lifecycle.mjs:81:44)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+    Test.postRun (node:internal/test_runner/test:1173:19)
+    Test.run (node:internal/test_runner/test:1101:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+# Subtest: unbound/direct sessions do not create ledger or false positive
+ok 122 - unbound/direct sessions do not create ledger or false positive
+  ---
+  duration_ms: 9.9751
+  type: 'test'
+  ...
+# Subtest: child and unrelated task calls cannot establish reviewer workflow binding
+ok 123 - child and unrelated task calls cannot establish reviewer workflow binding
+  ---
+  duration_ms: 22.0135
+  type: 'test'
+  ...
+# Subtest: unknown native reviewer invocation identity cannot write a marker
+not ok 124 - unknown native reviewer invocation identity cannot write a marker
+  ---
+  duration_ms: 22.783
+  type: 'test'
+  location: 'F:\\tmp\\p2\\ci-A\\.agents\\tests\\test_advisor_review_lifecycle.mjs:108:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    The input did not match the regular expression /native_child_not_recorded|identity_unknown/. Input:
+    
+    ''
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+  actual: ''
+  operator: 'match'
+  stack: |-
+    TestContext.<anonymous> (file:///F:/tmp/p2/ci-A/.agents/tests/test_advisor_review_lifecycle.mjs:117:10)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+    Test.postRun (node:internal/test_runner/test:1173:19)
+    Test.run (node:internal/test_runner/test:1101:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+# Subtest: reviewer event is tied to its original verified review state
+not ok 125 - reviewer event is tied to its original verified review state
+  ---
+  duration_ms: 32.5944
+  type: 'test'
+  location: 'F:\\tmp\\p2\\ci-A\\.agents\\tests\\test_advisor_review_lifecycle.mjs:120:1'
+  failureType: 'testCodeFailure'
+  error: "Cannot read properties of undefined (reading 'review_state')"
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    TestContext.<anonymous> (file:///F:/tmp/p2/ci-A/.agents/tests/test_advisor_review_lifecycle.mjs:124:44)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+    Test.postRun (node:internal/test_runner/test:1173:19)
+    Test.run (node:internal/test_runner/test:1101:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+# Subtest: damaged advisor ledger does not veto main or child task dispatch
+not ok 126 - damaged advisor ledger does not veto main or child task dispatch
+  ---
+  duration_ms: 29.4259
+  type: 'test'
+  location: 'F:\\tmp\\p2\\ci-A\\.agents\\tests\\test_advisor_review_lifecycle.mjs:127:1'
+  failureType: 'testCodeFailure'
+  error: 'damaged-ledger diagnostics must survive outside the ledger'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: false
+  operator: '=='
+  stack: |-
+    TestContext.<anonymous> (file:///F:/tmp/p2/ci-A/.agents/tests/test_advisor_review_lifecycle.mjs:137:10)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+    Test.postRun (node:internal/test_runner/test:1173:19)
+    Test.run (node:internal/test_runner/test:1101:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+# Subtest: workflow lookup isolates two ledgers without session binding
+ok 127 - workflow lookup isolates two ledgers without session binding
+  ---
+  duration_ms: 34.364
+  type: 'test'
+  ...
+# Subtest: p1-v010: checkpoint review stays with its workflow across main session change without binding transfer
+ok 128 - p1-v010: checkpoint review stays with its workflow across main session change without binding transfer
+  ---
+  duration_ms: 74.8547
+  type: 'test'
+  ...
+# Subtest: read-only session_stop remains inert for a running checkpoint or unenrolled workflow
+ok 129 - read-only session_stop remains inert for a running checkpoint or unenrolled workflow
+  ---
+  duration_ms: 23.3215
+  type: 'test'
+  ...
+1..129
+# tests 142
+# suites 0
+# pass 136
+# fail 6
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 8328.713
+
+# exit=1

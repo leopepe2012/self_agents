@@ -1,0 +1,110 @@
+CI-A replay ubuntu jobs on WSL Ubuntu 24.04.1 LTS; tree 01ed3c0f58b8d282edf51285c737815d67d44f11 clean=0; Python 3.12.3; node=absent -> node steps blocked (user decision); event=pull_request
+jobs=9 event=pull_request workers=3
+[06:53:03] validate #2 exit=0 0s Validate active v6 contracts and templates
+[06:53:04] validate #3 exit=0 0s Test active lifecycle routing and documentation hygiene (fast fail)
+[06:53:05] validate #4 exit=0 1s Test F05 disposable setup and evidence inventory (not installed certification)
+[06:53:08] validate #5 exit=0 3s Test default-activation shard runner
+[06:53:13] validate #6 exit=1 5s Test active core bootstrap and scope
+[06:53:33] validate #8 exit=1 20s Test active recovery and publication
+[06:53:36] validate #9 exit=0 3s Test active v6 runtime-state evidence validation
+[06:53:54] default-activation-shard1 #2 exit=1 51s Run default-activation shard 1 of 4
+[06:54:09] default-activation-shard2 #2 exit=1 66s Run default-activation shard 2 of 4
+[06:54:09] unit #11 exit=1 0s Test advisor reconciliation runtime checkpoint validation
+[06:54:35] unit #12 exit=0 26s Test contract validators
+[06:54:35] unit #13 exit=0 0s Test delegated worker and standard subagent dispatch preflight
+[06:54:35] unit #14 exit=0 0s Test planning artifact ID/reference validation
+[06:54:35] unit #15 exit=0 0s Test PRE verification plan quality (advisory fixtures)
+[06:54:35] unit #16 exit=0 0s Test PRE sequential efficiency pilot evaluator (synthetic fixtures only)
+[06:54:36] unit #17 exit=0 0s Test PRE partition proposal normalization
+[06:54:36] unit #18 exit=0 0s Test PRE partition advisory policy
+[06:54:36] unit #19 exit=0 0s Test PRE isolated tester dispatch preflight
+[06:54:36] unit #20 exit=0 0s Test PRE partition aggregation barrier
+[06:54:36] unit #21 exit=0 0s Test PRE runtime pilot evidence protocol (fixtures only)
+[06:54:52] default-activation-shard3 #2 exit=0 76s Run default-activation shard 3 of 4
+[06:54:55] unit #22 exit=0 18s Test runtime-state schemas
+[06:54:55] unit #23 exit=0 1s Test stage clock SLO checks
+[06:54:59] unit #24 exit=0 4s Test stage-return dispatch checks
+[06:55:06] unit #25 exit=1 6s Test static-check reuse cache
+[06:55:06] default-activation-shard4 #2 exit=0 72s Run default-activation shard 4 of 4
+[06:55:06] unit #26 exit=0 0s Test workflow lifecycle smoke paths
+[06:55:07] unit #27 exit=0 1s Test test-scope selector contract
+[06:55:08] unit #28 exit=0 1s Test scoped test execution
+[06:55:08] unit #29 exit=0 0s Test runtime compatibility audit
+[06:55:40] unit #30 exit=1 31s Test tester stage open/close/summary script
+[06:55:42] unit #31 exit=0 3s Test test-execution-plan draft builder
+[06:55:43] unit #32 exit=0 0s Test contract fingerprints
+[06:55:48] unit #33 exit=0 5s Test result contract acceptance check
+[06:55:49] unit #34 exit=0 1s Test runtime artifact prune retention
+[06:55:49] unit #35 exit=5 0s Test context handoff acceptance helper
+[06:55:57] unit #36 exit=1 9s Test optional context selector
+[06:56:24] unit #37 exit=0 27s Test knowledge targets checker
+[06:56:27] unit #38 exit=0 3s Test knowledge context resolver
+[06:56:33] unit #39 exit=0 7s Test knowledge context delivery binding
+[06:56:34] unit #40 exit=0 0s Test knowledge v2 runtime integration
+[06:56:36] unit #41 exit=0 2s Test knowledge v6 activation integration
+[06:56:55] unit #42 exit=0 19s Test knowledge v6 worktree enforcement
+[06:56:57] unit #43 exit=0 2s Test scoped knowledge diagnostics
+[06:59:09] candidate-integration-shard2 #2 exit=1 243s Run candidate-integration shard 2 of 3
+[06:59:21] candidate-integration-shard1 #2 exit=1 270s Run candidate-integration shard 1 of 3
+[06:59:39] candidate-integration-shard3 #2 exit=1 162s Run candidate-integration shard 3 of 3
+
+## SUMMARY
+exit=1           270s  candidate-integration-shard1 #2 Run candidate-integration shard 1 of 3
+exit=1           243s  candidate-integration-shard2 #2 Run candidate-integration shard 2 of 3
+exit=1           162s  candidate-integration-shard3 #2 Run candidate-integration shard 3 of 3
+exit=1            51s  default-activation-shard1 #2 Run default-activation shard 1 of 4
+exit=1            66s  default-activation-shard2 #2 Run default-activation shard 2 of 4
+exit=0            76s  default-activation-shard3 #2 Run default-activation shard 3 of 4
+exit=0            72s  default-activation-shard4 #2 Run default-activation shard 4 of 4
+blocked(no-node)       0s  unit #2 Test Claude runtime boundary guard
+blocked(no-node)       0s  unit #3 Test OMP runtime boundary guard
+blocked(no-node)       0s  unit #4 Test browser decision probability gate
+blocked(no-node)       0s  unit #5 Test Jev core response integrity (offline)
+blocked(no-node)       0s  unit #6 Test Jev adapter real loopback transport (Node)
+blocked(no-node)       0s  unit #7 Test OMP nested delegation guard
+blocked(no-node)       0s  unit #8 Test advisor reconciliation reviewer lifecycle and regressions
+blocked(no-node)       0s  unit #9 Test project-gate bootstrap adapters
+blocked(no-node)       0s  unit #10 Test OMP Advisor Finding v1 content contract
+exit=1             0s  unit #11 Test advisor reconciliation runtime checkpoint validation
+exit=0            26s  unit #12 Test contract validators
+exit=0             0s  unit #13 Test delegated worker and standard subagent dispatch preflight
+exit=0             0s  unit #14 Test planning artifact ID/reference validation
+exit=0             0s  unit #15 Test PRE verification plan quality (advisory fixtures)
+exit=0             0s  unit #16 Test PRE sequential efficiency pilot evaluator (synthetic fixtures only)
+exit=0             0s  unit #17 Test PRE partition proposal normalization
+exit=0             0s  unit #18 Test PRE partition advisory policy
+exit=0             0s  unit #19 Test PRE isolated tester dispatch preflight
+exit=0             0s  unit #20 Test PRE partition aggregation barrier
+exit=0             0s  unit #21 Test PRE runtime pilot evidence protocol (fixtures only)
+exit=0            18s  unit #22 Test runtime-state schemas
+exit=0             1s  unit #23 Test stage clock SLO checks
+exit=0             4s  unit #24 Test stage-return dispatch checks
+exit=1             6s  unit #25 Test static-check reuse cache
+exit=0             0s  unit #26 Test workflow lifecycle smoke paths
+exit=0             1s  unit #27 Test test-scope selector contract
+exit=0             1s  unit #28 Test scoped test execution
+exit=0             0s  unit #29 Test runtime compatibility audit
+exit=1            31s  unit #30 Test tester stage open/close/summary script
+exit=0             3s  unit #31 Test test-execution-plan draft builder
+exit=0             0s  unit #32 Test contract fingerprints
+exit=0             5s  unit #33 Test result contract acceptance check
+exit=0             1s  unit #34 Test runtime artifact prune retention
+exit=5             0s  unit #35 Test context handoff acceptance helper
+exit=1             9s  unit #36 Test optional context selector
+exit=0            27s  unit #37 Test knowledge targets checker
+exit=0             3s  unit #38 Test knowledge context resolver
+exit=0             7s  unit #39 Test knowledge context delivery binding
+exit=0             0s  unit #40 Test knowledge v2 runtime integration
+exit=0             2s  unit #41 Test knowledge v6 activation integration
+exit=0            19s  unit #42 Test knowledge v6 worktree enforcement
+exit=0             2s  unit #43 Test scoped knowledge diagnostics
+exit=0             0s  validate #2 Validate active v6 contracts and templates
+exit=0             0s  validate #3 Test active lifecycle routing and documentation hygiene (fast fail)
+exit=0             1s  validate #4 Test F05 disposable setup and evidence inventory (not installed certification)
+exit=0             3s  validate #5 Test default-activation shard runner
+exit=1             5s  validate #6 Test active core bootstrap and scope
+blocked(no-node)       0s  validate #7 Test active core and native separation
+exit=1            20s  validate #8 Test active recovery and publication
+exit=0             3s  validate #9 Test active v6 runtime-state evidence validation
+steps=57 failed=12
+exit=1

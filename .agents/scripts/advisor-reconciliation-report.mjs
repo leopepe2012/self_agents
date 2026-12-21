@@ -33,11 +33,17 @@ export function advisorConcernReportStatus(concern, ledger, outstandingIds = nul
   })[concern.status] || 'UNRESOLVED';
 }
 
+/** Checkpoint is the only advisor mode; a retired observe/enforce record is never presented as a mode. */
+function advisorModeLabel(runtime) {
+  const mode = runtime?.execution?.advisor_reconciliation?.mode;
+  return mode === 'checkpoint' ? mode : mode === undefined || mode === null ? 'unenrolled' : 'retired';
+}
+
 export function renderAdvisorReconciliationReport(ledger, runtime = null) {
   const cp = ledger.checkpoint || {};
   const collection = cp.collection || { status: 'unverified', known_gaps: ledger.scan?.issues || [] };
   const pending = ledger.pending_review;
-  const mode = runtime?.execution?.advisor_reconciliation?.mode || 'observe';
+  const mode = advisorModeLabel(runtime);
   const outstanding = new Set(unresolvedConcerns(ledger).map(c => c.id));
   const sessions = ledger.inventory?.sessions || [];
   const concerns = [...(ledger.concerns || [])].sort((a,b)=>String(a.id).localeCompare(String(b.id)));
@@ -210,7 +216,7 @@ export function buildAdvisorReportSnapshot(ledger, runtime, metadata = {}) {
     },
     workflow: {
       id: ledger.workflow_id, name: runtime.workflow_name,
-      mode: asText(runtime.execution?.advisor_reconciliation?.mode) || 'observe',
+      mode: advisorModeLabel(runtime),
       current_state: asText(runtime.current_state),
       review_state: asText(cp.review_state), review_cycle: asCount(cp.review_cycle),
       review_report_ref: asText(cp.review_ref)

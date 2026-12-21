@@ -1,0 +1,41 @@
+# job=unit step=24 name=Test stage-return dispatch checks
+# run:
+python -m unittest discover -s .agents/tests -p "test_check_dispatch_return.py" -v
+# ---
+test_delivered_via_pre_report_fenced_yaml (test_check_dispatch_return.DeliveredTests.test_delivered_via_pre_report_fenced_yaml) ... ok
+test_delivered_via_test_report_json (test_check_dispatch_return.DeliveredTests.test_delivered_via_test_report_json) ... ok
+test_report_wins_over_stale_sidecar (test_check_dispatch_return.DeliveredTests.test_report_wins_over_stale_sidecar) ... ok
+test_superseded_identical_report_is_not_delivered (test_check_dispatch_return.DeliveredTests.test_superseded_identical_report_is_not_delivered) ... ok
+test_blank_cycle_token_refuses (test_check_dispatch_return.RefusalAndErrorTests.test_blank_cycle_token_refuses) ... ok
+test_invalid_now_refuses (test_check_dispatch_return.RefusalAndErrorTests.test_invalid_now_refuses) ... ok
+test_malformed_sidecar_is_data_error (test_check_dispatch_return.RefusalAndErrorTests.test_malformed_sidecar_is_data_error) ... ok
+test_malformed_test_report_is_data_error (test_check_dispatch_return.RefusalAndErrorTests.test_malformed_test_report_is_data_error) ... ok
+test_missing_state_file_refuses (test_check_dispatch_return.RefusalAndErrorTests.test_missing_state_file_refuses) ... ok
+test_negative_sidecar_age_is_data_error (test_check_dispatch_return.RefusalAndErrorTests.test_negative_sidecar_age_is_data_error) ... ok
+test_out_of_range_wait_seconds_refuses (test_check_dispatch_return.RefusalAndErrorTests.test_out_of_range_wait_seconds_refuses) ... ok
+test_unparseable_state_refuses (test_check_dispatch_return.RefusalAndErrorTests.test_unparseable_state_refuses) ... ok
+test_unsafe_workflow_id_refuses (test_check_dispatch_return.RefusalAndErrorTests.test_unsafe_workflow_id_refuses) ... ok
+test_cycle_token_argument_overrides_missing_block (test_check_dispatch_return.UnknownAndUnmonitoredTests.test_cycle_token_argument_overrides_missing_block) ... ok
+test_implementation_state_is_unmonitored (test_check_dispatch_return.UnknownAndUnmonitoredTests.test_implementation_state_is_unmonitored) ... ok
+test_missing_dispatch_return_is_unknown_with_warning (test_check_dispatch_return.UnknownAndUnmonitoredTests.test_missing_dispatch_return_is_unknown_with_warning) ... ok
+test_bounded_wait_delivers_when_report_appears (test_check_dispatch_return.WaitLoopTests.test_bounded_wait_delivers_when_report_appears) ... ok
+test_bounded_wait_times_out_still_waiting (test_check_dispatch_return.WaitLoopTests.test_bounded_wait_times_out_still_waiting) ... ok
+test_boundary_waited_equals_budget_recommends_triage (test_check_dispatch_return.WaitingTests.test_boundary_waited_equals_budget_recommends_triage) ... ok
+test_budget_defaults_from_effective_slo (test_check_dispatch_return.WaitingTests.test_budget_defaults_from_effective_slo) ... ok
+test_budget_falls_back_to_default_slo (test_check_dispatch_return.WaitingTests.test_budget_falls_back_to_default_slo) ... ok
+test_fresh_sidecar_past_budget_flags_budget_boundary (test_check_dispatch_return.WaitingTests.test_fresh_sidecar_past_budget_flags_budget_boundary) ... ok
+test_in_progress_fresh_sidecar (test_check_dispatch_return.WaitingTests.test_in_progress_fresh_sidecar) ... ok
+test_in_progress_stale_sidecar_flags_stale (test_check_dispatch_return.WaitingTests.test_in_progress_stale_sidecar_flags_stale) ... ok
+test_not_started_past_budget_recommends_triage (test_check_dispatch_return.WaitingTests.test_not_started_past_budget_recommends_triage) ... ok
+test_not_started_when_no_evidence (test_check_dispatch_return.WaitingTests.test_not_started_when_no_evidence) ... ok
+test_stale_leftover_past_budget_recommends_triage (test_check_dispatch_return.WaitingTests.test_stale_leftover_past_budget_recommends_triage) ... ok
+test_stale_leftover_when_all_tokens_superseded (test_check_dispatch_return.WaitingTests.test_stale_leftover_when_all_tokens_superseded) ... ok
+test_stale_sidecar_past_budget_recommends_triage (test_check_dispatch_return.WaitingTests.test_stale_sidecar_past_budget_recommends_triage) ... ok
+test_waited_minutes_recorded (test_check_dispatch_return.WaitingTests.test_waited_minutes_recorded) ... ok
+
+----------------------------------------------------------------------
+Ran 30 tests in 6.428s
+
+OK
+
+# exit=0

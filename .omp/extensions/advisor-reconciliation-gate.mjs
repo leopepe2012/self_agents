@@ -7,7 +7,6 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { attachedCoreRoot, createCoreTaskGuard, workflowIds } from '../../.agents/scripts/knowledge-core-task-guard.mjs';
-import { createKnowledgeGuard } from '../../.agents/scripts/knowledge-native-guard.mjs';
 import { recordWarning, retryWarnings, recordQuestion, workflowInventory } from '../../.agents/scripts/advisor-session.mjs';
 import { findBoundChildLedger, loadLedger, ledgerPath, loadWorkflowRuntime, saveLedger, recordNativeDispatches,
   recordNativeChildLifecycle, recordReviewerLifecycle } from '../../.agents/scripts/advisor-reconciliation-core.mjs';
@@ -104,20 +103,25 @@ async function interruptedRequest(ctx,host,params,signal) {
   return {...params,payload:{attempt_id,consent}};
 }
 
-function enrolled(root) {
+// Checkpoint is the only advisor enrollment. `boundReviewer` additionally admits a
+// pre-v6 runtime without an advisor block whose ledger already exists, solely so a
+// main reviewer dispatch keeps its pending_review obligation; it never enrolls the
+// workflow for dispatch checkpoints or session_stop assessment.
+function enrolled(root,{boundReviewer=false}={}) {
   const result=[];
   for(const id of workflowIds(root)) {
     if(!fs.existsSync(ledgerPath(root,id))) continue;
     const runtime=loadWorkflowRuntime(root,id);
     const block=runtime.execution?.advisor_reconciliation;
     if(block?.mode==='checkpoint' && block.ledger_ref===`.agents/orchestration/runtime/${id}-evidence/advisor-concerns.json` ||
-       !runtime.workflow_definition_version && !block) result.push(runtime);
+       boundReviewer && !runtime.workflow_definition_version && !block)
+      result.push(runtime);
   }
   return result;
 }
 
 export default function advisorReconciliationGate(pi) {
-  const core=createCoreTaskGuard(pi), pilot=createKnowledgeGuard(pi), tasks=new Map();
+  const core=createCoreTaskGuard(pi), tasks=new Map();
   let channel;
   function main(ctx) {
     if(ctx?.agent?.kind!=='main') throw Error('Use the actual main host');
@@ -164,12 +168,7 @@ export default function advisorReconciliationGate(pi) {
         async execute(_id,params,signal,_update,ctx) {
           try {
             if(signal?.aborted) throw Error('Cancelled');
-            if(name==='verify_scope') return toolResult(await core.verifyScope(ctx,params,signal));
             const host=main(ctx);
-            if(name==='authorize_scope') {
-              await host.ready;
-              return toolResult(await core.authorizeScope(ctx,params,signal));
-            }
             if(name==='submit' && params.action==='interrupted') params=await interruptedRequest(ctx,host,params,signal);
             if(signal?.aborted) throw Error('Cancelled');
             const request=()=>host.request(name.replaceAll('_','-'),params);
@@ -183,13 +182,6 @@ export default function advisorReconciliationGate(pi) {
           }
         }});
     }
-    const targets=z.array(z.string()), argv=z.array(z.string());
-    register('authorize_scope','Confirm exact targets for 15 minutes. Use DIRECT_SCOPE <id> <index> or PLAN_SCOPE <id> <index> once per ordered task item. Main coordination files need no task.',
-      {mode:z.enum(['direct','coordination','planning']),root:z.string(),workflow_id:workflow_id.optional(),
-       revision:z.string().optional(),package:z.string().optional(),
-       items:z.array(z.object({role:z.string(),operation:z.enum(['production','mechanical','test-edit','verify','read','planning','coordination']),
-         targets,argv:argv.optional()}))});
-    register('verify_scope','Run the exact approved tester verification argument vector at the granted root, without a shell.',{argv,targets});
     register('create_workflow','Materialize a fresh workflow template; optionally opt into advisor checkpoint at creation.',
       {workflow_name:z.enum(['wf_feature_development','wf_bug_resolving','wf_quick_update']),advisor_mode:z.literal('checkpoint').optional()});
     register('put_evidence','Retain immutable evidence and return its pointer. Supply either content (JSON) or content_text (UTF-8 with a .md or .txt hint). User consent is handled separately.',
@@ -218,7 +210,8 @@ export default function advisorReconciliationGate(pi) {
     if(!runtime) return;
     const workflow=runtime.workflow_id;
     const checkpoint=runtime.execution?.advisor_reconciliation?.mode==='checkpoint';
-    if(!checkpoint && (!reviewer || runtime.workflow_definition_version)) return;
+    // Without checkpoint, only a bound pre-v6 reviewer dispatch is tracked (pending_review lifecycle).
+    if(!checkpoint && (!reviewer || runtime.workflow_definition_version || runtime.execution?.advisor_reconciliation)) return;
     if(checkpoint && runtime.execution.advisor_reconciliation.ledger_ref!==`.agents/orchestration/runtime/${workflow}-evidence/advisor-concerns.json`)
       throw Error('canonical checkpoint ledger required');
     if(runtime.status!=='running' || !event.toolCallId || tasks.has(event.toolCallId) || (reviewer && !reviewStates.has(runtime.current_state)))
@@ -241,22 +234,11 @@ export default function advisorReconciliationGate(pi) {
     if(write || event.toolName!=='task') return write;
     let id,verdict,reviews;
     try {
-      id=pilot.pending(event,ctx);
-      if(id) {
-        if((event.input.tasks??[event.input]).some(item=>/^(DIRECT|PLAN)_SCOPE\b/m.test(item?.task??'')))
-          return failure('finish the pending native pilot before a scoped dispatch');
-        const native=pilot.before(event,ctx,loadLedger(ctx.cwd,id),loadWorkflowRuntime(ctx.cwd,id));
-        if(native) return native;
-      } else {
-        verdict=core.before(event,ctx);
-        if(verdict?.block) return verdict;
-        id=core.attempt(event.toolCallId)?.workflow_id;
-        if(!id && ctx.agent.kind==='main' && (event.input.tasks??[event.input]).some(item=>item.agent==='code_reviewer')) {
-          reviews=enrolled(ctx.cwd).filter(r=>r.status==='running' && reviewStates.has(r.current_state));
-          if(reviews.some(r=>r.execution?.project_knowledge?.native_guard))
-            return failure('arm the exact enrolled pilot review before dispatch');
-        }
-      }
+      verdict=core.before(event,ctx);
+      if(verdict?.block) return verdict;
+      id=core.attempt(event.toolCallId)?.workflow_id;
+      if(!id && ctx.agent.kind==='main' && (event.input.tasks??[event.input]).some(item=>item.agent==='code_reviewer'))
+        reviews=enrolled(ctx.cwd,{boundReviewer:true}).filter(r=>r.status==='running' && reviewStates.has(r.current_state));
     } catch(error) { return failure(error.message); }
     try { capture(event,ctx,id,reviews); }
     catch { warn(ctx,event,'D4','dispatch_inventory_not_saved',id); }
@@ -268,8 +250,7 @@ export default function advisorReconciliationGate(pi) {
   pi.on('before_subagent_spawn',async (event,ctx)=>{
     try {
       if(ctx.agent?.kind==='main') await main(ctx).ready;
-      const native=pilot.spawn(event,ctx);
-      return native===null ? await core.spawn(event,ctx) : native;
+      return await core.spawn(event,ctx);
     } catch(error) { return failure(error.message); }
   });
   function reviewerEvent(event) {
@@ -298,12 +279,9 @@ export default function advisorReconciliationGate(pi) {
       if(publication && (await publication).result.late) return;
       reviewerEvent(event);
     } catch(error) { console.warn('Native lifecycle unresolved; inspect the original attempt: '+error.message); }
-    finally { pilot.lifecycle(event); }
   });
   pi.on('session_stop',(_event,ctx)=>{
     if(ctx.agent?.kind!=='main') return;
-    const blocked=pilot.uncertainJournals(ctx,[],{terminalOnly:true});
-    if(blocked) return {decision:'block',reason:blocked.reason};
     try {
       for(const runtime of enrolled(ctx.cwd)) {
         if(terminalStates.has(runtime.current_state)) continue;

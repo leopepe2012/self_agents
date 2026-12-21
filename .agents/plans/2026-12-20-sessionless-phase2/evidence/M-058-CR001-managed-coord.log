@@ -1,0 +1,8 @@
+head 7eb94eb313fd140ce7b7351dda2a8abe95b53904; OMP_SCOPE_AUTO_CONFIRM=unset; after ImplAFix2
+$ node --test --test-name-pattern=^CR-001: managed coordination .agents/tests/test_knowledge_core_task_guard.mjs
+ok 1 - CR-001: managed coordination accepts own single claimed attempt for outstanding boundary and expected review
+ok 2 - CR-001: managed coordination refuses unmatched boundary, second attempt, lock, stop fence, pending effect and foreign workflow attempt without change
+# tests 2
+# pass 2
+# fail 0
+exit=0

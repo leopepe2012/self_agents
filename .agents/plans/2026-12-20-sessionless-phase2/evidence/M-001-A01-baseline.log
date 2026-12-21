@@ -1,0 +1,46 @@
+cwd=F:\CodeSource\self_agents-sessionless-p2 head=b55e116 tree=cf446d37b0f8c43c6679080f88ea2595b369fa2e
+python=Python 3.12.10 exe=C:\Users\leope\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe
+status:
+ M .agents/plans/2026-12-20-sessionless-phase2/progress.md
+ M .omp/config.yml
+worktree-diff-sha256(tests)=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_default_activation.py' -k 'test_active_feature_with_preparation' -v
+test_active_feature_with_preparation (test_knowledge_default_activation.DefaultActivationTests.test_active_feature_with_preparation) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 100.216s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_default_activation.py' -k 'test_active_bug' -v
+test_active_bug (test_knowledge_default_activation.DefaultActivationTests.test_active_bug) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 82.770s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_default_activation.py' -k 'test_active_quick' -v
+test_active_quick (test_knowledge_default_activation.DefaultActivationTests.test_active_quick) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 82.930s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_bootstrap.py' -k 'test_all_delivery_bootstrap_read_only' -v
+test_all_delivery_bootstrap_read_only (test_knowledge_bootstrap.BootstrapTests.test_all_delivery_bootstrap_read_only) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.833s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_candidate_integration.py' -k 'test_w04_sequential_explicit_units' -v
+test_w04_sequential_explicit_units (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04_sequential_explicit_units) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 65.538s
+
+OK
+exit=0

@@ -23,12 +23,10 @@ WEIGHTS = {
     "test_active_quick": 6,
     "test_legacy_active_blocked_terminal_readable_and_code_review_excluded": 1,
     "test_active_early_cancellation_has_real_transition_lineage": 1,
-    "test_staged_release_boundary_and_profile_reader_compatibility": 0,
     "test_active_greenfield_capture": 7,
     "test_active_bug": 6,
     "test_active_supplied_bug_plan": 6,
     "test_current_templates_and_default_bootstrap_all_delivery_routes": 6,
-    "test_v5_pilot_and_native_terminal_shape_without_git": 1,
     "test_active_legacy_tester_refuses_before_writing_evidence": 0,
 }
 

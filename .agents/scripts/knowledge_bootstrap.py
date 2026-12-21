@@ -6,6 +6,7 @@ The publication lock coordinates callers of this helper, not arbitrary writers.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -16,7 +17,10 @@ from check_knowledge_targets import (
     CheckError, digest_bytes, evidence_bytes, read_optional_bytes, strict_json,
     status_preview, validate_policy_snapshot, valid_workflow_id, optional_regular_path,
 )
-from workflow_definition import DEFAULT_ADOPTION, DEFAULT_MODE, lifecycle_kind, s_rollout
+from workflow_definition import DEFAULT_ADOPTION, DEFAULT_MODE, lifecycle_kind, reject_retired_knowledge
+from knowledge_projection import (
+    ENVELOPE_FIELDS, configured_slot_attempts, envelope, envelope_errors, has_envelope, is_pristine,
+)
 from runtime_state_publication import state_lock, replace_locked, read_expected_state, observe_state_commit
 
 RUNTIME = ".agents/orchestration/runtime"
@@ -37,24 +41,14 @@ def policy_ref(workflow):
     return f"{RUNTIME}/{workflow}-evidence/knowledge-policy.json"
 
 
-def retry_policy_ref(workflow):
-    return f"{RUNTIME}/{workflow}-evidence/core-retry-policy.json"
+def fragment(pointer):
+    """The only v6 enrollment shape: unprofiled, with no retry pin or worktree identity.
 
-
-def fragment(pointer, *, profile=None, retry_policy=None, retry_ref=None, worktree_identity=None):
-    value={"mode": DEFAULT_MODE, "adoption_ref": DEFAULT_ADOPTION, "policy": pointer,
-           "plan_check": None, "intent": None, "results": [], "outstanding_boundary": None,
-           "expected_review": None, "review": None, "completion": None}
-    if profile is not None:
-        value["contract_profile"]=profile
-        if retry_policy is not None:
-            value["retry_policy"]=retry_policy
-            value["retry_policy_ref"]=retry_ref
-        from workflow_definition import core_contract_profile
-        core_contract_profile(value)
-    if worktree_identity is not None:
-        value["worktree_identity"] = worktree_identity
-    return value
+    Excludes the projection log fields, which `knowledge_projection.envelope` owns.
+    """
+    return {"mode": DEFAULT_MODE, "adoption_ref": DEFAULT_ADOPTION, "policy": pointer,
+            "plan_check": None, "intent": None, "results": [], "outstanding_boundary": None,
+            "expected_review": None, "review": None, "completion": None}
 
 
 def verify_initial(root, ref, state):
@@ -115,12 +109,10 @@ def verify_default_policy(root, state):
     k = state.get("execution", {}).get("project_knowledge")
     if not isinstance(k, dict) or k.get("mode") != DEFAULT_MODE or k.get("adoption_ref") != DEFAULT_ADOPTION:
         reject("Missing or incompatible default enrollment")
-    if "native_guard" not in k and "native_adoption_ref" not in k:
-        from workflow_definition import core_contract_profile
-        try:
-            core_contract_profile(k)
-        except ValueError as exc:
-            reject(str(exc))
+    try:
+        reject_retired_knowledge(k)
+    except ValueError as exc:
+        reject(str(exc))
     pointer = k.get("policy")
     if (not isinstance(pointer, dict) or set(pointer) != {"ref", "sha256"}
             or pointer["ref"] != policy_ref(workflow) or not isinstance(pointer["sha256"], str)
@@ -134,51 +126,30 @@ def verify_default_policy(root, state):
     advisor_issues = enrollment_errors(root, state)
     if advisor_issues:
         reject("; ".join(advisor_issues))
-    from workflow_definition import s_profile
-    if s_profile(k):
-        from knowledge_retry_policy import pinned_policy
-        pinned_policy(root,k,workflow,workflow_name=state.get("workflow_name"))
     return snapshot
 
 
-def initial_profile(knowledge, rollout):
-    """Select only for pristine fragments; initialized replay uses the raw pin."""
-    from workflow_definition import S_CONTRACT_PROFILE, fresh_core_profile, s_fresh_eligible
-    if knowledge == fragment(None, profile=S_CONTRACT_PROFILE):
-        if not s_fresh_eligible(rollout):
-            reject("S enrollment is disabled or mixed with another writer switch")
-        return S_CONTRACT_PROFILE
-    return fresh_core_profile(rollout)
-
-
 def propose(root, ref, state):
-    proposal, _ = _propose(root, verify_initial(root, ref, state), state)
-    return proposal
+    return _propose(root, verify_initial(root, ref, state), state)
 
 
 def _propose(root, workflow, state):
-    rollout = None
-    identity = None
     ref_policy = policy_ref(workflow)
-    from workflow_definition import core_contract_profile
     k = state["execution"].get("project_knowledge")
-    from workflow_definition import S_CONTRACT_PROFILE
-    pristine_s = k == fragment(None, profile=S_CONTRACT_PROFILE)
-    if k is not None and k != fragment(None) and not pristine_s:
-        profile=core_contract_profile(k)
+    base = None if k is None else {f: v for f, v in k.items() if f not in ENVELOPE_FIELDS}
+    if base is not None and base != fragment(None):
         snapshot = verify_default_policy(root, state)
-        retry_policy=k.get("retry_policy")
-        retry_ref=k.get("retry_policy_ref")
-        identity = k.get("worktree_identity")
-        initial = fragment(k["policy"],profile=profile,retry_policy=retry_policy,retry_ref=retry_ref,worktree_identity=identity)
-        if "infrastructure_authority" in k:
-            initial["infrastructure_authority"] = k["infrastructure_authority"]
-        if k != initial:
+        # An initialized record replays only as the exact unprofiled fragment plus its own log.
+        if base != fragment(k["policy"]) or envelope_errors(k):
             reject("Bootstrap cannot replace initialized execution evidence")
         raw = canonical_bytes(snapshot)
-        pointer = k["policy"]
+        knowledge = copy.deepcopy(k)
         outcome = "already_initialized"
     else:
+        # Keep a creation-time budget pin; only a workflow created without one pins it here.
+        if k is not None and has_envelope(k) and not is_pristine(k):
+            reject("Bootstrap requires a pristine projection log")
+        log = k if k is not None and has_envelope(k) else envelope(configured_slot_attempts(root))
         # No registry inspection for disabled mode; no disk writes.
         status = {}
         status_preview(root, argparse.Namespace(policy_snapshot=None), status)
@@ -188,43 +159,16 @@ def _propose(root, workflow, state):
         existing = read_optional_bytes(root, ref_policy)
         if existing is not None and existing != raw:
             reject("Existing policy differs; reserve a new workflow or review setup")
+        knowledge = {**fragment(pointer), **{f: copy.deepcopy(log[f]) for f in ENVELOPE_FIELDS}}
         outcome = "ready"
-        rollout = s_rollout(root)
-        profile = initial_profile(k, rollout)
-        retry_policy=None
-        retry_ref=None
-        if profile == S_CONTRACT_PROFILE:
-            from knowledge_retry_policy import pin_from_config
-            retry_policy=pin_from_config(root,workflow,state["workflow_name"],pointer,profile=profile)
-            retry_raw=canonical_bytes(retry_policy)
-            retry_ref={"ref":retry_policy_ref(workflow),"sha256":digest_bytes(retry_raw)}
-            existing_retry=read_optional_bytes(root,retry_ref["ref"])
-            if existing_retry is not None and existing_retry!=retry_raw:
-                reject("Existing retry policy differs; review partial bootstrap")
-        elif read_optional_bytes(root,retry_policy_ref(workflow)) is not None:
-            reject("Retained retry policy prevents fallback enrollment")
     from advisor_reconciliation_runtime import bootstrap_enrollment
     advisor_publications = bootstrap_enrollment(root, state)
     # Native journal is never created or accepted by the core bootstrap.
     if read_optional_bytes(root, f"{RUNTIME}/{workflow}-evidence/knowledge-native.json") is not None:
         reject("Unexpected native journal")
-    knowledge = fragment(pointer,profile=profile,retry_policy=retry_policy,retry_ref=retry_ref,worktree_identity=identity)
-    if profile == S_CONTRACT_PROFILE:
-        # An external verifier may provision a public key only before initial
-        # enrollment. Never select a replacement from a later failure report.
-        from knowledge_owner_recovery import authority, verify_signature
-        key_ref = f"{RUNTIME}/{workflow}-evidence/core-infrastructure-authority.json"
-        if outcome == "ready":
-            key_raw = read_optional_bytes(root, key_ref)
-            if key_raw is not None:
-                knowledge["infrastructure_authority"] = {"ref": key_ref, "sha256": digest_bytes(key_raw)}
-        elif k.get("infrastructure_authority"):
-            knowledge["infrastructure_authority"] = k["infrastructure_authority"]
-        if knowledge.get("infrastructure_authority"):
-            verify_signature(authority(root, workflow, knowledge)["public_key"], None)
     return {"outcome": outcome, "policy_snapshot": snapshot, "policy_bytes": raw.decode("utf-8"),
             "project_knowledge": knowledge,
-            "advisor_publications": advisor_publications, "transition_authorized": False}, rollout
+            "advisor_publications": advisor_publications, "transition_authorized": False}
 
 
 def _sync_dir(path):
@@ -265,7 +209,6 @@ def _publish(root, ref, expected_state_sha256, *, checked):
     from knowledge_operations import require_publication
     require_publication(root, ref, expected_state_sha256, "bootstrap-publish", {})
     from check_knowledge_targets import ignored_runtime_ref
-    from workflow_definition import S_CONTRACT_PROFILE
     raw_state = read_expected_state(root, ref, expected_state_sha256)
     state = strict_json(raw_state, ref, "knowledge_bootstrap_invalid")
     workflow = verify_initial(root, ref, state)
@@ -277,17 +220,12 @@ def _publish(root, ref, expected_state_sha256, *, checked):
         reject("Retained bootstrap lock; review before retry")
     with state_lock(runtime_path, expected_state_sha256,operation="bootstrap-publish"):
         read_expected_state(root, ref, expected_state_sha256)
-        proposal, rollout = _propose(root, workflow, state)
+        proposal = _propose(root, workflow, state)
         knowledge = proposal["project_knowledge"]
         if checked:
             ignored_runtime_ref(root, workflow, policy_ref(workflow))
-            if knowledge.get("contract_profile") == S_CONTRACT_PROFILE:
-                ignored_runtime_ref(root, workflow, retry_policy_ref(workflow))
         if proposal["outcome"] == "already_initialized":
             return proposal
-        # Bind admission and CAS to the same control bytes, never reselect a lane.
-        if s_rollout(root) != rollout:
-            reject("Local S rollout changed before bootstrap publication")
         pointer = knowledge["policy"]
         raw = proposal["policy_bytes"].encode("utf-8")
         target = root / pointer["ref"]
@@ -305,23 +243,7 @@ def _publish(root, ref, expected_state_sha256, *, checked):
             finally:
                 temp.unlink(missing_ok=True)
         evidence_bytes(root, pointer["ref"], pointer["sha256"])
-        retry_ref = knowledge.get("retry_policy_ref")
-        if retry_ref is not None:
-            raw_retry = canonical_bytes(knowledge["retry_policy"])
-            retry_target=root/retry_ref["ref"]
-            if read_optional_bytes(root,retry_ref["ref"]) is None:
-                retry_temp=_temporary(retry_target.parent,raw_retry)
-                try:
-                    try:
-                        os.link(retry_temp,retry_target)
-                    except FileExistsError:
-                        pass
-                    _sync_dir(retry_target.parent)
-                finally:
-                    retry_temp.unlink(missing_ok=True)
-            evidence_bytes(root,retry_ref["ref"],retry_ref["sha256"])
-        # Advisor opt-in has its own immutable identity; it never changes the
-        # core profile or enrolls an initialized workflow.
+        # Advisor opt-in has its own immutable identity; it never enrolls an initialized workflow.
         for item in proposal["advisor_publications"].get("files", []):
             advisor_target = root / item["ref"]
             advisor_target.parent.mkdir(exist_ok=True)
@@ -344,12 +266,11 @@ def _publish(root, ref, expected_state_sha256, *, checked):
             state["execution"]["advisor_reconciliation"]["completion_policy"] = proposal["advisor_publications"]["policy"]
         state["execution"]["project_knowledge"] = knowledge
         from knowledge_operations import link_result
-        link_result(root, state, proposal)
+        # The request is empty; the group records the policy evidence it enrolls.
+        link_result(root, state, proposal, facts=[{"kind": "policy", "ref": dict(pointer)}])
         temp = _temporary(parent, canonical_bytes(state))
         try:
             read_expected_state(root, ref, expected_state_sha256)
-            if s_rollout(root) != rollout:
-                reject("Local S rollout changed before bootstrap commit")
             replace_locked(temp, runtime_path, expected_state_sha256)
             _sync_dir(parent)
         finally:

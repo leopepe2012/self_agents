@@ -93,7 +93,10 @@ test('persistent ledger survives restart by workflow lookup', t => {
   const f = fixture(); t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
   f.register([f.mainSource]); f.addAdvisor(undefined, [note('m1', NOTE)]);
   collect(f.ledger); saveLedger(f.root, f.ledger);
+  // P2-T1: a ledger is a checkpoint ledger from creation through restart; no observe mode remains.
+  assert.equal(f.ledger.mode, 'checkpoint');
   const reloaded = loadLedger(f.root, 'WF_01');
+  assert.equal(reloaded.mode, 'checkpoint');
   assert.equal(reloaded.workflow_id, 'WF_01');
   assert.equal(reloaded.concerns.length, 1);
   assert.equal(reloaded.inventory.sessions[0].session_file, 'main.jsonl');

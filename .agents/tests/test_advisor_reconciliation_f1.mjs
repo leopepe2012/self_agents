@@ -151,8 +151,9 @@ test('p1-v001: another main session inspects and continues by workflow ID withou
   for (const name of ['inspect', 'submit', 'operation']) {
     assert.ok(f.tools.has(name), `required main operation tool '${name}' must be registered`);
   }
-  for (const name of ['advisor_checkpoint_bind', 'knowledge_core_bind', 'knowledge_core_release', 'workflow_session_detach']) {
-    assert.equal(f.tools.has(name), false, `binding tool '${name}' must not be registered`);
+  for (const name of ['advisor_checkpoint_bind', 'knowledge_core_bind', 'knowledge_core_release', 'workflow_session_detach',
+    'knowledge_dispatch_arm']) {
+    assert.equal(f.tools.has(name), false, `binding or native-pilot arm tool '${name}' must not be registered`);
   }
   const runtimeW = path.join(f.runtimeDir, 'P1_W.json');
   const runtimeX = path.join(f.runtimeDir, 'P1_X.json');
@@ -211,7 +212,8 @@ test('p1-v001: another main session inspects and continues by workflow ID withou
 
 test('p1-v012: Windows case alias reopens workflow without selection', async t => {
   const f = freshWorkflowFixture(t, ['P1_ALIAS']);
-  for (const name of ['inspect', 'advisor_checkpoint_bind', 'knowledge_core_bind', 'knowledge_core_release', 'workflow_session_detach']) {
+  for (const name of ['inspect', 'advisor_checkpoint_bind', 'knowledge_core_bind', 'knowledge_core_release', 'workflow_session_detach',
+    'knowledge_dispatch_arm']) {
     if (name === 'inspect') assert.ok(f.tools.has(name), 'inspect must be registered');
     else assert.equal(f.tools.has(name), false, `${name} must retire`);
   }

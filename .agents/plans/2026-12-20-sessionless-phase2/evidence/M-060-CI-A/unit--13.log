@@ -1,0 +1,36 @@
+# job=unit step=13 name=Test delegated worker and standard subagent dispatch preflight
+# run:
+python -m unittest discover -s .agents/tests -p "test_validate_subagent_dispatch.py" -v
+# ---
+test_approval_missing (test_validate_subagent_dispatch.DispatchTests.test_approval_missing) ... ok
+test_different_runtime_path (test_validate_subagent_dispatch.DispatchTests.test_different_runtime_path) ... ok
+test_missing_spec (test_validate_subagent_dispatch.DispatchTests.test_missing_spec) ... ok
+test_path_traversal (test_validate_subagent_dispatch.DispatchTests.test_path_traversal) ... ok
+test_tester_phase_is_validated_against_runtime_state (test_validate_subagent_dispatch.DispatchTests.test_tester_phase_is_validated_against_runtime_state) ... ok
+test_tester_requires_cycle_token_and_valid_handle (test_validate_subagent_dispatch.DispatchTests.test_tester_requires_cycle_token_and_valid_handle) ... ok
+test_tester_unknown_or_missing_phase_is_not_defaulted_to_final (test_validate_subagent_dispatch.DispatchTests.test_tester_unknown_or_missing_phase_is_not_defaulted_to_final) ... ok
+test_unknown_task (test_validate_subagent_dispatch.DispatchTests.test_unknown_task) ... ok
+test_valid_implementer (test_validate_subagent_dispatch.DispatchTests.test_valid_implementer) ... ok
+test_valid_post_tester (test_validate_subagent_dispatch.DispatchTests.test_valid_post_tester) ... ok
+test_valid_pre_tester (test_validate_subagent_dispatch.DispatchTests.test_valid_pre_tester) ... ok
+test_valid_prepare_codebase_implementer (test_validate_subagent_dispatch.DispatchTests.test_valid_prepare_codebase_implementer) ... ok
+test_worker_delegated_implementation_preserves_owner (test_validate_subagent_dispatch.DispatchTests.test_worker_delegated_implementation_preserves_owner) ... ok
+test_worker_missing_approval_object_returns_error (test_validate_subagent_dispatch.DispatchTests.test_worker_missing_approval_object_returns_error) ... ok
+test_worker_rejects_missing_baseline_and_approval (test_validate_subagent_dispatch.DispatchTests.test_worker_rejects_missing_baseline_and_approval) ... ok
+test_worker_rejects_nonexistent_baseline_reference (test_validate_subagent_dispatch.DispatchTests.test_worker_rejects_nonexistent_baseline_reference) ... ok
+test_worker_rejects_outside_approval_reference (test_validate_subagent_dispatch.DispatchTests.test_worker_rejects_outside_approval_reference) ... ok
+test_worker_rejects_unapproved_path_and_traversal (test_validate_subagent_dispatch.DispatchTests.test_worker_rejects_unapproved_path_and_traversal) ... ok
+test_worker_rejects_unknown_task_and_preparation_state (test_validate_subagent_dispatch.DispatchTests.test_worker_rejects_unknown_task_and_preparation_state) ... ok
+test_worker_rejects_wrong_owner_and_missing_delegation (test_validate_subagent_dispatch.DispatchTests.test_worker_rejects_wrong_owner_and_missing_delegation) ... ok
+test_worker_remediation_requires_specific_approval (test_validate_subagent_dispatch.DispatchTests.test_worker_remediation_requires_specific_approval) ... ok
+test_worker_remediation_uses_current_remediation_approval (test_validate_subagent_dispatch.DispatchTests.test_worker_remediation_uses_current_remediation_approval) ... ok
+test_worker_requires_running_runtime (test_validate_subagent_dispatch.DispatchTests.test_worker_requires_running_runtime) ... ok
+test_worker_update_rejects_missing_target_and_create_collision (test_validate_subagent_dispatch.DispatchTests.test_worker_update_rejects_missing_target_and_create_collision) ... ok
+test_wrong_role_state (test_validate_subagent_dispatch.DispatchTests.test_wrong_role_state) ... ok
+
+----------------------------------------------------------------------
+Ran 25 tests in 0.343s
+
+OK
+
+# exit=0

@@ -1,0 +1,22 @@
+TASK-010 slice 10.1 check; HEAD 5876b5be25e9ad158a2d5ccb88ef0081ff0bd69a + working tree; OMP_SCOPE_AUTO_CONFIRM=unset
+node --check .agents/scripts/knowledge-core-task-guard.mjs exit=0
+node --check .omp/extensions/enforce-agent-boundaries.mjs exit=0
+## task_guard ^p2-v015
+not ok 1 - p2-v015: main edits, writes, patches, moves and deletes outside runtime need no grant
+ok 2 - p2-v015: a live non-terminal workflow and a fence do not stop main outside runtime
+not ok 3 - p2-v015: any runtime target of any worktree refuses the whole batch through every alias
+not ok 4 - p2-v015: main bash with an explicit runtime path is refused and other bash stays open
+not ok 5 - p2-v015: opaque mutations without a bound preview and MCP, xd and IntelliJ wrappers are refused
+ok 6 - p2-v015: main cannot reach the internal host through shell, python or bridge entrypoints
+ok 7 - p2-v015: child writers keep role, scope and bridge limits while main is unrestricted
+# tests 7
+# pass 3
+# fail 4
+## enforce-agent-boundaries.test (all)
+not ok 5 - p2-v015: main hook passes resolved edits outside runtime with no grant, including the runtime-archive sibling
+not ok 6 - p2-v015: main hook refuses a batch containing any runtime target of any worktree through every alias
+not ok 7 - p2-v015: main hook refuses explicit runtime paths in bash and keeps ordinary bash open
+not ok 8 - p2-v015: main hook refuses opaque mutations, MCP, xd and IntelliJ wrappers and internal host paths
+# tests 12
+# pass 8
+# fail 4

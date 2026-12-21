@@ -24,11 +24,9 @@ def runtime_epoch(root, ref, workflow):
         if issue:
             unavailable(issue)
         try:
-            kind=lifecycle_kind(state)
+            lifecycle_kind(state)
         except ValueError as exc:
             unavailable(str(exc))
-        if kind=="native":
-            unavailable("Native v6 is not certified")
     k = state.get("execution", {}).get("project_knowledge")
     if not isinstance(k, dict):
         unavailable("Runtime is not a knowledge pilot")

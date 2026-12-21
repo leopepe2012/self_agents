@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { Script } from 'node:vm';
 import { newLedger, saveLedger, ledgerPath } from '../scripts/advisor-reconciliation-core.mjs';
 import { buildAdvisorReportSnapshot, escapeAdvisorReportJson, renderAdvisorHtmlReport,
-  writeAdvisorReconciliationHtmlReport } from '../scripts/advisor-reconciliation-report.mjs';
+  renderAdvisorReconciliationReport, writeAdvisorReconciliationHtmlReport } from '../scripts/advisor-reconciliation-report.mjs';
 
 const template = new URL('../templates/advisor-reconciliation-report.html', import.meta.url);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -67,6 +67,22 @@ test('valid zero notes with incomplete inventory never claim coverage or receipt
   assert.deepEqual(data.collection.known_gaps,['missing_dispatch:child1']);
   assert.equal(data.checkpoint.receipt_recorded,false);
   assert.equal(data.source.coverage_certified,false);
+});
+
+test('valid zero notes without advisor enrollment never present a retired observe or enforce mode',()=>{
+  const ledger=sample();
+  ledger.concerns=[];
+  const enrolled=buildAdvisorReportSnapshot(ledger,runtime(ledger.workflow_id));
+  assert.equal(enrolled.workflow.mode,'checkpoint');
+  const bare=runtime(ledger.workflow_id);
+  delete bare.execution.advisor_reconciliation;
+  const data=buildAdvisorReportSnapshot(ledger,bare);
+  assert.equal(['observe','enforce'].includes(data.workflow.mode),false,
+    'an unenrolled workflow must not be labelled with a retired advisor mode: '+data.workflow.mode);
+  assert.equal(data.summary.total,0);
+  assert.equal(data.source.coverage_certified,false);
+  assert.equal(data.checkpoint.receipt_recorded,false);
+  assert.doesNotMatch(renderAdvisorReconciliationReport(ledger,bare),/- Mode: `(observe|enforce)`/);
 });
 
 test('script boundaries, SVG, hostile attributes and Unicode separators are escaped',()=>{

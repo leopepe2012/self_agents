@@ -1,0 +1,26 @@
+TASK-011 11.4 + tester migration; HEAD 8529063ffa9ed96466a61bbed7e05085c1008450 + working tree
+check .agents/scripts/knowledge-scope-guard.mjs exit=0
+check .agents/scripts/knowledge-core-task-guard.mjs exit=0
+check .omp/extensions/advisor-reconciliation-gate.mjs exit=0
+check .agents/tests/test_knowledge_core_task_guard.mjs exit=0
+check .agents/tests/test_knowledge_scope_autoconfirm.mjs exit=0
+## .agents/tests/test_knowledge_core_task_guard.mjs
+not ok 9 - p1-v002: wrong role, out-of-scope write and unmarked writer are denied with a remedy
+not ok 15 - p1-v011: completion audit retains terminal checks without session release authority
+not ok 17 - missing marker, wrong role or mixed task fail closed for the bound workflow
+not ok 36 - CR-001: req_analyzer and explorer support dispatch uses real adapters, analysis writes and denies production/runtime
+# tests 82
+# pass 78
+# fail 4
+## .agents/tests/test_knowledge_scope_autoconfirm.mjs
+# tests 6
+# pass 6
+# fail 0
+## .omp/extensions/enforce-agent-boundaries.test.mjs
+# tests 12
+# pass 12
+# fail 0
+.omp/extensions/nested-delegation-guard.test.mjs # fail 0
+.omp/extensions/playwright-runtime-cleanup.test.mjs # fail 0
+.omp/extensions/project-gate-bootstrap.test.mjs # fail 0
+.omp/extensions/workflow-bootstrap-reminder.test.mjs # fail 0

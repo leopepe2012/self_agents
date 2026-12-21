@@ -1,0 +1,72 @@
+TASK-008 8C + TASK-009 + integration fixes (parallel); HEAD c67d56d379f4ea0efc4710167953a1069cb8b9c9 + working tree
+compile exit=0
+node check exit=0
+.agents/scripts/tester_stage.py:1173:13: redefinition of unused 'seal_check' from line 1103
+## race
+Ran 8 tests in 206.834s
+OK
+## git
+ERROR: test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_
+IndexError: list index out of range
+ERROR: test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_
+IndexError: list index out of range
+FAIL: test_p2_v011_plan_crash_after_ref_cas_records_effect_once_without_approval_or_second_effect (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_plan_crash_after_ref_cas_records_effect_once_without_approval_or_se
+AssertionError: {'sta[5681 chars]tion-b79a8e7c515079d2eb2bcae5a9679443f4bf5d9f8[97082 chars]\n"}} != {'sta[5681 chars]tion-203cbfb3596bf9fb1fda4588d8a30a5c072333190[97082 chars]\n"}}
+FAIL: test_p2_v011_unprovable_integrate_settles_uncertain_then_accept_as_is_closes_debt_without_git (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_unprovable_integrate_settles_uncertain_then_accept_as_is_closes_d
+check_knowledge_targets.CheckError: Core operation requires live v6 delivery candidate
+knowledge_operations.OperationError: Core operation requires live v6 delivery candidate
+AssertionError: Phase 2 behavior missing: 'successor' refused with core_boundary_invalid: Core operation requires live v6 delivery candidate
+Ran 7 tests in 287.501s
+FAILED (failures=2, errors=2)
+## v006
+Ran 8 tests in 328.582s
+OK
+## v007
+Ran 9 tests in 338.442s
+OK
+## v012
+FAIL: test_p2_v012_consent_matching_observed_descendants_releases_only_after_host_exit (test_knowledge_round2.SessionlessResourceConflictTests.test_p2_v012_consent_matching_observed_descendants_releases_only_after_host_exit)
+check_knowledge_targets.CheckError: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Historical bound/completed workflow lacks complete ordinary transition chain
+knowledge_operations.OperationError: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Historical bound/completed workflow lacks complete ordinary transition chain
+AssertionError: Phase 2 behavior missing: 'cancel' refused with candidate_transition_invalid: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Historical bound/completed workflow lacks complete ordinary tra
+FAIL: test_p2_v012_writer_fence_blocks_until_host_exit_and_clean_scan_and_other_proofs_do_not_replace_it (test_knowledge_round2.SessionlessResourceConflictTests.test_p2_v012_writer_fence_blocks_until_host_exit_and_clean_scan_and_other_proof
+check_knowledge_targets.CheckError: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Historical bound/completed workflow lacks complete ordinary transition chain
+knowledge_operations.OperationError: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Historical bound/completed workflow lacks complete ordinary transition chain
+AssertionError: Phase 2 behavior missing: 'cancel' refused with candidate_transition_invalid: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Historical bound/completed workflow lacks complete ordinary tra
+Ran 4 tests in 79.727s
+FAILED (failures=2)
+## pre
+FAIL: test_p2_v014_own_delta_never_stales_a_unit_and_later_input_change_reopens_without_debt (test_tester_stage.PreUnitVectorTests.test_p2_v014_own_delta_never_stales_a_unit_and_later_input_change_reopens_without_debt)
+AssertionError: 2 != 0 : {
+FAIL: test_p2_v014_unit_without_declared_inputs_is_stale_after_any_later_write (test_tester_stage.PreUnitVectorTests.test_p2_v014_unit_without_declared_inputs_is_stale_after_any_later_write)
+AssertionError: 2 != 0 : {
+Ran 8 tests in 270.498s
+FAILED (failures=2)
+## core
+Ran 59 tests in 16.117s
+OK
+## da
+ERROR: test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) (stage='PRE_IMPLEMENT_TESTING')
+knowledge_operations.OperationError: Implementation plan differs from the approved plan check
+ERROR: test_active_scope_expanding_remediation (test_knowledge_default_activation.DefaultActivationTests.test_active_scope_expanding_remediation) (stage='CODE_REVIEW')
+check_knowledge_targets.CheckError: Ordinary update cannot change runtime identity, state, status, or history
+FAIL: test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) (stage='PRE_IMPLEMENT_TESTING')
+AssertionError: 'PLANNING' != 'PRE_IMPLEMENT_TESTING'
+FAIL: test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) (stage='IMPLEMENTATION')
+AssertionError: 'PLANNING' != 'IMPLEMENTATION'
+FAIL: test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) (stage='TESTING')
+AssertionError: 'PLANNING' != 'TESTING'
+FAIL: test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision) (stage='CODE_REVIEW')
+AssertionError: 'PLANNING' != 'CODE_REVIEW'
+FAIL: test_active_direct_pre_revision (test_knowledge_default_activation.DefaultActivationTests.test_active_direct_pre_revision)
+AssertionError: 1 != 5
+FAIL: test_active_scope_expanding_remediation (test_knowledge_default_activation.DefaultActivationTests.test_active_scope_expanding_remediation) (stage='REMEDIATION')
+AssertionError: 'REMEDIATION_APPROVAL' != 'REMEDIATION'
+FAIL: test_active_scope_expanding_remediation (test_knowledge_default_activation.DefaultActivationTests.test_active_scope_expanding_remediation) (stage='TESTING')
+AssertionError: 'REMEDIATION_APPROVAL' != 'TESTING'
+FAIL: test_active_scope_expanding_remediation (test_knowledge_default_activation.DefaultActivationTests.test_active_scope_expanding_remediation) (stage='CODE_REVIEW')
+AssertionError: 'REMEDIATION_APPROVAL' != 'CODE_REVIEW'
+FAIL: test_active_scope_expanding_remediation (test_knowledge_default_activation.DefaultActivationTests.test_active_scope_expanding_remediation)
+AssertionError: 4 != 7
+Ran 9 tests in 604.344s
+FAILED (failures=9, errors=2)

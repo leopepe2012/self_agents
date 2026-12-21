@@ -215,7 +215,7 @@ test('p1-v010: checkpoint review stays with its workflow across main session cha
   assert.deepEqual(fs.readFileSync(ledgerFile), before, 'exact duplicate completion is idempotent');
   assert.equal(fs.existsSync(path.join(evidenceDir, 'core-session-binding.json')), false);
 });
-test('read-only session_stop remains inert for a running checkpoint/observe workflow', async t => {
+test('read-only session_stop remains inert for a running checkpoint or unenrolled workflow', async t => {
   const f = fixture(t);
   f.dispatch(); f.lifecycle();
   const original = fs.readFileSync(f.ledgerFile, 'utf8');

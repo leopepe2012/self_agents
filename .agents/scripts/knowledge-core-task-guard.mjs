@@ -3,9 +3,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { digest, physical } from './advisor-session.mjs';
-import { pilotChild } from './knowledge-native-guard.mjs';
 import { createScopeGuard } from './knowledge-scope-guard.mjs';
 
 const ROOT = '.agents/orchestration/runtime/';
@@ -80,7 +80,7 @@ function active(root,id,attemptId) {
      a.role!==boundary.role || a.role!==state.active_agent || phases[a.phase]!==a.role ||
      a.phase!==state.current_state || boundary.state!==a.phase || boundary.dispatch_id!==a.dispatch_id ||
      !equal(a.boundary,k.correction_boundary??k.outstanding_boundary??k.expected_review) ||
-     !equal(a.claim,correction?k.correction_claim:k.dispatch_claim) || !equal(claim.boundary,a.boundary) ||
+     !equal(a.claim,k.dispatch_claim) || !equal(claim.boundary,a.boundary) ||
      claim.workflow_id!==id || claim.dispatch_id!==a.dispatch_id || parent.intent_digest!==k.intent.sha256 ||
      parent.entry_sequence!==state.history.length || !equal(parent.approval_snapshot,state.approval) ||
      !['approved','granted'].includes(state.approval.status) || state.approval.knowledge_approval_ref!==a.approval_ref ||
@@ -132,15 +132,7 @@ function actor(root,agent,session,{optional=false}={}) {
     return started.child_id===agent.id && started.session_sha256===child && equal(started.admission,admission.ptr);
   });
   if(!a && optional) return;
-  if(!a) {
-    const pilots=workflowIds(root).filter(id=>fs.existsSync(path.join(root,evidenceRoot(id)+'knowledge-native.json')))
-      .map(id=>pilotChild(root,id,agent,session)).filter(Boolean);
-    if(pilots.length!==1) throw Error('no matching approved child start');
-    const [state]=pilots, workflow=state.workflow_id;
-    const intent=evidence(root,workflow,state.execution.project_knowledge.intent);
-    if(intent.approval_ref!==state.approval.knowledge_approval_ref) throw Error('pilot approval differs');
-    return {root,state,pilot:true,paths:intent.planned_paths};
-  }
+  if(!a) throw Error('no matching approved child start');
   return active(root,a.workflow_id,a.attempt_id);
 }
 function delegateKey(root,id) { return JSON.stringify([key(root),id]); }
@@ -226,9 +218,30 @@ export async function releaseCoreWriter(cwd,event) {
   return true;
 }
 
-const hostTools=new Set(['authorize_scope','create_workflow','put_evidence','inspect','submit','operation','tester_stage',
+const hostTools=new Set(['create_workflow','put_evidence','inspect','submit','operation','tester_stage',
   'record_decision','native_event','delegated_writer','knowledge_dispatch_arm']);
 const mutationModule=/\b(?:knowledge_(?:operations|runtime|activation|bootstrap|transition|core|worktree|snapshot|recovery(?:_control)?|return_correction|return_rejection|artifact_history|finalization|staging_schedule)|tester_stage|runtime_state_publication)\b/i;
+const MCP_READ_VERBS=new Set(['callers','callees','check','compare','explore','fetch','files','find','get','impact','inspect',
+  'list','lookup','node','query','read','retrieve','search','status','view']);
+const MCP_MUTATION_VERBS=new Set(['accept','add','apply','approve','archive','assign','cancel','close','commit','create',
+  'decline','delete','draft','edit','grant','label','mark','merge','move','patch','post','publish','push','remove','rename',
+  'reopen','reply','request','resolve','respond','restore','revoke','send','set','share','star','submit','sync','trash',
+  'unresolve','unstar','update','upload','write']);
+/** Verb classification of an `mcp__server_tool` name: not_mcp, mutating,
+ * read_only or unknown. Mutation wins over a read verb (get_and_update). */
+export function classifyMcpToolName(toolName) {
+  const normalized=String(toolName??'').trim().toLowerCase();
+  if(!normalized.startsWith('mcp__')) return 'not_mcp';
+  const words=normalized.slice(5).split(/[_-]+/).filter(Boolean);
+  if(!words.length) return 'unknown';
+  if(words.some(word=>MCP_MUTATION_VERBS.has(word))) return 'mutating';
+  if(words.some(word=>MCP_READ_VERBS.has(word))) return 'read_only';
+  return 'unknown';
+}
+// Servers that act remotely: they hold no local file authority to classify.
+const remoteMcp=/^mcp__(?:mcp[_-])?(?:atlassian|github)[_-]/;
+// IntelliJ adapters whose payload names the one file they change.
+const namedMcpWrites=new Set(['mcp__intellij_create_new_file','mcp__intellij_replace_text_in_file']);
 
 function mutationImport(code) {
   // Match Python statements, not quoted examples or comments in inline code.
@@ -257,22 +270,25 @@ function bridgeCommand(words,command) {
   else return false;
   const module=words[i].split(/[\\/]/).at(-1).replace(/\.py$/i,'').split('.').at(-1);
   if(module==='knowledge_runtime') return words.some(arg=>/^--host-(?:server|operation)(?:=|$)/i.test(arg));
-  if(module==='tester_stage') return ['open','close','abandon'].includes(words[i+1]);
+  if(module==='tester_stage') return ['open','close','abandon','skip-unit'].includes(words[i+1]);
   return mutationModule.test(module);
 }
 
-function shellBridge(command) {
-  // Cooperative command inspection, not a shell sandbox. Keep quoted arguments
-  // together so a search, documentation example or patch is not an invocation.
+// Cooperative command inspection, not a shell sandbox. Quoted arguments stay
+// one word so a search, documentation example or patch is not an invocation.
+function* shellSegments(command) {
   const words=[];
   for(const [token] of command.matchAll(/#[^\n]*|[;&|\n()]|(?:[^\s;&|()'"]+|'[^']*'|"(?:\\.|[^"\\])*")+/g)) {
     if(token.startsWith('#')) continue;
-    if(/^[;&|\n()]$/.test(token)) {
-      if(bridgeCommand(words,command)) return true;
-      words.length=0;
-    } else words.push(token.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"/g,(_,single,double)=>single??double.replace(/\\(["\\$`])/g,'$1')));
+    if(/^[;&|\n()]$/.test(token)) yield words.splice(0);
+    else words.push(token.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"/g,(_,single,double)=>single??double.replace(/\\(["\\$`])/g,'$1')));
   }
-  return bridgeCommand(words,command);
+  yield words;
+}
+
+function shellBridge(command) {
+  for(const words of shellSegments(command)) if(bridgeCommand(words,command)) return true;
+  return false;
 }
 
 export function bridgeDenied(tool,input) {
@@ -308,15 +324,253 @@ export function mapTargets(input,route) {
   } else if(!input.path) throw Error('explicit target path required');
   return revised;
 }
+
+/** V1 main effect policy, shared by the core guard and the boundary hook so the
+ * two `tool_call` hooks cannot drift. Pure: the caller delivers any warning.
+ * Returns undefined for tools this policy does not classify; the caller keeps
+ * its existing handling for them. Otherwise returns `{effect:'allow'}`,
+ * `{effect:'warn',reason}` (allowed; a live workflow never vetoes main outside
+ * runtime) or `{effect:'refuse',reason}` for the whole call. */
+export function classifyMainEffect(toolCall,ctx) {
+  const tool=String(toolCall?.toolName??''), input=toolCall?.input;
+  // Registered host tools are main's legitimate route; raw entrypoints are not.
+  if(!hostTools.has(tool.replaceAll('-','_')) && bridgeDenied(tool,input))
+    return {effect:'refuse',reason:'main reaches the internal host only through registered host tools, not a bridge'};
+  let root;
+  try {
+    const effect=mainEffect(tool,input);
+    if(!effect) return;
+    if(effect.read) return {effect:'allow'};
+    root=attachedCoreRoot(ctx);
+    if(effect.shell!==undefined) {
+      shellRuntime('main',effect,root,root);
+      return {effect:'allow'};
+    }
+    const dirs=runtimeDirs(root);
+    for(const name of effect.targets)
+      if(runtimeHit(dirs,path.resolve(root,name),true))
+        throw Error('main may not mutate workflow runtime state of any worktree; the whole batch is refused');
+  } catch(error) { return {effect:'refuse',reason:error.message}; }
+  const live=liveWorkflows(root);
+  return live.length ? {effect:'warn',reason:`write proceeds beside live workflow(s) ${live.join(', ')}`} : {effect:'allow'};
+}
+/** What a main call does: undefined (unclassified), `{read}`, `{shell,cwd}` for
+ * a literal scan, or `{targets}`. An effect no payload or bound preview
+ * determines throws, refusing the call. */
+function mainEffect(tool,input) {
+  if(['bash','shell','exec','exec_command'].includes(tool)) {
+    const command=input?.command??input?.cmd;
+    const words=Array.isArray(command) ? command : typeof command==='string' && Array.isArray(input?.args) ? [command,...input.args] : undefined;
+    if(!words && typeof command!=='string') return;
+    return {shell:words??command,cwd:input?.cwd??input?.workdir};
+  }
+  if(['python','python_eval'].includes(tool)) {
+    const code=input?.code??input?.script;
+    return typeof code==='string' ? {shell:code,cwd:input?.cwd} : undefined;
+  }
+  if(tool.toLowerCase().startsWith('mcp__')) return mcpEffect(tool,input);
+  if(['edit','write','apply_patch'].includes(tool) && typeof input?.path==='string' && input.path.startsWith('xd://')) {
+    const device=input.path.slice(5);
+    if(!device.toLowerCase().startsWith('mcp__')) return;
+    let args;
+    try { args=typeof input.content==='string' ? JSON.parse(input.content) : input.content; } catch {}
+    return mcpEffect(device,args);
+  }
+  if(tool==='lsp' && input?.action!=='rename_file') {
+    // Rename and an applied code action edit files only the language server
+    // knows; without a bound preview their effect set is undetermined.
+    if(input?.action==='rename' && input.apply!==false || input?.action==='code_actions' && input.apply===true)
+      throw Error(`lsp ${input.action} applies an opaque workspace edit that no bound preview determines; preview with apply:false and make the edits explicitly`);
+    return {read:true};
+  }
+  const targets=mainTargets(tool,input);
+  return targets && {targets};
+}
+/** A direct, xd:// or shell-wrapped MCP call: undefined for remote servers,
+ * read-only, the named target, or a refusal for an opaque local mutation. */
+function mcpEffect(name,args) {
+  const id=name.toLowerCase();
+  if(remoteMcp.test(id)) return;
+  if(namedMcpWrites.has(id)) {
+    const file=args?.pathInProject, project=args?.projectPath;
+    if(typeof file!=='string' || !file.trim()) throw Error(`${name} names no determinable target file`);
+    // An explicit projectPath roots the file; otherwise the attached checkout does.
+    return {targets:[typeof project==='string' && project && !path.isAbsolute(file) ? path.join(project,file) : file]};
+  }
+  if(classifyMcpToolName(id)==='read_only') return {read:true};
+  throw Error(`main may not run opaque MCP mutation ${name}: its file effects are undetermined and no bound preview names them`);
+}
+/** The literal shell policy shared by main and an admitted external tester:
+ * refuse a command naming runtime state of any worktree, or a mutating command
+ * whose working directory (ctx.cwd plus the call's cwd) is runtime state.
+ * `effect` is mainEffect's `{shell,cwd}`. Throws the refusal. */
+function shellRuntime(who,effect,cwd,root) {
+  const base=path.resolve(cwd,typeof effect.cwd==='string' ? effect.cwd : '.');
+  const files=shellPaths(effect.shell,[base],[]);
+  const dirs=runtimeDirs(root,true);
+  if(files.some(file=>runtimeHit(dirs,file,false)))
+    throw Error(`${who} commands may not name workflow runtime state of any worktree; the whole command is refused`);
+  if(runtimeHit(dirs,base,false) && shellMutates(effect.shell))
+    throw Error(`${who} may not run a mutating command from workflow runtime state; the whole command is refused`);
+}
+// `>|` is one redirection, not a pipe that would start a new segment.
+const shellWords=command=>typeof command==='string' ? shellSegments(command.replace(/>\|/g,'>')) : [command.map(String)];
+const shellPrefix=/^(?:\w+=.*|env|exec|command|time|nohup|sudo)$/;
+const readCommands=new Set(['[','cat','cd','dir','echo','file','find','grep','head','less','ls','md5sum','more','popd',
+  'printf','pushd','pwd','rg','sha256sum','stat','tail','test','tree','true','type','wc','which']);
+const readGit=new Set(['diff','log','ls-files','rev-parse','show','status']);
+/** Fail closed: anything but a known reader, or any write redirection, mutates. */
+function shellMutates(command) {
+  for(const words of shellWords(command)) {
+    if(words.some(word=>word.replace(/\d*>&(?:\d+|-)$/,'').includes('>'))) return true;
+    let i=0;
+    while(shellPrefix.test(words[i]??'')) i++;
+    const exe=(words[i]??'').split(/[\\/]/).at(-1).toLowerCase().replace(/\.exe$/,'');
+    if(!exe) continue;
+    if(exe==='git') {
+      if(!readGit.has(words.slice(i+1).find(word=>!word.startsWith('-')))) return true;
+    } else if(!readCommands.has(exe) || exe==='find' && words.some(word=>/^-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)$/.test(word)))
+      return true;
+  }
+  return false;
+}
+/** Cooperative literal scan, not a sandbox: every path-like word of every
+ * segment, inner quoted commands (`bash -c "..."`) included, resolved against
+ * the base and each directory a preceding `cd` may enter. Redirections attached
+ * to a word (`x>f`, `2>>f`, `&>f`, `<f`) split off their target. Only a named
+ * runtime path or its contents counts, not an ancestor. Variables, globs and
+ * computed paths stay unseen. Also refuses opaque `mcp-<server>` wrappers. */
+function shellPaths(command,cwds,files) {
+  for(const words of shellWords(command)) {
+    let i=0;
+    while(shellPrefix.test(words[i]??'')) i++;
+    mcpWrapper(words.slice(i));
+    const target=/^(?:cd|pushd)$/.test(words[i]??'') ? words[i+1]==='--' ? words[i+2] : words[i+1] : undefined;
+    // The shell finds a bare executable on PATH, never in the working directory.
+    const exe=/[\\/<>]/.test(words[i]??'/') ? -1 : i;
+    for(const [index,word] of words.entries()) {
+      // A quoted word may be an inner command or one path containing spaces.
+      if(/\s/.test(word)) shellPaths(word,cwds,files);
+      if(index===exe) continue;
+      for(const piece of word.split(/\d*[<>]+&?/)) for(const part of new Set([piece,...piece.split(/[=,]/)])) {
+        if(!part || /^[a-z][\w+.-]*:\/\//i.test(part)) continue;
+        const name=process.platform==='win32' ? part.replace(/^\/([a-z])(?=\/|$)/i,'$1:') : part;
+        // A bare name resolves in every working directory, the base included.
+        for(const cwd of cwds) files.push(path.resolve(cwd,name));
+      }
+    }
+    if(target && target!=='-' && !target.startsWith('~') && cwds.length<16)
+      cwds.push(...cwds.map(cwd=>path.resolve(cwd,target)));
+  }
+  return files;
+}
+function mcpWrapper(words) {
+  if(words.some(word=>/^(?:-h|--help)$/.test(word))) return;
+  const exe=(words[0]??'').split(/[\\/]/).at(-1).toLowerCase().replace(/\.(?:exe|cmd)$/,'');
+  const server=/^mcp-([\w.-]+)$/.exec(exe)?.[1], sub=words[1];
+  const name=exe.startsWith('mcp__') ? exe : server && sub && !sub.startsWith('-') ? `mcp__${server}_${sub}` : undefined;
+  // A named-file wrapper's path is one of the literal words the scan checks.
+  if(name && !namedMcpWrites.has(name.toLowerCase())) mcpEffect(name);
+}
+/** Every file a main mutation names, sources and destinations alike; undefined
+ * for tools this policy does not classify. Child routing keeps `mapTargets`. */
+function mainTargets(tool,input) {
+  const targets=[];
+  const add=name=>{
+    if(typeof name!=='string' || !name.trim()) throw Error('explicit target path required');
+    targets.push(name.startsWith('file:') ? fileURLToPath(name) : name);
+    return name;
+  };
+  if(['edit','write','apply_patch'].includes(tool)) {
+    if(!input || typeof input!=='object') throw Error('explicit target path required');
+    if(/^(?:agent|proc|xd):\/\//.test(input.path)) return;
+    // A batch without a top-level path names each member's file itself.
+    if(input.path==null && typeof input.input!=='string' && Array.isArray(input.edits) && input.edits.length)
+      for(const edit of input.edits) { add(edit?.path); if(edit.rename!=null) add(edit.rename); }
+    else mapTargets(input,add);
+  } else if(tool==='ast_edit') {
+    const paths=Array.isArray(input?.paths) ? input.paths : [input?.path];
+    if(!paths.length) throw Error('explicit target path required');
+    // A glob reaches everything below its static prefix; an empty prefix is the checkout.
+    for(const name of paths) {
+      if(typeof name!=='string') { add(name); continue; }
+      const parts=name.split(/[\\/]/), glob=parts.findIndex(part=>/[*?[\]{}]/.test(part));
+      add((glob<0 ? parts : parts.slice(0,glob)).join('/')||'.');
+    }
+  } else if(tool==='notebook_edit') add(input?.path??input?.notebook_path);
+  else if(tool==='lsp' && input?.action==='rename_file' && input.apply!==false) {
+    add(input.file); add(input.new_name);
+    // The destination may be read relative to the source's directory as well.
+    if(!path.isAbsolute(input.new_name)) add(path.join(path.dirname(input.file),input.new_name));
+  } else return;
+  return targets;
+}
+// Runtime containment folds case everywhere: refusing a case alias on a
+// case-sensitive filesystem only refuses a path that merely looks like runtime.
+const fold=value=>value.toLowerCase();
+// Inside a runtime tree or the tree itself, lexically or physically. `strict`
+// (named file effects) also counts an ancestor whose move/delete carries a tree
+// and refuses an unresolvable location; a scanned shell word then only misses.
+function runtimeHit(dirs,file,strict) {
+  const hit=spelling=>{
+    const f=fold(spelling);
+    return dirs.some(dir=>f===dir || f.startsWith(dir+path.sep) || strict && dir.startsWith(f+path.sep));
+  };
+  if(hit(file)) return true;
+  let real;
+  try { real=physicalOf(file); } catch(error) { if(strict) throw error; return false; }
+  return hit(real);
+}
+// Every worktree's runtime tree, lexically and physically. Recomputed per call:
+// worktrees and links can change between calls. `lenient` (cooperative shell
+// scan) keeps the attached runtime when listing fails instead of refusing.
+function runtimeDirs(root,lenient=false) {
+  const listed=spawnSync('git',['worktree','list','--porcelain'],
+    {cwd:root,encoding:'utf8',windowsHide:true,timeout:10000,killSignal:'SIGKILL',maxBuffer:1024*1024});
+  const ok=!listed.error && listed.status===0;
+  // Outside Git only the attached checkout can hold runtime state.
+  if(!ok && !lenient && (listed.error || !/not a git repository/i.test(listed.stderr??'')))
+    throw Error('runtime protection cannot list the repository worktrees');
+  const trees=[root];
+  if(ok)
+    for(const line of listed.stdout.split(/\r?\n/)) if(line.startsWith('worktree ')) trees.push(line.slice(9));
+  return [...new Set(trees.flatMap(tree=>{ const dir=path.resolve(tree,ROOT); return [dir,physicalOf(dir)]; }).map(fold))];
+}
+// Realpath of the deepest existing ancestor plus the missing suffix. A dangling
+// link still decides where its missing children would land.
+function physicalOf(file) {
+  const suffix=[];
+  for(let hops=0;;) {
+    try { return path.join(fs.realpathSync.native(file),...suffix); }
+    catch(error) { if(!['ENOENT','ENOTDIR'].includes(error.code)) throw error; }
+    let link;
+    try { link=fs.lstatSync(file); } catch {}
+    if(link?.isSymbolicLink()) {
+      if(++hops>40) throw Error('runtime protection found a link loop');
+      file=path.resolve(path.dirname(file),fs.readlinkSync(file));
+      continue;
+    }
+    const parent=path.dirname(file);
+    if(parent===file) return path.join(file,...suffix);
+    suffix.unshift(path.basename(file));
+    file=parent;
+  }
+}
+function liveWorkflows(root) {
+  let ids;
+  try { ids=workflowIds(root); }
+  catch(error) { return [`runtime root (${error.message})`]; }
+  // An unreadable state is reported as live: the warning errs toward visibility.
+  return ids.filter(id=>{ try { return stateFor(root,id).status==='running'; } catch { return true; } });
+}
 function routeTarget(current,requested) {
   const {a,boundary,root,state,correction,delegated}=current;
   if(typeof requested!=='string' || !requested || requested.trim()!==requested || /(^|[\\/])\.\.?([\\/]|$)|[\r\n]/.test(requested)) throw Error('ambiguous path');
-  const workspace=current.pilot ? root : delegated?.workspace??a.workspace;
+  const workspace=delegated?.workspace??a.workspace;
   const absolute=path.isAbsolute(requested);
   const local=absolute ? path.relative(root,requested) : requested;
   const control=local.replaceAll('\\','/');
   if(runtimePath(control)) {
-    if(current.pilot) throw Error('pilot cannot write core runtime');
     const alloc=boundary.artifact_allocation;
     if(delegated || !control.startsWith(evidenceRoot(a.workflow_id)) ||
        !(correction ? boundary.allowed_paths.includes(control) : alloc?.workflow_id===a.workflow_id && alloc.dispatch_id===a.dispatch_id &&
@@ -331,14 +585,14 @@ function routeTarget(current,requested) {
   }
   if(!workspace || correction) throw Error('no writer workspace');
   const ref=(absolute?path.relative(workspace,requested):requested).replaceAll('\\','/');
-  const allowed=current.pilot ? current.paths : delegated?.params.allowed_paths??boundary.allowed_paths;
+  const allowed=delegated?.params.allowed_paths??boundary.allowed_paths;
   const matches=allowed.filter(p=>same(p,ref));
   const approved=state.approval;
   const has=fields=>fields.some(field=>approved[field]?.some(p=>same(p,ref)));
   const production=has(['approved_scope','approved_remediation_scope']);
   const tests=has(['approved_verification_scope','approved_remediation_verification_scope']);
   if(matches.length!==1 || runtimePath(ref) || production===tests || tests!==(state.active_agent==='tester') ||
-     (!current.pilot && !a.allowed_paths.includes(matches[0])))
+     !a.allowed_paths.includes(matches[0]))
     throw Error('wrong role or path outside exact approved scope');
   return checked(workspace,matches[0]);
 }
@@ -347,10 +601,15 @@ function commandAt(command,workspace) {
   const cwd=match?.[1]??match?.[2]??match?.[3];
   return cwd && path.isAbsolute(cwd) && same(physical(cwd),workspace);
 }
-export function createCoreTaskGuard(pi,{now=()=>performance.now()}={}) {
+export function createCoreTaskGuard(pi) {
   const claims=new Map(), calls=new Map();
   let root, send;
-  const scopes=createScopeGuard(pi,()=>root,checked,mapTargets,now);
+  const scopes=createScopeGuard(pi,()=>root,checked,mapTargets,(base,file)=>runtimeHit(runtimeDirs(base),file,true),
+    (input,cwd,base)=>{
+      const effect=mainEffect('bash',input);
+      if(!effect) throw Error('tester bash needs a literal command');
+      shellRuntime('tester',effect,cwd,base);
+    });
   function attach(ctx,request) {
     root=attachedCoreRoot(ctx); send=request; hosts.set(root,request);
   }
@@ -377,8 +636,7 @@ export function createCoreTaskGuard(pi,{now=()=>performance.now()}={}) {
     const markers=items.flatMap(item=>String(item?.task??'').split(/\r?\n/).filter(line=>/^KNOWLEDGE_CORE_(BOUNDARY|CORRECTION)\b/.test(line)));
     try {
       if(calls.has(event.toolCallId)) throw Error('dispatch already consumed');
-      const scoped=scopes.before(event,ctx,items,markers.length>0);
-      if(scoped) return scoped===true ? undefined : scoped;
+      if(scopes.before(event,ctx,items,markers.length>0)) return;
     } catch(error) { return fail(error.message); }
     const claim=claims.get(markers[0]);
     if(!claim || items.length!==1 || markers.length!==1 || ctx.agent?.kind!=='main' || !event.toolCallId ||
@@ -424,8 +682,7 @@ export function createCoreTaskGuard(pi,{now=()=>performance.now()}={}) {
     if(call && !call.admitted) return;
     const a=call?.a??correlated(root,(_,record)=>record.value.tool_call_id===id && record.value.role===event.agent);
     if(!a || a.role!==event.agent) return;
-    const publication=notify(a,{tool_call_id:id,index:event.index,role:event.agent,status:event.status,child_id:event.id,session_file:event.sessionFile,
-      ...(event.infrastructureEvidence?{infrastructure_evidence:event.infrastructureEvidence}:{})});
+    const publication=notify(a,{tool_call_id:id,index:event.index,role:event.agent,status:event.status,child_id:event.id,session_file:event.sessionFile});
     if(event.status!=='started') return publication;
     // OMP's event bus need not await the callback before the child's first tool.
     const identity=delegateKey(root,event.id);
@@ -434,7 +691,13 @@ export function createCoreTaskGuard(pi,{now=()=>performance.now()}={}) {
   }
   function guardWrite(event,ctx) {
     const {toolName:tool,input}=event;
-    if(ctx.agent?.kind!=='main' && bridgeDenied(tool,input)) return fail('request the main host operation');
+    if(ctx.agent?.kind==='main') {
+      // V1: main's effect policy runs before any declaration or role check.
+      const verdict=classifyMainEffect(event,ctx);
+      if(verdict?.effect==='refuse') return fail(verdict.reason);
+      if(verdict?.effect==='warn') warnMain(ctx,verdict.reason);
+      if(verdict) return;
+    } else if(bridgeDenied(tool,input)) return fail('request the main host operation');
     try {
       const scoped=scopes.guard(event,ctx);
       if(scoped) return scoped===true ? undefined : scoped;
@@ -471,11 +734,18 @@ export function createCoreTaskGuard(pi,{now=()=>performance.now()}={}) {
         return; // The nested guard enforces the read-only envelope.
       const current=agent.depth===2 ? nestedActor(cwd,agent,session) : actor(cwd,agent,session);
       if(file) return {input:mapTargets(input,name=>routeTarget(current,name))};
-      const workspace=current.pilot ? cwd : current.delegated?.workspace??current.a.workspace;
+      const workspace=current.delegated?.workspace??current.a.workspace;
       if(!workspace || !commandAt(input.command,workspace)) return fail(`run from the dispatched root with cd "${workspace}" && command`);
     } catch(error) { return fail(error.message); }
   }
-  const {authorizeScope,verifyScope,scopeResult,createWorkflow}=scopes;
-  return {attach,shutdown,remember,before,spawn,guardWrite,lifecycle,authorizeScope,verifyScope,scopeResult,createWorkflow,
+  let warned;
+  function warnMain(ctx,reason) {
+    if(warned===reason) return; // one notice per distinct set of live workflows
+    warned=reason;
+    const text=`Knowledge: ${reason}; main is not fenced outside runtime.`;
+    if(ctx.ui?.notify) ctx.ui.notify(text,'warning'); else console.warn(text);
+  }
+  const {scopeResult,createWorkflow}=scopes;
+  return {attach,shutdown,remember,before,spawn,guardWrite,lifecycle,scopeResult,createWorkflow,
     attempt:id=>calls.get(id)?.a};
 }

@@ -1,0 +1,644 @@
+cwd=F:\CodeSource\self_agents-sessionless-p2 head=2927d6c tree=8d7c838a138172682192a222b1bbfde68ed47960
+python=Python 3.12.10 exe=C:\Users\leope\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe
+status:
+ M .agents/plans/2026-12-20-sessionless-phase2/progress.md
+M  .agents/tests/test_contract_validators.py
+M  .agents/tests/test_knowledge_candidate_integration.py
+M  .agents/tests/test_knowledge_core.py
+M  .agents/tests/test_knowledge_core_task_guard.mjs
+M  .agents/tests/test_knowledge_crash_recovery.py
+M  .agents/tests/test_knowledge_default_activation.py
+M  .agents/tests/test_knowledge_recovery.py
+M  .agents/tests/test_knowledge_round2.py
+M  .agents/tests/test_tester_stage.py
+ M .omp/config.yml
+M  .omp/extensions/enforce-agent-boundaries.test.mjs
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/B/
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-027-B01-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-028-B02-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-029-B01b-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-030-B02b-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-031-B03-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-032-B04-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-033-B04b-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-034-B05-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-035-B06-pre.log
+worktree-diff-sha256(tests)=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+$ python -m unittest discover -s .agents/tests -p 'test_tester_stage.py' -k 'p2_v014' -v
+test_p2_v014_duplicate_vector_across_units_is_refused_without_effect (test_tester_stage.PreUnitVectorTests.test_p2_v014_duplicate_vector_across_units_is_refused_without_effect) ... FAIL
+test_p2_v014_open_dispatches_only_the_first_missing_unit_in_plan_order (test_tester_stage.PreUnitVectorTests.test_p2_v014_open_dispatches_only_the_first_missing_unit_in_plan_order) ... FAIL
+test_p2_v014_own_delta_never_stales_a_unit_and_later_input_change_reopens_without_debt (test_tester_stage.PreUnitVectorTests.test_p2_v014_own_delta_never_stales_a_unit_and_later_input_change_reopens_without_debt) ... FAIL
+test_p2_v014_recorded_skip_is_not_a_pass_and_the_aggregate_has_one_fresh_result_per_vector (test_tester_stage.PreUnitVectorTests.test_p2_v014_recorded_skip_is_not_a_pass_and_the_aggregate_has_one_fresh_result_per_vector) ... ERROR
+test_p2_v014_required_unit_without_a_result_keeps_the_aggregate_incomplete (test_tester_stage.PreUnitVectorTests.test_p2_v014_required_unit_without_a_result_keeps_the_aggregate_incomplete) ... FAIL
+test_p2_v014_unit_without_declared_inputs_is_stale_after_any_later_write (test_tester_stage.PreUnitVectorTests.test_p2_v014_unit_without_declared_inputs_is_stale_after_any_later_write) ... FAIL
+test_p2_v014_zero_obligation_aggregate_is_empty_not_a_delivery (test_tester_stage.PreUnitVectorTests.test_p2_v014_zero_obligation_aggregate_is_empty_not_a_delivery) ... FAIL
+test_p2_v014_zero_obligation_plan_still_records_one_tester_attempt_control (test_tester_stage.PreUnitVectorTests.test_p2_v014_zero_obligation_plan_still_records_one_tester_attempt_control) ... FAIL
+
+======================================================================
+ERROR: test_p2_v014_recorded_skip_is_not_a_pass_and_the_aggregate_has_one_fresh_result_per_vector (test_tester_stage.PreUnitVectorTests.test_p2_v014_recorded_skip_is_not_a_pass_and_the_aggregate_has_one_fresh_result_per_vector)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1546, in test_p2_v014_recorded_skip_is_not_a_pass_and_the_aggregate_has_one_fresh_result_per_vector
+    result, _ = self.skip_unit("U1", pointer)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1467, in skip_unit
+    result, output = self.run_stage("skip-unit", "--unit-id", unit_id, "--decision-ref", json.dumps(pointer))
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 258, in run_stage
+    result = host_stage(self.root, self.workflow, action, *extra, *args)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 63, in host_stage
+    result = host_call(root, "tester-stage", {"argv": argv})["result"]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 54, in host_call
+    return operations._serve_request(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1718, in _serve_request
+    return _dispatch(root, envelope, host)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1735, in _dispatch
+    result = _tester_stage(root, params, host=host)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1676, in _tester_stage
+    raise OperationError("invalid_request", "Supply tester-stage argv without --root")
+knowledge_operations.OperationError: Supply tester-stage argv without --root
+
+======================================================================
+FAIL: test_p2_v014_duplicate_vector_across_units_is_refused_without_effect (test_tester_stage.PreUnitVectorTests.test_p2_v014_duplicate_vector_across_units_is_refused_without_effect)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1501, in test_p2_v014_duplicate_vector_across_units_is_refused_without_effect
+    self.fail("Phase 2 behavior missing: a PRE vector declared by two units was accepted: "
+AssertionError: Phase 2 behavior missing: a PRE vector declared by two units was accepted: {
+  "action": "open",
+  "valid": true,
+  "dispatch_authorized": false,
+  "errors": [],
+  "cycle_token": "pre-000014d31f044903aaffbbee52988e3a",
+  "envelope_path": ".agents/orchestration/runtime/wf-demo-1-evidence/tester-dispatch-envelope.json",
+  "stage_clock": {
+    "state": "PRE_IMPLEMENT_TESTING",
+    "dispatched_at": "2026-10-24T12:00:00+00:00",
+    "returned_at": null,
+    "slo_minutes": 30,
+    "slo_scope_reason": "phase default SLO; no scope adjustment",
+    "checked_at": null,
+    "elapsed_minutes": null,
+    "status": "within_slo",
+    "escalations": []
+  },
+  "pre_tier": {
+    "tier": "standard",
+    "eligible": null,
+    "reasons": []
+  },
+  "intake": {
+    "files": 5,
+    "bytes": 932,
+    "planning_bytes": 113
+  },
+  "superseded_attempt_recorded": false
+}
+
+======================================================================
+FAIL: test_p2_v014_open_dispatches_only_the_first_missing_unit_in_plan_order (test_tester_stage.PreUnitVectorTests.test_p2_v014_open_dispatches_only_the_first_missing_unit_in_plan_order)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1483, in test_p2_v014_open_dispatches_only_the_first_missing_unit_in_plan_order
+    self.dispatched(self.open_unit(), "U1", 1)
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1443, in dispatched
+    unit = self.surface(output, self.UNIT_FIELD, "PRE unit dispatch")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1439, in surface
+    self.fail(f"Phase 2 behavior missing: {what}: tester-stage output carries no {field!r}: {output}")
+AssertionError: Phase 2 behavior missing: PRE unit dispatch: tester-stage output carries no 'pre_unit': {'action': 'open', 'valid': True, 'dispatch_authorized': False, 'errors': [], 'cycle_token': 'pre-f356c6d5c5e14156a747dcf6c0eaf8a8', 'envelope_path': '.agents/orchestration/runtime/wf-demo-1-evidence/tester-dispatch-envelope.json', 'stage_clock': {'state': 'PRE_IMPLEMENT_TESTING', 'dispatched_at': '2026-10-24T12:00:00+00:00', 'returned_at': None, 'slo_minutes': 30, 'slo_scope_reason': 'phase default SLO; no scope adjustment', 'checked_at': None, 'elapsed_minutes': None, 'status': 'within_slo', 'escalations': []}, 'pre_tier': {'tier': 'standard', 'eligible': None, 'reasons': []}, 'intake': {'files': 5, 'bytes': 1227, 'planning_bytes': 113}, 'superseded_attempt_recorded': False}
+
+======================================================================
+FAIL: test_p2_v014_own_delta_never_stales_a_unit_and_later_input_change_reopens_without_debt (test_tester_stage.PreUnitVectorTests.test_p2_v014_own_delta_never_stales_a_unit_and_later_input_change_reopens_without_debt)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1512, in test_p2_v014_own_delta_never_stales_a_unit_and_later_input_change_reopens_without_debt
+    closed = self.dispatched_close("U1")
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1528, in dispatched_close
+    closed = self.surface(self.close_unit(), self.UNIT_FIELD, "PRE unit close")
+                          ^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1456, in close_unit
+    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+AssertionError: 1 != 0 : {
+  "action": "close",
+  "delivered": false,
+  "stage_return": {
+    "workflow_id": "wf-demo-1",
+    "state": "PRE_IMPLEMENT_TESTING",
+    "monitored": true,
+    "cycle_token": "pre-9d00e9c376c94da58433e3fefa304841",
+    "token_source": "runtime",
+    "report": {
+      "json_path": null,
+      "json_token": null,
+      "md_path": "C:\\Users\\leope\\AppData\\Local\\Temp\\core-stage-n1t636ac\\.agents\\orchestration\\runtime\\wf-demo-1-evidence\\pre-test-report.md",
+      "md_token": "pre-9d00e9c376c94da58433e3fefa304841",
+      "delivered_by": "pre-test-report.md"
+    },
+    "sidecar": {
+      "path": null,
+      "cycle_token": null,
+      "phase": null,
+      "updated_at": null,
+      "age_minutes": null,
+      "fresh": null
+    },
+    "budget": {
+      "default_slo_minutes": 30,
+      "recorded_slo_minutes": 30,
+      "effective_slo_minutes": 30,
+      "wait_budget_minutes": 30,
+      "hard_cap_minutes": 60
+    },
+    "waited_minutes": 0.0,
+    "verdict": "delivered",
+    "recommendation": "proceed: apply the normal report and transition guards to the delivered report",
+    "warnings": [],
+    "errors": []
+  },
+  "stage_clock": {
+    "workflow_id": "wf-demo-1",
+    "state": "PRE_IMPLEMENT_TESTING",
+    "monitored": true,
+    "start_source": "stage_clock",
+    "started_at": "2026-12-20T15:11:54+00:00",
+    "elapsed_minutes": 0.0,
+    "default_slo_minutes": 30,
+    "recorded_slo_minutes": 30,
+    "effective_slo_minutes": 30,
+    "status": "within_slo",
+    "recommendation": "none: stage is within its wall-clock SLO",
+    "warnings": [],
+    "errors": []
+  },
+  "runtime_updated": false,
+  "telemetry": {
+    "written": false,
+    "path": null,
+    "error": null
+  },
+  "errors": [
+    "Current tester execution plan differs from open cycle"
+  ],
+  "preseal_recovery": {
+    "action": "hold_and_reconcile",
+    "retry_safe": false,
+    "transition_authorized": false,
+    "diagnostic_error": "PRE delta outside parent scope"
+  },
+  "delivery_diagnostic": {
+    "code": "tester_delivery_invalid",
+    "artifact_slot": "pre_test_report",
+    "expected_ref": ".agents/orchestration/runtime/wf-demo-1-evidence/pre-test-report.md",
+    "expected_cycle_token": "pre-9d00e9c376c94da58433e3fefa304841",
+    "observed_cycle_token": "pre-9d00e9c376c94da58433e3fefa304841",
+    "expected_constraint": "The report and all required dependencies pass the existing stage validator.",
+    "action": "Inspect the validator detail and current cycle; use existing correction or recovery only if independently eligible.",
+    "retry_type": "same_cycle_evidence_or_guarded_recovery",
+    "retry_safe": false,
+    "transition_authorized": false,
+    "detail": "Current tester execution plan differs from open cycle"
+  },
+  "validation_diagnostic": {
+    "code": "candidate_stage_evidence_invalid",
+    "operation": "tester-close",
+    "field": null,
+    "expected": "Canonical report, manifest, input dependencies and actual return must agree with the exact stage/cycle.",
+    "observed": "Current tester execution plan differs from open cycle",
+    "current_state": "PRE_IMPLEMENT_TESTING",
+    "action": "inspect_current_stage_evidence",
+    "next_step": "Inspect the named evidence and current claim. Correct only under existing artifact authority or use the supported recovery route.",
+    "retry_type": "inspect_then_reconcile",
+    "retry_safe": false,
+    "transition_authorized": false
+  }
+}
+
+======================================================================
+FAIL: test_p2_v014_required_unit_without_a_result_keeps_the_aggregate_incomplete (test_tester_stage.PreUnitVectorTests.test_p2_v014_required_unit_without_a_result_keeps_the_aggregate_incomplete)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1565, in test_p2_v014_required_unit_without_a_result_keeps_the_aggregate_incomplete
+    aggregate = self.surface(self.close_unit(), self.AGGREGATE_FIELD, "PRE aggregate")
+                             ^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1456, in close_unit
+    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+AssertionError: 1 != 0 : {
+  "action": "close",
+  "delivered": false,
+  "stage_return": {
+    "workflow_id": "wf-demo-1",
+    "state": "PRE_IMPLEMENT_TESTING",
+    "monitored": true,
+    "cycle_token": "pre-9d00e9c376c94da58433e3fefa304841",
+    "token_source": "runtime",
+    "report": {
+      "json_path": null,
+      "json_token": null,
+      "md_path": "C:\\Users\\leope\\AppData\\Local\\Temp\\core-stage-sb3ckklo\\.agents\\orchestration\\runtime\\wf-demo-1-evidence\\pre-test-report.md",
+      "md_token": "pre-9d00e9c376c94da58433e3fefa304841",
+      "delivered_by": "pre-test-report.md"
+    },
+    "sidecar": {
+      "path": null,
+      "cycle_token": null,
+      "phase": null,
+      "updated_at": null,
+      "age_minutes": null,
+      "fresh": null
+    },
+    "budget": {
+      "default_slo_minutes": 30,
+      "recorded_slo_minutes": 30,
+      "effective_slo_minutes": 30,
+      "wait_budget_minutes": 30,
+      "hard_cap_minutes": 60
+    },
+    "waited_minutes": 0.0,
+    "verdict": "delivered",
+    "recommendation": "proceed: apply the normal report and transition guards to the delivered report",
+    "warnings": [],
+    "errors": []
+  },
+  "stage_clock": {
+    "workflow_id": "wf-demo-1",
+    "state": "PRE_IMPLEMENT_TESTING",
+    "monitored": true,
+    "start_source": "stage_clock",
+    "started_at": "2026-12-20T15:11:54+00:00",
+    "elapsed_minutes": 0.0,
+    "default_slo_minutes": 30,
+    "recorded_slo_minutes": 30,
+    "effective_slo_minutes": 30,
+    "status": "within_slo",
+    "recommendation": "none: stage is within its wall-clock SLO",
+    "warnings": [],
+    "errors": []
+  },
+  "runtime_updated": false,
+  "telemetry": {
+    "written": false,
+    "path": null,
+    "error": null
+  },
+  "errors": [
+    "Current tester execution plan differs from open cycle"
+  ],
+  "preseal_recovery": {
+    "action": "hold_and_reconcile",
+    "retry_safe": false,
+    "transition_authorized": false,
+    "diagnostic_error": "PRE delta outside parent scope"
+  },
+  "delivery_diagnostic": {
+    "code": "tester_delivery_invalid",
+    "artifact_slot": "pre_test_report",
+    "expected_ref": ".agents/orchestration/runtime/wf-demo-1-evidence/pre-test-report.md",
+    "expected_cycle_token": "pre-9d00e9c376c94da58433e3fefa304841",
+    "observed_cycle_token": "pre-9d00e9c376c94da58433e3fefa304841",
+    "expected_constraint": "The report and all required dependencies pass the existing stage validator.",
+    "action": "Inspect the validator detail and current cycle; use existing correction or recovery only if independently eligible.",
+    "retry_type": "same_cycle_evidence_or_guarded_recovery",
+    "retry_safe": false,
+    "transition_authorized": false,
+    "detail": "Current tester execution plan differs from open cycle"
+  },
+  "validation_diagnostic": {
+    "code": "candidate_stage_evidence_invalid",
+    "operation": "tester-close",
+    "field": null,
+    "expected": "Canonical report, manifest, input dependencies and actual return must agree with the exact stage/cycle.",
+    "observed": "Current tester execution plan differs from open cycle",
+    "current_state": "PRE_IMPLEMENT_TESTING",
+    "action": "inspect_current_stage_evidence",
+    "next_step": "Inspect the named evidence and current claim. Correct only under existing artifact authority or use the supported recovery route.",
+    "retry_type": "inspect_then_reconcile",
+    "retry_safe": false,
+    "transition_authorized": false
+  }
+}
+
+======================================================================
+FAIL: test_p2_v014_unit_without_declared_inputs_is_stale_after_any_later_write (test_tester_stage.PreUnitVectorTests.test_p2_v014_unit_without_declared_inputs_is_stale_after_any_later_write)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1535, in test_p2_v014_unit_without_declared_inputs_is_stale_after_any_later_write
+    self.dispatched_close("U1")
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1528, in dispatched_close
+    closed = self.surface(self.close_unit(), self.UNIT_FIELD, "PRE unit close")
+                          ^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1456, in close_unit
+    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+AssertionError: 1 != 0 : {
+  "action": "close",
+  "delivered": false,
+  "stage_return": {
+    "workflow_id": "wf-demo-1",
+    "state": "PRE_IMPLEMENT_TESTING",
+    "monitored": true,
+    "cycle_token": "pre-9d00e9c376c94da58433e3fefa304841",
+    "token_source": "runtime",
+    "report": {
+      "json_path": null,
+      "json_token": null,
+      "md_path": "C:\\Users\\leope\\AppData\\Local\\Temp\\core-stage-0vmn7o5p\\.agents\\orchestration\\runtime\\wf-demo-1-evidence\\pre-test-report.md",
+      "md_token": "pre-9d00e9c376c94da58433e3fefa304841",
+      "delivered_by": "pre-test-report.md"
+    },
+    "sidecar": {
+      "path": null,
+      "cycle_token": null,
+      "phase": null,
+      "updated_at": null,
+      "age_minutes": null,
+      "fresh": null
+    },
+    "budget": {
+      "default_slo_minutes": 30,
+      "recorded_slo_minutes": 30,
+      "effective_slo_minutes": 30,
+      "wait_budget_minutes": 30,
+      "hard_cap_minutes": 60
+    },
+    "waited_minutes": 0.0,
+    "verdict": "delivered",
+    "recommendation": "proceed: apply the normal report and transition guards to the delivered report",
+    "warnings": [],
+    "errors": []
+  },
+  "stage_clock": {
+    "workflow_id": "wf-demo-1",
+    "state": "PRE_IMPLEMENT_TESTING",
+    "monitored": true,
+    "start_source": "stage_clock",
+    "started_at": "2026-12-20T15:11:54+00:00",
+    "elapsed_minutes": 0.0,
+    "default_slo_minutes": 30,
+    "recorded_slo_minutes": 30,
+    "effective_slo_minutes": 30,
+    "status": "within_slo",
+    "recommendation": "none: stage is within its wall-clock SLO",
+    "warnings": [],
+    "errors": []
+  },
+  "runtime_updated": false,
+  "telemetry": {
+    "written": false,
+    "path": null,
+    "error": null
+  },
+  "errors": [
+    "Current tester execution plan differs from open cycle"
+  ],
+  "preseal_recovery": {
+    "action": "hold_and_reconcile",
+    "retry_safe": false,
+    "transition_authorized": false,
+    "diagnostic_error": "Current tester execution plan differs from open cycle"
+  },
+  "delivery_diagnostic": {
+    "code": "tester_delivery_invalid",
+    "artifact_slot": "pre_test_report",
+    "expected_ref": ".agents/orchestration/runtime/wf-demo-1-evidence/pre-test-report.md",
+    "expected_cycle_token": "pre-9d00e9c376c94da58433e3fefa304841",
+    "observed_cycle_token": "pre-9d00e9c376c94da58433e3fefa304841",
+    "expected_constraint": "The report and all required dependencies pass the existing stage validator.",
+    "action": "Inspect the validator detail and current cycle; use existing correction or recovery only if independently eligible.",
+    "retry_type": "same_cycle_evidence_or_guarded_recovery",
+    "retry_safe": false,
+    "transition_authorized": false,
+    "detail": "Current tester execution plan differs from open cycle"
+  },
+  "validation_diagnostic": {
+    "code": "candidate_stage_evidence_invalid",
+    "operation": "tester-close",
+    "field": null,
+    "expected": "Canonical report, manifest, input dependencies and actual return must agree with the exact stage/cycle.",
+    "observed": "Current tester execution plan differs from open cycle",
+    "current_state": "PRE_IMPLEMENT_TESTING",
+    "action": "inspect_current_stage_evidence",
+    "next_step": "Inspect the named evidence and current claim. Correct only under existing artifact authority or use the supported recovery route.",
+    "retry_type": "inspect_then_reconcile",
+    "retry_safe": false,
+    "transition_authorized": false
+  }
+}
+
+======================================================================
+FAIL: test_p2_v014_zero_obligation_aggregate_is_empty_not_a_delivery (test_tester_stage.PreUnitVectorTests.test_p2_v014_zero_obligation_aggregate_is_empty_not_a_delivery)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1584, in test_p2_v014_zero_obligation_aggregate_is_empty_not_a_delivery
+    aggregate = self.surface(self.close_unit(), self.AGGREGATE_FIELD, "empty PRE aggregate")
+                             ^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1456, in close_unit
+    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+AssertionError: 1 != 0 : {
+  "action": "close",
+  "delivered": false,
+  "stage_return": {
+    "workflow_id": "wf-demo-1",
+    "state": "PRE_IMPLEMENT_TESTING",
+    "monitored": true,
+    "cycle_token": "pre-9d00e9c376c94da58433e3fefa304841",
+    "token_source": "runtime",
+    "report": {
+      "json_path": null,
+      "json_token": null,
+      "md_path": "C:\\Users\\leope\\AppData\\Local\\Temp\\core-stage-npd557tu\\.agents\\orchestration\\runtime\\wf-demo-1-evidence\\pre-test-report.md",
+      "md_token": "pre-9d00e9c376c94da58433e3fefa304841",
+      "delivered_by": "pre-test-report.md"
+    },
+    "sidecar": {
+      "path": null,
+      "cycle_token": null,
+      "phase": null,
+      "updated_at": null,
+      "age_minutes": null,
+      "fresh": null
+    },
+    "budget": {
+      "default_slo_minutes": 30,
+      "recorded_slo_minutes": 30,
+      "effective_slo_minutes": 30,
+      "wait_budget_minutes": 30,
+      "hard_cap_minutes": 60
+    },
+    "waited_minutes": 0.0,
+    "verdict": "delivered",
+    "recommendation": "proceed: apply the normal report and transition guards to the delivered report",
+    "warnings": [],
+    "errors": []
+  },
+  "stage_clock": {
+    "workflow_id": "wf-demo-1",
+    "state": "PRE_IMPLEMENT_TESTING",
+    "monitored": true,
+    "start_source": "stage_clock",
+    "started_at": "2026-12-20T15:11:54+00:00",
+    "elapsed_minutes": 0.0,
+    "default_slo_minutes": 30,
+    "recorded_slo_minutes": 30,
+    "effective_slo_minutes": 30,
+    "status": "within_slo",
+    "recommendation": "none: stage is within its wall-clock SLO",
+    "warnings": [],
+    "errors": []
+  },
+  "runtime_updated": false,
+  "telemetry": {
+    "written": false,
+    "path": null,
+    "error": null
+  },
+  "errors": [
+    "Current tester execution plan differs from open cycle"
+  ],
+  "preseal_recovery": {
+    "action": "hold_and_reconcile",
+    "retry_safe": false,
+    "transition_authorized": false,
+    "diagnostic_error": "Current tester execution plan differs from open cycle"
+  },
+  "delivery_diagnostic": {
+    "code": "tester_delivery_invalid",
+    "artifact_slot": "pre_test_report",
+    "expected_ref": ".agents/orchestration/runtime/wf-demo-1-evidence/pre-test-report.md",
+    "expected_cycle_token": "pre-9d00e9c376c94da58433e3fefa304841",
+    "observed_cycle_token": "pre-9d00e9c376c94da58433e3fefa304841",
+    "expected_constraint": "The report and all required dependencies pass the existing stage validator.",
+    "action": "Inspect the validator detail and current cycle; use existing correction or recovery only if independently eligible.",
+    "retry_type": "same_cycle_evidence_or_guarded_recovery",
+    "retry_safe": false,
+    "transition_authorized": false,
+    "detail": "Current tester execution plan differs from open cycle"
+  },
+  "validation_diagnostic": {
+    "code": "candidate_stage_evidence_invalid",
+    "operation": "tester-close",
+    "field": null,
+    "expected": "Canonical report, manifest, input dependencies and actual return must agree with the exact stage/cycle.",
+    "observed": "Current tester execution plan differs from open cycle",
+    "current_state": "PRE_IMPLEMENT_TESTING",
+    "action": "inspect_current_stage_evidence",
+    "next_step": "Inspect the named evidence and current claim. Correct only under existing artifact authority or use the supported recovery route.",
+    "retry_type": "inspect_then_reconcile",
+    "retry_safe": false,
+    "transition_authorized": false
+  }
+}
+
+======================================================================
+FAIL: test_p2_v014_zero_obligation_plan_still_records_one_tester_attempt_control (test_tester_stage.PreUnitVectorTests.test_p2_v014_zero_obligation_plan_still_records_one_tester_attempt_control)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1574, in test_p2_v014_zero_obligation_plan_still_records_one_tester_attempt_control
+    self.close_unit()
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1456, in close_unit
+    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+AssertionError: 1 != 0 : {
+  "action": "close",
+  "delivered": false,
+  "stage_return": {
+    "workflow_id": "wf-demo-1",
+    "state": "PRE_IMPLEMENT_TESTING",
+    "monitored": true,
+    "cycle_token": "pre-9d00e9c376c94da58433e3fefa304841",
+    "token_source": "runtime",
+    "report": {
+      "json_path": null,
+      "json_token": null,
+      "md_path": "C:\\Users\\leope\\AppData\\Local\\Temp\\core-stage-rqm1ater\\.agents\\orchestration\\runtime\\wf-demo-1-evidence\\pre-test-report.md",
+      "md_token": "pre-9d00e9c376c94da58433e3fefa304841",
+      "delivered_by": "pre-test-report.md"
+    },
+    "sidecar": {
+      "path": null,
+      "cycle_token": null,
+      "phase": null,
+      "updated_at": null,
+      "age_minutes": null,
+      "fresh": null
+    },
+    "budget": {
+      "default_slo_minutes": 30,
+      "recorded_slo_minutes": 30,
+      "effective_slo_minutes": 30,
+      "wait_budget_minutes": 30,
+      "hard_cap_minutes": 60
+    },
+    "waited_minutes": 0.0,
+    "verdict": "delivered",
+    "recommendation": "proceed: apply the normal report and transition guards to the delivered report",
+    "warnings": [],
+    "errors": []
+  },
+  "stage_clock": {
+    "workflow_id": "wf-demo-1",
+    "state": "PRE_IMPLEMENT_TESTING",
+    "monitored": true,
+    "start_source": "stage_clock",
+    "started_at": "2026-12-20T15:11:54+00:00",
+    "elapsed_minutes": 0.0,
+    "default_slo_minutes": 30,
+    "recorded_slo_minutes": 30,
+    "effective_slo_minutes": 30,
+    "status": "within_slo",
+    "recommendation": "none: stage is within its wall-clock SLO",
+    "warnings": [],
+    "errors": []
+  },
+  "runtime_updated": false,
+  "telemetry": {
+    "written": false,
+    "path": null,
+    "error": null
+  },
+  "errors": [
+    "Current tester execution plan differs from open cycle"
+  ],
+  "preseal_recovery": {
+    "action": "hold_and_reconcile",
+    "retry_safe": false,
+    "transition_authorized": false,
+    "diagnostic_error": "Current tester execution plan differs from open cycle"
+  },
+  "delivery_diagnostic": {
+    "code": "tester_delivery_invalid",
+    "artifact_slot": "pre_test_report",
+    "expected_ref": ".agents/orchestration/runtime/wf-demo-1-evidence/pre-test-report.md",
+    "expected_cycle_token": "pre-9d00e9c376c94da58433e3fefa304841",
+    "observed_cycle_token": "pre-9d00e9c376c94da58433e3fefa304841",
+    "expected_constraint": "The report and all required dependencies pass the existing stage validator.",
+    "action": "Inspect the validator detail and current cycle; use existing correction or recovery only if independently eligible.",
+    "retry_type": "same_cycle_evidence_or_guarded_recovery",
+    "retry_safe": false,
+    "transition_authorized": false,
+    "detail": "Current tester execution plan differs from open cycle"
+  },
+  "validation_diagnostic": {
+    "code": "candidate_stage_evidence_invalid",
+    "operation": "tester-close",
+    "field": null,
+    "expected": "Canonical report, manifest, input dependencies and actual return must agree with the exact stage/cycle.",
+    "observed": "Current tester execution plan differs from open cycle",
+    "current_state": "PRE_IMPLEMENT_TESTING",
+    "action": "inspect_current_stage_evidence",
+    "next_step": "Inspect the named evidence and current claim. Correct only under existing artifact authority or use the supported recovery route.",
+    "retry_type": "inspect_then_reconcile",
+    "retry_safe": false,
+    "transition_authorized": false
+  }
+}
+
+----------------------------------------------------------------------
+Ran 8 tests in 114.611s
+
+FAILED (failures=7, errors=1)
+exit=1

@@ -1,0 +1,246 @@
+cwd=F:\CodeSource\self_agents-sessionless-p2 head=f51627e tree=48e2143cc71db17746e75c2da7865a8f733f9653
+python=Python 3.12.10 exe=C:\Users\leope\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe
+status:
+ M .agents/plans/2026-12-20-sessionless-phase2/progress.md
+ M .agents/plans/2026-12-20-sessionless-phase2/verification-plan.md
+ M .agents/tests/test_knowledge_activation.py
+ M .agents/tests/test_knowledge_bootstrap.py
+ M .agents/tests/test_knowledge_candidate_integration.py
+ M .agents/tests/test_knowledge_core.py
+ M .agents/tests/test_knowledge_core_task_guard.mjs
+ M .agents/tests/test_knowledge_default_activation.py
+ M .agents/tests/test_knowledge_recovery.py
+ M .agents/tests/test_knowledge_worktree.py
+ M .agents/tests/test_tester_stage.py
+ M .omp/config.yml
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-003-A02-baseline.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-004-A02-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-005-A03-A13-baseline.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-006-A03-pre.log
+worktree-diff-sha256(tests)=d3f86f42ef5478febb810a6fde441c4eba619524ee695bc3d0bf706d75a42442
+env PYTHON=python node=v22.22.0
+$ node --test '--test-name-pattern=^p1-v00[247]:|^VP-022' .agents/tests/test_knowledge_core_task_guard.mjs
+TAP version 13
+# Subtest: VP-022 native lifecycle replay preserves terminal evidence
+ok 1 - VP-022 native lifecycle replay preserves terminal evidence
+  ---
+  duration_ms: 112002.728
+  type: 'test'
+  ...
+# Subtest: p1-v004: adapter interrupted consent confirms, declines, headless and replays
+    # Subtest: Windows real orphaned-child observation
+    ok 1 - Windows real orphaned-child observation
+      ---
+      duration_ms: 6827.6953
+      type: 'test'
+      ...
+    1..1
+ok 2 - p1-v004: adapter interrupted consent confirms, declines, headless and replays
+  ---
+  duration_ms: 35151.1731
+  type: 'test'
+  ...
+# Subtest: VP-022 veto: synchronous admission veto after durable claim records positive no-start evidence
+ok 3 - VP-022 veto: synchronous admission veto after durable claim records positive no-start evidence
+  ---
+  duration_ms: 8375.6173
+  type: 'test'
+  ...
+# Subtest: VP-022 stale lock: held publication guard refuses native start without fallback; released start, writer receipt and terminal link exactly
+ok 4 - VP-022 stale lock: held publication guard refuses native start without fallback; released start, writer receipt and terminal link exactly
+  ---
+  duration_ms: 14211.3814
+  type: 'test'
+  ...
+# Subtest: p1-v002: wrong role, out-of-scope write and unmarked writer are denied with a remedy
+ok 5 - p1-v002: wrong role, out-of-scope write and unmarked writer are denied with a remedy
+  ---
+  duration_ms: 9.5049
+  type: 'test'
+  ...
+# Subtest: p1-v002: non-main host bridge entrypoints and knowledge_operations imports are denied with a remedy
+ok 6 - p1-v002: non-main host bridge entrypoints and knowledge_operations imports are denied with a remedy
+  ---
+  duration_ms: 8.6968
+  type: 'test'
+  ...
+# Subtest: p1-v004: unknown callbacks and substituted attempts cannot fabricate terminal acceptance
+ok 7 - p1-v004: unknown callbacks and substituted attempts cannot fabricate terminal acceptance
+  ---
+  duration_ms: 8.4761
+  type: 'test'
+  ...
+# Subtest: VP-022 pilot retired: the registered gate exposes no native pilot arm tool and keeps the generic host operations
+not ok 8 - VP-022 pilot retired: the registered gate exposes no native pilot arm tool and keeps the generic host operations
+  ---
+  duration_ms: 2297.8423
+  type: 'test'
+  location: 'F:\\CodeSource\\self_agents-sessionless-p2\\.agents\\tests\\test_knowledge_core_task_guard.mjs:1023:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    the native pilot arm tool must not be registered in v6
+    
+    true !== false
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: false
+  actual: true
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///F:/CodeSource/self_agents-sessionless-p2/.agents/tests/test_knowledge_core_task_guard.mjs:1025:10)
+    process.processTicksAndRejections (node:internal/process/task_queues:105:5)
+    async Test.run (node:internal/test_runner/test:1054:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+# Subtest: p1-v004: a substituted parent marker survives the terminal callback unchanged and writes no terminal record
+ok 9 - p1-v004: a substituted parent marker survives the terminal callback unchanged and writes no terminal record
+  ---
+  duration_ms: 13378.7265
+  type: 'test'
+  ...
+# Subtest: p1-v007: core guard exposes attempt lifecycle without session bind, release or detach authority
+ok 10 - p1-v007: core guard exposes attempt lifecycle without session bind, release or detach authority
+  ---
+  duration_ms: 0.1973
+  type: 'test'
+  ...
+# Subtest: VP-022 mismatched identity: conflicting lifecycle events preserve native records
+ok 11 - VP-022 mismatched identity: conflicting lifecycle events preserve native records
+  ---
+  duration_ms: 11798.1232
+  type: 'test'
+  ...
+# Subtest: VP-022 nested: native started parent permits scoped nested delegation and records a delegated-writer receipt
+ok 12 - VP-022 nested: native started parent permits scoped nested delegation and records a delegated-writer receipt
+  ---
+  duration_ms: 11244.8823
+  type: 'test'
+  ...
+# Subtest: VP-022 nested: ordinary implementer nested task and spawn remain admitted for none and support artifacts
+ok 13 - VP-022 nested: ordinary implementer nested task and spawn remain admitted for none and support artifacts
+  ---
+  duration_ms: 8946.3434
+  type: 'test'
+  ...
+# Subtest: VP-022 tester allocation PRE_IMPLEMENT_TESTING: ordinary native lifecycle grants only its phase allocation
+ok 14 - VP-022 tester allocation PRE_IMPLEMENT_TESTING: ordinary native lifecycle grants only its phase allocation
+  ---
+  duration_ms: 107406.4559
+  type: 'test'
+  ...
+# Subtest: VP-022 tester allocation TESTING: ordinary native lifecycle grants only its phase allocation
+ok 15 - VP-022 tester allocation TESTING: ordinary native lifecycle grants only its phase allocation
+  ---
+  duration_ms: 108191.2495
+  type: 'test'
+  ...
+# Subtest: VP-022 tester allocation: rejects repinned malformed and expanded allocations
+ok 16 - VP-022 tester allocation: rejects repinned malformed and expanded allocations
+  ---
+  duration_ms: 11431.4524
+  type: 'test'
+  ...
+# Subtest: VP-022 tester allocation: Python producer and historical reader replay exact v1 and v2 pins
+ok 17 - VP-022 tester allocation: Python producer and historical reader replay exact v1 and v2 pins
+  ---
+  duration_ms: 345.4736
+  type: 'test'
+  ...
+# Subtest: VP-022 tester cycle PRE_IMPLEMENT_TESTING: tokenless unprofiled v1 tester refuses claim before durable publication
+ok 18 - VP-022 tester cycle PRE_IMPLEMENT_TESTING: tokenless unprofiled v1 tester refuses claim before durable publication
+  ---
+  duration_ms: 104028.0135
+  type: 'test'
+  ...
+# Subtest: VP-022 tester cycle TESTING: tokenless unprofiled v1 tester refuses claim before durable publication
+ok 19 - VP-022 tester cycle TESTING: tokenless unprofiled v1 tester refuses claim before durable publication
+  ---
+  duration_ms: 104403.9456
+  type: 'test'
+  ...
+1..19
+# tests 20
+# suites 0
+# pass 19
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 660392.326
+exit=1
+$ python -m unittest discover -s .agents/tests -p 'test_tester_stage.py' -k 'ActiveV6OwnershipTests' -v
+test_unenrolled_delivery_cannot_open_or_close (test_tester_stage.ActiveV6OwnershipTests.test_unenrolled_delivery_cannot_open_or_close) ... ok
+test_vp002_close_refuses_a_substituted_cycle_token_and_never_delivers (test_tester_stage.ActiveV6OwnershipTests.test_vp002_close_refuses_a_substituted_cycle_token_and_never_delivers)
+VP-002 / PRE-O-003 (cycle pin retained from the retired correction lifecycle suite): ... ok
+test_vp002_retired_s_tester_retirement_surface_is_absent (test_tester_stage.ActiveV6OwnershipTests.test_vp002_retired_s_tester_retirement_surface_is_absent)
+VP-002 / REQ-001: S tester retirement (abandon) is not part of v6 tester_stage. ... 
+  test_vp002_retired_s_tester_retirement_surface_is_absent (test_tester_stage.ActiveV6OwnershipTests.test_vp002_retired_s_tester_retirement_surface_is_absent) (symbol='abandon_candidate')
+VP-002 / REQ-001: S tester retirement (abandon) is not part of v6 tester_stage. ... FAIL
+  test_vp002_retired_s_tester_retirement_surface_is_absent (test_tester_stage.ActiveV6OwnershipTests.test_vp002_retired_s_tester_retirement_surface_is_absent) (symbol='abandon_stage')
+VP-002 / REQ-001: S tester retirement (abandon) is not part of v6 tester_stage. ... FAIL
+  test_vp002_retired_s_tester_retirement_surface_is_absent (test_tester_stage.ActiveV6OwnershipTests.test_vp002_retired_s_tester_retirement_surface_is_absent) (symbol='validate_abandonments')
+VP-002 / REQ-001: S tester retirement (abandon) is not part of v6 tester_stage. ... FAIL
+  test_vp002_retired_s_tester_retirement_surface_is_absent (test_tester_stage.ActiveV6OwnershipTests.test_vp002_retired_s_tester_retirement_surface_is_absent) (symbol='s_profile')
+VP-002 / REQ-001: S tester retirement (abandon) is not part of v6 tester_stage. ... FAIL
+test_vp002_retired_s_tester_retirement_surface_is_absent (test_tester_stage.ActiveV6OwnershipTests.test_vp002_retired_s_tester_retirement_surface_is_absent)
+VP-002 / REQ-001: S tester retirement (abandon) is not part of v6 tester_stage. ... FAIL
+
+======================================================================
+FAIL: test_vp002_retired_s_tester_retirement_surface_is_absent (test_tester_stage.ActiveV6OwnershipTests.test_vp002_retired_s_tester_retirement_surface_is_absent) (symbol='abandon_candidate')
+VP-002 / REQ-001: S tester retirement (abandon) is not part of v6 tester_stage.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1071, in test_vp002_retired_s_tester_retirement_surface_is_absent
+    self.assertFalse(hasattr(tester_stage, name), name + " must be retired from tester_stage")
+AssertionError: True is not false : abandon_candidate must be retired from tester_stage
+
+======================================================================
+FAIL: test_vp002_retired_s_tester_retirement_surface_is_absent (test_tester_stage.ActiveV6OwnershipTests.test_vp002_retired_s_tester_retirement_surface_is_absent) (symbol='abandon_stage')
+VP-002 / REQ-001: S tester retirement (abandon) is not part of v6 tester_stage.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1071, in test_vp002_retired_s_tester_retirement_surface_is_absent
+    self.assertFalse(hasattr(tester_stage, name), name + " must be retired from tester_stage")
+AssertionError: True is not false : abandon_stage must be retired from tester_stage
+
+======================================================================
+FAIL: test_vp002_retired_s_tester_retirement_surface_is_absent (test_tester_stage.ActiveV6OwnershipTests.test_vp002_retired_s_tester_retirement_surface_is_absent) (symbol='validate_abandonments')
+VP-002 / REQ-001: S tester retirement (abandon) is not part of v6 tester_stage.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1071, in test_vp002_retired_s_tester_retirement_surface_is_absent
+    self.assertFalse(hasattr(tester_stage, name), name + " must be retired from tester_stage")
+AssertionError: True is not false : validate_abandonments must be retired from tester_stage
+
+======================================================================
+FAIL: test_vp002_retired_s_tester_retirement_surface_is_absent (test_tester_stage.ActiveV6OwnershipTests.test_vp002_retired_s_tester_retirement_surface_is_absent) (symbol='s_profile')
+VP-002 / REQ-001: S tester retirement (abandon) is not part of v6 tester_stage.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1071, in test_vp002_retired_s_tester_retirement_surface_is_absent
+    self.assertFalse(hasattr(tester_stage, name), name + " must be retired from tester_stage")
+AssertionError: True is not false : s_profile must be retired from tester_stage
+
+======================================================================
+FAIL: test_vp002_retired_s_tester_retirement_surface_is_absent (test_tester_stage.ActiveV6OwnershipTests.test_vp002_retired_s_tester_retirement_surface_is_absent)
+VP-002 / REQ-001: S tester retirement (abandon) is not part of v6 tester_stage.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_tester_stage.py", line 1073, in test_vp002_retired_s_tester_retirement_surface_is_absent
+    self.assertNotEqual(result.returncode, 0, "tester_stage must not offer the retired abandon action")
+AssertionError: 0 == 0 : tester_stage must not offer the retired abandon action
+
+----------------------------------------------------------------------
+Ran 3 tests in 89.545s
+
+FAILED (failures=5)
+exit=1
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_worktree.py' -k 'test_require_parent_idle_is_per_workflow' -v
+test_require_parent_idle_is_per_workflow (test_knowledge_worktree.WorktreeLeaseTests.test_require_parent_idle_is_per_workflow) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.061s
+
+OK
+exit=0

@@ -1,0 +1,158 @@
+# job=unit step=30 name=Test tester stage open/close/summary script
+# run:
+python -m unittest discover -s .agents/tests -p "test_tester_stage.py" -v
+# ---
+test_unenrolled_delivery_cannot_open_or_close (test_tester_stage.ActiveV6OwnershipTests.test_unenrolled_delivery_cannot_open_or_close) ... ok
+test_vp002_close_refuses_a_substituted_cycle_token_and_never_delivers (test_tester_stage.ActiveV6OwnershipTests.test_vp002_close_refuses_a_substituted_cycle_token_and_never_delivers)
+VP-002 / PRE-O-003 (cycle pin retained from the retired correction lifecycle suite): ... ok
+test_vp002_retired_s_tester_retirement_surface_is_absent (test_tester_stage.ActiveV6OwnershipTests.test_vp002_retired_s_tester_retirement_surface_is_absent)
+VP-002 / REQ-001: S tester retirement (abandon) is not part of v6 tester_stage. ... ok
+test_close_without_a_recorded_attempt_is_refused (test_tester_stage.CloseTests.test_close_without_a_recorded_attempt_is_refused) ... ok
+test_vp003_vp004_close_matches_checker_verdicts_and_never_claims_acceptance (test_tester_stage.CloseTests.test_vp003_vp004_close_matches_checker_verdicts_and_never_claims_acceptance) ... ok
+test_commit_candidate_downgrade_refusal_removes_staged (test_tester_stage.CommitCandidateRefusalTests.test_commit_candidate_downgrade_refusal_removes_staged) ... ok
+test_commit_candidate_mismatched_host_stage_refuses_and_removes_staged (test_tester_stage.CommitCandidateRefusalTests.test_commit_candidate_mismatched_host_stage_refuses_and_removes_staged) ... ok
+test_commit_candidate_missing_host_stage_refuses_and_removes_staged (test_tester_stage.CommitCandidateRefusalTests.test_commit_candidate_missing_host_stage_refuses_and_removes_staged) ... ok
+test_cr002_hosted_success_and_authorization_refusals (test_tester_stage.HostBoundaryTests.test_cr002_hosted_success_and_authorization_refusals) ... ok
+test_cr002_standalone_and_import_refusals_preserve_runtime (test_tester_stage.HostBoundaryTests.test_cr002_standalone_and_import_refusals_preserve_runtime) ... 
+  test_cr002_standalone_and_import_refusals_preserve_runtime (test_tester_stage.HostBoundaryTests.test_cr002_standalone_and_import_refusals_preserve_runtime) (action='abandon', invocation='import') ... ERROR
+usage: python.exe -m unittest [-h] {open,close,summary} ...
+python.exe -m unittest: error: argument action: invalid choice: 'abandon' (choose from open, close, summary)
+  test_cr002_standalone_and_import_refusals_preserve_runtime (test_tester_stage.HostBoundaryTests.test_cr002_standalone_and_import_refusals_preserve_runtime) (action='abandon', invocation='handler') ... ERROR
+  test_cr002_standalone_and_import_refusals_preserve_runtime (test_tester_stage.HostBoundaryTests.test_cr002_standalone_and_import_refusals_preserve_runtime) (action='abandon', invocation='standalone') ... ERROR
+test_cr002_summary_and_non_v6_keep_existing_validation (test_tester_stage.HostBoundaryTests.test_cr002_summary_and_non_v6_keep_existing_validation) ... ok
+test_v6_core_micro_reasons (test_tester_stage.MicroTierReasonsTests.test_v6_core_micro_reasons) ... ok
+test_cr003_failed_state_replace_commits_nothing (test_tester_stage.OpenTests.test_cr003_failed_state_replace_commits_nothing) ... ok
+test_cr004_non_json_or_non_object_plan_is_not_dispatchable (test_tester_stage.OpenTests.test_cr004_non_json_or_non_object_plan_is_not_dispatchable) ... ok
+test_pre_open_fixture_o2 (test_tester_stage.OpenTests.test_pre_open_fixture_o2) ... ok
+test_pre_open_refuses_testing_only_arguments (test_tester_stage.OpenTests.test_pre_open_refuses_testing_only_arguments) ... ok
+test_vp001_omitted_report_uses_state_implementation_report (test_tester_stage.OpenTests.test_vp001_omitted_report_uses_state_implementation_report) ... ok
+test_vp001_open_testing_fixture_o1 (test_tester_stage.OpenTests.test_vp001_open_testing_fixture_o1) ... ok
+test_vp001_report_path_rule_and_missing_report (test_tester_stage.OpenTests.test_vp001_report_path_rule_and_missing_report) ... ok
+test_vp002_open_refuses_invalid_state_without_side_effects (test_tester_stage.OpenTests.test_vp002_open_refuses_invalid_state_without_side_effects) ... ok
+test_vp003_hub_state_never_hides_an_unrelated_approval_refusal (test_tester_stage.OpenTests.test_vp003_hub_state_never_hides_an_unrelated_approval_refusal) ... ok
+test_vp003_valid_hub_records_and_supersession_chain_keep_single_open_semantics (test_tester_stage.OpenTests.test_vp003_valid_hub_records_and_supersession_chain_keep_single_open_semantics) ... ok
+test_vp003_validator_reported_hub_entry_is_withdrawn_then_single_open_succeeds (test_tester_stage.OpenTests.test_vp003_validator_reported_hub_entry_is_withdrawn_then_single_open_succeeds) ... ok
+test_vp003_withdrawal_never_hides_dual_key_result_errors (test_tester_stage.OpenTests.test_vp003_withdrawal_never_hides_dual_key_result_errors) ... ok
+test_vp007_draft_and_unresolved_plans_are_not_dispatchable (test_tester_stage.OpenTests.test_vp007_draft_and_unresolved_plans_are_not_dispatchable) ... ok
+test_vp008_each_micro_violation_is_refused_with_exactly_its_reasons (test_tester_stage.OpenTests.test_vp008_each_micro_violation_is_refused_with_exactly_its_reasons) ... ok
+test_vp008_micro_claim_on_the_core_fixture_has_only_the_unverified_knowledge_reason (test_tester_stage.OpenTests.test_vp008_micro_claim_on_the_core_fixture_has_only_the_unverified_knowledge_reason) ... ok
+test_summary_for_one_workflow_and_unusual_inputs (test_tester_stage.SummaryTests.test_summary_for_one_workflow_and_unusual_inputs) ... ok
+test_unprofiled_attempt_record_carries_no_retry_accounting (test_tester_stage.SummaryTests.test_unprofiled_attempt_record_carries_no_retry_accounting) ... ok
+test_vp006_summary_fixture_s1 (test_tester_stage.SummaryTests.test_vp006_summary_fixture_s1) ... ok
+test_interruption_flags (test_tester_stage.TelemetryTests.test_interruption_flags) ... ok
+test_vp005_one_record_per_attempt_with_unknowns_null (test_tester_stage.TelemetryTests.test_vp005_one_record_per_attempt_with_unknowns_null) ... ok
+test_vp005_unwritable_metrics_path_does_not_change_the_verdict (test_tester_stage.TelemetryTests.test_vp005_unwritable_metrics_path_does_not_change_the_verdict) ... ok
+test_vp006_redispatch_appends_and_marks_superseded_attempt (test_tester_stage.TelemetryTests.test_vp006_redispatch_appends_and_marks_superseded_attempt) ... ok
+test_interruption_values_are_parsed (test_tester_stage.TelemetryUsageTests.test_interruption_values_are_parsed) ... ok
+test_vp005_usage_json_records_only_supplied_values (test_tester_stage.TelemetryUsageTests.test_vp005_usage_json_records_only_supplied_values) ... ok
+test_cr002_close_after_reconcile_snapshot_integrate_succeeds (inventory_cr010_vectors.TesterStageReconcileGateTests.test_cr002_close_after_reconcile_snapshot_integrate_succeeds) ... ok
+test_cr002_unreconciled_attempt_refuses_tester_stage_changes_without_mutation (inventory_cr010_vectors.TesterStageReconcileGateTests.test_cr002_unreconciled_attempt_refuses_tester_stage_changes_without_mutation) ... ok
+
+======================================================================
+ERROR: test_cr002_standalone_and_import_refusals_preserve_runtime (test_tester_stage.HostBoundaryTests.test_cr002_standalone_and_import_refusals_preserve_runtime) (action='abandon', invocation='import')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 1943, in _parse_known_args2
+    namespace, args = self._parse_known_args(args, namespace, intermixed)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 2165, in _parse_known_args
+    positionals_end_index = consume_positionals(start_index)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 2141, in consume_positionals
+    take_action(action, args)
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 2003, in take_action
+    argument_values = self._get_values(action, argument_strings)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 2523, in _get_values
+    self._check_value(action, value[0])
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 2573, in _check_value
+    raise ArgumentError(action, msg % args)
+argparse.ArgumentError: argument action: invalid choice: 'abandon' (choose from open, close, summary)
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\tmp\p2\ci-A\.agents\tests\test_tester_stage.py", line 1141, in test_cr002_standalone_and_import_refusals_preserve_runtime
+    code = tester_stage.main(argv)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\tmp\p2\ci-A\.agents\scripts\tester_stage.py", line 1283, in main
+    args = build_parser().parse_args(argv)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 1904, in parse_args
+    args, argv = self.parse_known_args(args, namespace)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 1914, in parse_known_args
+    return self._parse_known_args2(args, namespace, intermixed=False)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 1945, in _parse_known_args2
+    self.error(str(err))
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 2650, in error
+    self.exit(2, _('%(prog)s: error: %(message)s\n') % args)
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 2637, in exit
+    _sys.exit(status)
+SystemExit: 2
+
+======================================================================
+ERROR: test_cr002_standalone_and_import_refusals_preserve_runtime (test_tester_stage.HostBoundaryTests.test_cr002_standalone_and_import_refusals_preserve_runtime) (action='abandon', invocation='handler')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 1943, in _parse_known_args2
+    namespace, args = self._parse_known_args(args, namespace, intermixed)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 2165, in _parse_known_args
+    positionals_end_index = consume_positionals(start_index)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 2141, in consume_positionals
+    take_action(action, args)
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 2003, in take_action
+    argument_values = self._get_values(action, argument_strings)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 2523, in _get_values
+    self._check_value(action, value[0])
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 2573, in _check_value
+    raise ArgumentError(action, msg % args)
+argparse.ArgumentError: argument action: invalid choice: 'abandon' (choose from open, close, summary)
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\tmp\p2\ci-A\.agents\tests\test_tester_stage.py", line 1144, in test_cr002_standalone_and_import_refusals_preserve_runtime
+    parsed = tester_stage.build_parser().parse_args(argv)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 1904, in parse_args
+    args, argv = self.parse_known_args(args, namespace)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 1914, in parse_known_args
+    return self._parse_known_args2(args, namespace, intermixed=False)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 1945, in _parse_known_args2
+    self.error(str(err))
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 2650, in error
+    self.exit(2, _('%(prog)s: error: %(message)s\n') % args)
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\argparse.py", line 2637, in exit
+    _sys.exit(status)
+SystemExit: 2
+
+======================================================================
+ERROR: test_cr002_standalone_and_import_refusals_preserve_runtime (test_tester_stage.HostBoundaryTests.test_cr002_standalone_and_import_refusals_preserve_runtime) (action='abandon', invocation='standalone')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\tmp\p2\ci-A\.agents\tests\test_tester_stage.py", line 1154, in test_cr002_standalone_and_import_refusals_preserve_runtime
+    output = json.loads(text)
+             ^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\json\__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\json\decoder.py", line 338, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\json\decoder.py", line 356, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+
+----------------------------------------------------------------------
+Ran 38 tests in 315.967s
+
+FAILED (errors=3)
+
+# exit=1

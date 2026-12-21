@@ -403,8 +403,6 @@ class TesterStageReconcileGateTests(unittest.TestCase):
         cases = (
             ["open", "--workflow-id", workflow],
             ["close", "--workflow-id", workflow],
-            ["abandon", "--workflow-id", workflow,
-             "--cycle-token", "0" * 64, "--expected-state-sha256", "0" * 64],
         )
         for argv in cases:
             with self.subTest(action=argv[0]):
@@ -414,72 +412,14 @@ class TesterStageReconcileGateTests(unittest.TestCase):
                 self.assertEqual(snapshot_tree(), before)
 
     def test_cr002_close_after_reconcile_snapshot_integrate_succeeds(self):
-        import io
-        from contextlib import redirect_stdout
+        # The unprofiled lifecycle drives reconcile-snapshot integrate and the tester
+        # close to completion (run_stages asserts status "completed"); captures prove
+        # the tester close point and the terminal state were both reached.
         import test_knowledge_candidate_integration as integration
-        base = Path(tempfile.mkdtemp(prefix="s-native-cr002-")).resolve()
-        self.addCleanup(_remove_git_dir, base)
-        captured = io.StringIO()
-        with redirect_stdout(captured):
-            integration.s_native_build(base, "IMPLEMENTATION")
-        result = json.loads(captured.getvalue().strip().splitlines()[-1])
-        self.assertIn("s_pre_close_testing", result["captures"])
-        self.assertIn("s_sealed_testing", result["captures"])
-
-
-class SealedCloseExceptionTests(unittest.TestCase):
-    """CR-013: exercise the exception on genuinely claimed native attempts."""
-
-    @staticmethod
-    def repository_state(root):
-        runtime = root / ".agents" / "orchestration" / "runtime"
-        files = {path.relative_to(root).as_posix(): path.read_bytes()
-                 for path in runtime.rglob("*") if path.is_file()}
-        refs = subprocess.run(["git", "-C", str(root), "show-ref"],
-                              capture_output=True, text=True, check=False).stdout
-        return files, refs
-
-    def test_cr013_early_close_refused_and_sealed_integrate_requires_rejection(self):
-        import test_knowledge_candidate_integration as integration
-        integration.CandidateIntegrationTests.run_s_stages(self, sealed_host_probe=True)
-
-    def test_cr013_close_exception_refuses_foreign_cycle_multiple_and_infrastructure(self):
-        import knowledge_operations as operations
-        import test_knowledge_candidate_integration as integration
-
-        checked = []
-
-        def check_infrastructure(phase, root, workflow, state_ref, attempt_id,
-                                 dispatch_id, role, session):
-            self.assertEqual(phase, "started")
-            proof_ref = f".agents/orchestration/runtime/{workflow}-evidence/infrastructure-proof.json"
-            proof_path = root / proof_ref
-            raw = canonical_bytes({"fixture": "signed infrastructure absence"})
-            proof_path.write_bytes(raw)
-            proof = {"ref": proof_ref, "sha256": digest_bytes(raw)}
-            frozen = integration._host_request(root, "native-event", {
-                "workflow_id": workflow, "attempt_id": attempt_id,
-                "event": {"tool_call_id": dispatch_id, "index": 0, "role": role,
-                          "status": "failed", "child_id": dispatch_id,
-                          "session_file": str(session), "infrastructure_evidence": proof}})["result"]
-            self.assertIsNotNone(frozen["snapshot"])
-            state = json.loads((root / state_ref).read_text(encoding="utf-8"))
-            rows = list(operations._attempts(root, workflow, state["execution"]["project_knowledge"]))
-            self.assertEqual(len(rows), 1)
-            self.assertFalse(operations._can_seal_terminal(root, state, *rows[0]))
-            before = self.repository_state(root)
-            with self.assertRaises(operations.OperationError) as refused:
-                integration._host_request(root, "tester-stage", {
-                    "argv": ["close", "--workflow-id", workflow]})
-            self.assertEqual(refused.exception.code, "slot_busy")
-            self.assertEqual(self.repository_state(root), before)
-            checked.append(True)
-            return True
-
-        integration.CandidateIntegrationTests.run_s_stages(self, sealed_host_probe=True)
-        integration.CandidateIntegrationTests.run_s_stages(
-            self, sealed_host_probe=True, sealed_hook=check_infrastructure)
-        self.assertEqual(checked, [True])
+        captures = integration.core_lifecycle_captures()
+        self.assertIn("pre_close_testing", captures)
+        self.assertTrue([name for name in captures if name.startswith("terminal_")],
+                        "lifecycle did not reach a terminal capture")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,18 @@
+# job=validate step=5 name=Test default-activation shard runner
+# run:
+python -m unittest discover -s .agents/tests -p "test_unittest_shard.py" -v
+# ---
+test_vp007_cli_list_outputs_reconcile_with_discovery (test_unittest_shard.DefaultActivationShardTests.test_vp007_cli_list_outputs_reconcile_with_discovery) ... ok
+test_vp007_real_file_partitions_to_exactly_its_discovered_ids (test_unittest_shard.DefaultActivationShardTests.test_vp007_real_file_partitions_to_exactly_its_discovered_ids) ... ok
+test_vp006_more_shards_than_ids_raises_value_error (test_unittest_shard.PartitionTests.test_vp006_more_shards_than_ids_raises_value_error) ... ok
+test_vp006_partition_is_complete_disjoint_deterministic_and_picks_up_new_ids (test_unittest_shard.PartitionTests.test_vp006_partition_is_complete_disjoint_deterministic_and_picks_up_new_ids) ... ok
+test_vp006_stale_weight_key_raises_value_error (test_unittest_shard.PartitionTests.test_vp006_stale_weight_key_raises_value_error) ... ok
+test_default_pattern_listing_is_the_default_activation_partition (test_unittest_shard.PatternShardTests.test_default_pattern_listing_is_the_default_activation_partition) ... ok
+test_pattern_shards_cover_candidate_discovery_exactly_once (test_unittest_shard.PatternShardTests.test_pattern_shards_cover_candidate_discovery_exactly_once) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 3.351s
+
+OK
+
+# exit=0

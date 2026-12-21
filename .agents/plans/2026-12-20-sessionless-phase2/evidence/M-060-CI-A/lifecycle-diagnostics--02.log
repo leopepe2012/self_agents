@@ -1,0 +1,16 @@
+# job=lifecycle-diagnostics step=2 name=Test active-v6 tester ownership
+# run:
+PYTHONPATH=.agents/tests python -m unittest -v test_tester_stage.ActiveV6OwnershipTests
+# ---
+test_unenrolled_delivery_cannot_open_or_close (test_tester_stage.ActiveV6OwnershipTests.test_unenrolled_delivery_cannot_open_or_close) ... ok
+test_vp002_close_refuses_a_substituted_cycle_token_and_never_delivers (test_tester_stage.ActiveV6OwnershipTests.test_vp002_close_refuses_a_substituted_cycle_token_and_never_delivers)
+VP-002 / PRE-O-003 (cycle pin retained from the retired correction lifecycle suite): ... ok
+test_vp002_retired_s_tester_retirement_surface_is_absent (test_tester_stage.ActiveV6OwnershipTests.test_vp002_retired_s_tester_retirement_surface_is_absent)
+VP-002 / REQ-001: S tester retirement (abandon) is not part of v6 tester_stage. ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 59.030s
+
+OK
+
+# exit=0

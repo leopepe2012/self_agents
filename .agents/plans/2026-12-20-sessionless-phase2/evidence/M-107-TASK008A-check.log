@@ -1,0 +1,66 @@
+TASK-008 8A detecting check (parallel); HEAD 004d1f11a18c82025dc3d563f14975c69f50d827 + working tree
+compile exit=0
+## v006
+FAIL: test_p2_v006_cancel_requires_user_decision_and_reaches_cancelled_without_delivery (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v006_cancel_requires_user_decision_and_reaches_cancelled_without_delivery)
+check_knowledge_targets.CheckError: .agents/orchestration/runtime/wf-demo-1.json: $.execution.project_knowledge: Historical host cancellation differs from its published cancel record
+knowledge_operations.OperationError: .agents/orchestration/runtime/wf-demo-1.json: $.execution.project_knowledge: Historical host cancellation differs from its published cancel record
+AssertionError: Phase 2 behavior missing: 'cancel' refused with candidate_transition_invalid: .agents/orchestration/runtime/wf-demo-1.json: $.execution.project_knowledge: Historical host cancellation differs from its published cancel record
+Ran 8 tests in 276.578s
+FAILED (failures=1)
+## v018
+FAIL: test_p2_v018_grant_successor_and_cancel_reject_missing_consent_with_unchanged_counters (test_knowledge_recovery.SessionlessIntegratedDebtTests.test_p2_v018_grant_successor_and_cancel_reject_missing_consent_with_unchanged_counters)
+check_knowledge_targets.CheckError: .agents/orchestration/runtime/wf-demo-1.json: $.execution.project_knowledge: Historical host cancellation differs from its published cancel record
+knowledge_operations.OperationError: .agents/orchestration/runtime/wf-demo-1.json: $.execution.project_knowledge: Historical host cancellation differs from its published cancel record
+AssertionError: Phase 2 behavior missing: 'cancel' refused with candidate_transition_invalid: .agents/orchestration/runtime/wf-demo-1.json: $.execution.project_knowledge: Historical host cancellation differs from its published cancel record
+Ran 4 tests in 237.679s
+FAILED (failures=1)
+## da
+FAIL: test_active_early_cancellation_has_real_transition_lineage (test_knowledge_default_activation.DefaultActivationTests.test_active_early_cancellation_has_real_transition_lineage)
+check_knowledge_targets.CheckError: .agents/orchestration/runtime/activation-fixture.json: $.execution.project_knowledge: Historical host cancellation differs from its published cancel record
+knowledge_operations.OperationError: .agents/orchestration/runtime/activation-fixture.json: $.execution.project_knowledge: Historical host cancellation differs from its published cancel record
+AssertionError: cancel cancel must be admitted, refused with candidate_transition_invalid: .agents/orchestration/runtime/activation-fixture.json: $.execution.project_knowledge: Historical host cancellation differs from its published cancel 
+Ran 1 test in 6.556s
+FAILED (failures=1)
+## race
+FAIL: test_p2_v010_admission_before_cancel_retires_claim_fences_writer_and_late_start_is_evidence (test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_admission_before_cancel_retires_claim_fences_writer_and_late_start_is_e
+check_knowledge_targets.CheckError: Attempt 9d2e68cb5390e290f8207d5ca9cc0d29d1c9d1c3e2d63a4c2ee5ee5989c1faf1 has no native terminal; interrupt or reconcile it before cancelling
+knowledge_operations.OperationError: Attempt 9d2e68cb5390e290f8207d5ca9cc0d29d1c9d1c3e2d63a4c2ee5ee5989c1faf1 has no native terminal; interrupt or reconcile it before cancelling
+AssertionError: Phase 2 behavior missing: 'cancel' refused with cancel_live_attempt: Attempt 9d2e68cb5390e290f8207d5ca9cc0d29d1c9d1c3e2d63a4c2ee5ee5989c1faf1 has no native terminal; interrupt or reconcile it before cancelling
+FAIL: test_p2_v010_attributable_bootstrap_lock_recovers_then_cancels_and_cleans_controls (test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_attributable_bootstrap_lock_recovers_then_cancels_and_cleans_controls)
+check_knowledge_targets.CheckError: Attempt 9d2e68cb5390e290f8207d5ca9cc0d29d1c9d1c3e2d63a4c2ee5ee5989c1faf1 has no native terminal; interrupt or reconcile it before cancelling
+knowledge_operations.OperationError: Attempt 9d2e68cb5390e290f8207d5ca9cc0d29d1c9d1c3e2d63a4c2ee5ee5989c1faf1 has no native terminal; interrupt or reconcile it before cancelling
+AssertionError: Phase 2 behavior missing: 'cancel' refused with cancel_live_attempt: Attempt 9d2e68cb5390e290f8207d5ca9cc0d29d1c9d1c3e2d63a4c2ee5ee5989c1faf1 has no native terminal; interrupt or reconcile it before cancelling
+FAIL: test_p2_v010_cancel_before_admission_prevents_launch_and_needs_no_fence (test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_cancel_before_admission_prevents_launch_and_needs_no_fence)
+check_knowledge_targets.CheckError: Attempt 9d2e68cb5390e290f8207d5ca9cc0d29d1c9d1c3e2d63a4c2ee5ee5989c1faf1 has no native terminal; interrupt or reconcile it before cancelling
+knowledge_operations.OperationError: Attempt 9d2e68cb5390e290f8207d5ca9cc0d29d1c9d1c3e2d63a4c2ee5ee5989c1faf1 has no native terminal; interrupt or reconcile it before cancelling
+AssertionError: Phase 2 behavior missing: 'cancel' refused with cancel_live_attempt: Attempt 9d2e68cb5390e290f8207d5ca9cc0d29d1c9d1c3e2d63a4c2ee5ee5989c1faf1 has no native terminal; interrupt or reconcile it before cancelling
+FAIL: test_p2_v010_cancel_needs_no_policy_intent_or_approval (test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_cancel_needs_no_policy_intent_or_approval)
+check_knowledge_targets.CheckError: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Invalid canonical policy pointer
+knowledge_operations.OperationError: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Invalid canonical policy pointer
+AssertionError: Phase 2 behavior missing: 'cancel' refused with candidate_transition_invalid: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Invalid canonical policy pointer
+FAIL: test_p2_v010_cancel_with_live_writer_fences_replays_and_late_terminal_is_evidence_only (test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_cancel_with_live_writer_fences_replays_and_late_terminal_is_evidence_only)
+check_knowledge_targets.CheckError: Attempt 9d2e68cb5390e290f8207d5ca9cc0d29d1c9d1c3e2d63a4c2ee5ee5989c1faf1 has no native terminal; interrupt or reconcile it before cancelling
+knowledge_operations.OperationError: Attempt 9d2e68cb5390e290f8207d5ca9cc0d29d1c9d1c3e2d63a4c2ee5ee5989c1faf1 has no native terminal; interrupt or reconcile it before cancelling
+AssertionError: Phase 2 behavior missing: 'cancel' refused with cancel_live_attempt: Attempt 9d2e68cb5390e290f8207d5ca9cc0d29d1c9d1c3e2d63a4c2ee5ee5989c1faf1 has no native terminal; interrupt or reconcile it before cancelling
+FAIL: test_p2_v010_pending_plan_effect_happened_is_recorded_once_under_checkout_drift (test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_pending_plan_effect_happened_is_recorded_once_under_checkout_drift)
+knowledge_operations.OperationError: Reconcile the exact pending Git publication first
+AssertionError: Phase 2 behavior missing: 'cancel' refused with plan_publication_pending: Reconcile the exact pending Git publication first
+FAIL: test_p2_v010_pending_plan_effect_not_happened_is_cancelled_without_git_effect (test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_pending_plan_effect_not_happened_is_cancelled_without_git_effect)
+knowledge_operations.OperationError: Reconcile the exact pending Git publication first
+AssertionError: Phase 2 behavior missing: 'cancel' refused with plan_publication_pending: Reconcile the exact pending Git publication first
+FAIL: test_p2_v010_terminal_before_cancel_is_loaded_first_and_nothing_is_delivered (test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_terminal_before_cancel_is_loaded_first_and_nothing_is_delivered)
+check_knowledge_targets.CheckError: .agents/orchestration/runtime/wf-demo-1.json: $.execution.project_knowledge: Historical host cancellation differs from its published cancel record
+knowledge_operations.OperationError: .agents/orchestration/runtime/wf-demo-1.json: $.execution.project_knowledge: Historical host cancellation differs from its published cancel record
+AssertionError: Phase 2 behavior missing: 'cancel' refused with candidate_transition_invalid: .agents/orchestration/runtime/wf-demo-1.json: $.execution.project_knowledge: Historical host cancellation differs from its published cancel record
+Ran 8 tests in 157.827s
+FAILED (failures=8)
+## core
+Ran 59 tests in 13.312s
+OK
+## schema
+Ran 44 tests in 188.717s
+OK
+## validate_workflow_contracts
+Workflow contract validation passed: 4 workflows have consistent state models, transitions, approvals, and runtime templates.
+cold_read_bytes {"path":"selection","members":[".agents/orchestration/ORCHESTRATOR.md",".agents/orchestration/contracts/PLANNING_CONTRACT.md"],"total":59164,"baseline":64839,"delta":"-5675"}
+cold_read_bytes {"path":"fresh_v6","members":[".agents/orchestration/ORCHESTRATOR.md",".agents/orchestration/contracts/PLANNING_CONTRACT.md",".agents/orchestration/contracts/RUNTIME_CONTRACT.md",".agents/orchestration/contracts/DISPATCH_CONTRACT.md"],"total":218911,"baseline":302221,"delta":"-83310"}

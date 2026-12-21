@@ -1,0 +1,35 @@
+diff --git a/.agents/tests/test_tester_stage.py b/.agents/tests/test_tester_stage.py
+index b044cb5..e42c205 100644
+--- a/.agents/tests/test_tester_stage.py
++++ b/.agents/tests/test_tester_stage.py
+@@ -1413,9 +1413,19 @@ class PreUnitVectorTests(CoreStageFixture):
+     OTHER_FILE = ".agents/tests/fixtures/p2_pre_unit_other.txt"
+ 
+     def write_input(self, relative, text):
++        """Write a unit input into the workspace without moving the approved exact scope.
++
++        The armed boundary reconciles the live tree against the intent baseline, so any visible new file
++        is an unapproved actual path (knowledge_core.reconcile -> actual_path_unapproved). A unit input is
++        a test-owned byte source, not a delivery path: keep it Git-excluded (``.git/info/exclude``, as the
++        other fixtures do) so only its bytes, never its membership, are observable."""
+         path = self.root / relative
+         path.parent.mkdir(parents=True, exist_ok=True)
+         path.write_text(text, encoding="utf-8")
++        exclude = self.root / ".git/info/exclude"
++        exclude.parent.mkdir(parents=True, exist_ok=True)
++        with exclude.open("a", encoding="utf-8") as handle:
++            handle.write("/" + relative + "\n")
+ 
+     @staticmethod
+     def unit(unit_id, vectors, *, inputs=(), scope=(), required=True, selector="p2"):
+@@ -1456,7 +1466,9 @@ class PreUnitVectorTests(CoreStageFixture):
+         """A zero-obligation PRE plan in its final shape (rationale included) before the cycle is opened."""
+         plan = json.loads(self.plan_path().read_text(encoding="utf-8"))
+         plan["obligations"] = []
+-        plan["zero_obligation_rationale"] = "No PRE obligation: the unit vector fixture covers delivery only."
++        # `open --case-id VP-001` requires the case ID to appear in the PRE plan text, so the rationale names it.
++        plan["zero_obligation_rationale"] = ("No PRE obligation: VP-001 and REQ-001 are covered by compile "
++                                             "validation only; the unit vector fixture covers delivery only.")
+         if units is not None:
+             plan[self.UNITS_KEY] = units
+         self.plan_path().write_text(json.dumps(plan), encoding="utf-8")

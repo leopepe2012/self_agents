@@ -171,6 +171,23 @@ def _expected_paths(root, directory, oid, names, *, target=False):
         return {name: _file_state(checkout, name) for name in names}
 
 
+def _ref_cas(root, target, new, old, marker):
+    """Unified Git reservation step for plan publication, integration and revert (design §5.3).
+
+    The target moves from the checked expected-old OID and the marker is created in one ref
+    transaction, so a matching target alone never proves the effect and recovery reads the
+    actual effect from the marker instead of running Git again.
+    """
+    commands = f"update {target} {new} {old}\ncreate {marker} {new}\n"
+    return _git(root, "update-ref", "--no-deref", "--stdin", data=commands.encode(), check=False)
+
+
+def _sync_paths(root, oid, names):
+    """Bring only `names` in the index and checkout to `oid`; other local edits stay untouched."""
+    return not names or not _git(root, "--literal-pathspecs", "restore", "--source=" + oid, "--staged",
+                                 "--worktree", "--", *names, check=False, target=True).returncode
+
+
 def _plan_manifest(artifacts):
     if not isinstance(artifacts, (list, tuple)) or not artifacts:
         raise CheckError("invalid_plan_artifacts", "Supply the approved planning paths and SHA-256 values")
@@ -232,8 +249,7 @@ def _apply_plan(root, intent, pins):
         if (not _checked_out(root, target) or _ref(root, target) != base or not _plan_matches(root, pins)
                 or _plan_index(root, pins) != intent["index_sha256"]):
             raise CheckError("plan_publication_pending", "Restore the exact pending plan baseline before publication")
-        commands = f"update {target} {oid} {base}\ncreate {marker} {oid}\n"
-        if _git(root, "update-ref", "--no-deref", "--stdin", data=commands.encode(), check=False).returncode:
+        if _ref_cas(root, target, oid, base, marker).returncode:
             raise CheckError("plan_publication_pending", "Check the plan publication transaction before resuming")
     return _settle_plan(root, intent, pins)
 
@@ -661,9 +677,7 @@ def _settle(root, path, state):
             _pending()
         # Restrict index and checkout synchronization to the actual commit
         # delta. Other local edits (including staged files) remain untouched.
-        delta = state["delta"]
-        if delta and _git(root, "--literal-pathspecs", "restore", "--source=" + oid,
-                          "--staged", "--worktree", "--", *delta, check=False, target=True).returncode:
+        if not _sync_paths(root, oid, state["delta"]):
             _pending()
     if (not _clean_paths(root, oid, expected) or not _plan_matches(root, state["plan"])
             or not _target_clean(root, oid, sorted(set(state["baseline"]) - expected.keys()))
@@ -700,6 +714,15 @@ def integrate(root, snapshot, approved_scope, role, expected_old_oid, *, on_even
                 return result("drift_requires_recheck")
             _settle(root, path, state)
             return result("already_integrated")
+        if _tree(root, oid) == _tree(root, base):
+            # Equal trees (design §4.4): settle as an empty delta with no commit and no marker.
+            # Re-deriving the equality from immutable objects is the replay verification.
+            if "empty" not in state:
+                if _ref(root, target) != base:
+                    return result("drift_requires_recheck")
+                state["empty"] = oid
+                _save(path, state)
+            return result("empty")
         delta = _git(root, "diff-tree", "--no-commit-id", "--name-only", "--no-renames",
                      "-r", "-z", base, oid).stdout.decode().split("\0")[:-1]
         paths = sorted(set(state["baseline"]) | set(approved_scope["allowed_paths"]) | set(delta))
@@ -716,8 +739,7 @@ def integrate(root, snapshot, approved_scope, role, expected_old_oid, *, on_even
         state["intent"] = snapshot
         _save(path, state)
         # A matching target alone is not proof: create the receipt in the same ref transaction.
-        commands = f"update {target} {oid} {base}\ncreate {marker} {oid}\n"
-        cas = _git(root, "update-ref", "--no-deref", "--stdin", data=commands.encode(), check=False)
+        cas = _ref_cas(root, target, oid, base, marker)
         if cas.returncode:
             if _ref(root, marker) is not None:
                 _pending()
@@ -730,6 +752,199 @@ def integrate(root, snapshot, approved_scope, role, expected_old_oid, *, on_even
         return result("integrated")
 
 
+def _tree(root, oid):
+    return _text(root, "rev-parse", "--verify", oid + "^{tree}")
+
+
+def receipt_facts(root, snapshot):
+    """Git identity of one integrated snapshot, derived only from immutable objects.
+
+    `tree_after` is the snapshot tree: the target tree after a fast-forward integration and,
+    for an empty delta, the unchanged target tree itself.
+    """
+    base, oid = snapshot["base_oid"], snapshot["oid"]
+    paths = _git(root, "diff-tree", "--no-commit-id", "--name-only", "--no-renames",
+                 "-r", "-z", base, oid).stdout.decode().split("\0")[:-1]
+    return {"target_ref": snapshot["target_ref"], "baseline_oid": base, "snapshot_oid": oid,
+            "tree_before": _tree(root, base), "tree_after": _tree(root, oid), "paths": sorted(paths)}
+
+
+def _revert_tree(root, scratch, current, base, names):
+    """`current` with exactly the receipt paths restored to the baseline, built in a private index."""
+    index = Path(scratch) / "index"
+    _git(root, "read-tree", current, index=index)
+    listing = _git(root, "--literal-pathspecs", "ls-tree", "-r", "-z", base, "--", *names).stdout
+    present = {}
+    for entry in listing.split(b"\0")[:-1]:
+        header, name = entry.split(b"\t", 1)
+        mode, _, blob = header.split()
+        present[name] = mode + b" " + blob
+    absent = b"0 " + b"0" * len(current)
+    entries = [present.get(name.encode(), absent) + b"\t" + name.encode() + b"\0" for name in names]
+    _git(root, "update-index", "-z", "--index-info", data=b"".join(entries), index=index)
+    return _git(root, "write-tree", index=index).stdout.decode().strip()
+
+
+def _revert_git(intent):
+    return {key: intent[key] for key in ("revert_oid", "target_ref", "expected_old")}
+
+
+def _settle_revert(root, path, state):
+    """Record the actual reverted effect once; checkout drift is reported, never overwritten."""
+    intent = state["intent"]
+    target, oid, names = intent["target_ref"], intent["revert_oid"], intent["paths"]
+    if "reverted" not in state:
+        if _ref(root, intent["marker"]) != oid:
+            raise CheckError("revert_pending", "The revert marker does not prove the reserved effect")
+        if not _checked_out(root, target) or _ref(root, target) != oid:
+            raise CheckError("checkout_drift", "The reverted target moved or is no longer checked out")
+        expected = state["expected_content"]
+        if not _clean_paths(root, oid, expected):
+            if not _target_clean(root, intent["expected_old"], names) or not _sync_paths(root, oid, names):
+                raise CheckError("checkout_drift", "Receipt paths changed after the revert CAS: " + ", ".join(names))
+        if not _clean_paths(root, oid, expected) or _ref(root, target) != oid:
+            raise CheckError("checkout_drift", "Receipt paths differ from the revert postimage: " + ", ".join(names))
+        state["reverted"] = oid
+        _save(path, state)
+    return {"disposition": "reverted", "git": _revert_git(intent)}
+
+
+def revert(root, receipt, *, operation_id, reserve=None):
+    """Revert exactly one integration receipt's delta onto its checked-out target (design §5.3).
+
+    The same reservation as integration and plan publication: under the checkout-wide guard the
+    revert commit is built in a private index; a conflict (a receipt path no longer holds the
+    snapshot content) or drift refuses with no effect. `reserve(intent)` then links the recovery
+    handle in workflow state before the marker plus expected-old CAS, and only the receipt
+    paths of the checkout and index are synchronized. A recorded reservation is settled from
+    its marker and never runs Git again.
+    """
+    target, base, oid = receipt["target_ref"], receipt["baseline_oid"], receipt["snapshot_oid"]
+    names = receipt["paths"]
+    identity = hashlib.sha256(json.dumps([operation_id, receipt["receipt_id"]]).encode()).hexdigest()
+    marker = "refs/knowledge-reverts/" + identity
+    with _attempt(root, "revert:" + identity, create=True, resume=True) as (path, state):
+        if state:
+            return _settle_revert(root, path, state)
+        if not names or any(_unsafe(name) for name in names):
+            raise CheckError("revert_refused", "Only a receipt with a regular Git delta can be reverted")
+        if not target.startswith("refs/heads/") or not _checked_out(root, target):
+            raise CheckError("revert_drift", "Check out the receipt's target branch before reverting")
+        if _ref(root, marker) is not None:
+            raise CheckError("revert_pending", "An unrecorded revert marker exists for this operation")
+        current = _ref(root, target)
+        if _git(root, "--literal-pathspecs", "diff-tree", "--quiet", "--no-renames", "-r",
+                oid, current, "--", *names, check=False).returncode:
+            raise CheckError("revert_conflict", "Receipt paths changed on the target after integration; "
+                             "the revert would conflict, so nothing was changed")
+        with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
+            tree = _revert_tree(root, scratch, current, base, names)
+        changed = _git(root, "diff-tree", "--no-commit-id", "--name-only", "--no-renames",
+                       "-r", "-z", current, tree).stdout.decode().split("\0")[:-1]
+        if not changed or not set(changed) <= set(names) or _git(
+                root, "--literal-pathspecs", "diff-tree", "--quiet", "--no-renames", "-r",
+                base, tree, "--", *names, check=False).returncode:
+            raise CheckError("revert_refused", "The revert tree differs from the receipt's exact inverse delta")
+        if not _target_clean(root, current, names):
+            raise CheckError("revert_drift", "Receipt paths have local index or checkout edits")
+        revert_oid = _text(root, "commit-tree", tree, "-p", current,
+                           "-m", "Revert integration receipt " + receipt["receipt_id"])
+        intent = {"operation_id": operation_id, "receipt_id": receipt["receipt_id"], "target_ref": target,
+                  "expected_old": current, "revert_oid": revert_oid, "marker": marker, "paths": names}
+        state.update(intent=intent,
+                     expected_content=_expected_paths(root, path.parent, revert_oid, names, target=True))
+        if not _checked_out(root, target) or _ref(root, target) != current or not _target_clean(root, current, names):
+            raise CheckError("revert_drift", "The target changed while the revert was prepared")
+        _save(path, state)
+        if reserve:
+            reserve(intent)
+        cas = _ref_cas(root, target, revert_oid, current, marker)
+        if cas.returncode:
+            if _ref(root, marker) is not None:
+                raise CheckError("revert_pending", "Inspect the revert marker before reconciling")
+            raise CheckError("revert_drift", "The target moved before the revert CAS: "
+                             + cas.stderr.decode("utf-8", "replace").strip())
+        return _settle_revert(root, path, state)
+
+
+def _drift(root, oid, expected):
+    """Paths whose index entry or checkout bytes differ from the postimage `oid` (`expected` per path)."""
+    drift = []
+    for name in sorted(expected):
+        observed = _file_state(root, name)
+        staged = _git(root, "--literal-pathspecs", "diff", "--cached", "--quiet", "--no-renames", oid,
+                      "--", name, check=False).returncode
+        if staged or observed != expected[name]:
+            drift.append({"path": name, "expected_hash": (expected[name] or [None, None])[1],
+                          "observed_hash": (observed or [None, None])[1], "index_changed": bool(staged)})
+    return drift
+
+
+def classify_pending(root, effect, intent):
+    """Classify one reserved Git effect for host cancel from marker and ref proof, never running Git effects.
+
+    Under the checkout-wide guard: `absent` (no marker, target still at expected-old), `happened`
+    (marker at the reserved OID; drifted index/checkout paths are reported, never overwritten),
+    otherwise `uncertain` with every known path. `intent` is the plan publication intent, the
+    revert intent, or `{"attempt_id"}` of an integration.
+    """
+    if effect == "plan-publication":
+        pins = _plan_manifest(intent["manifest"])
+        guard = "plan:" + intent["marker"].rsplit("/", 1)[-1]
+        target, old, oid, marker = intent["target_ref"], intent["base_oid"], intent["oid"], intent["marker"]
+        known = sorted(pins)
+        expected = None
+    elif effect == "revert":
+        guard = "revert:" + intent["marker"].rsplit("/", 1)[-1]
+        target, old, oid, marker = intent["target_ref"], intent["expected_old"], intent["revert_oid"], intent["marker"]
+        known = sorted(intent["paths"])
+        expected = None
+    elif effect == "reconcile-snapshot":
+        guard, target = intent["attempt_id"], None
+    else:
+        raise CheckError("unsupported_live_control", "Pending Git effect has no known target or paths")
+    with _attempt(root, guard, create=effect != "reconcile-snapshot", resume=True) as (path, state):
+        if effect == "plan-publication":
+            expected = {name: [None, digest] for name, digest in pins.items()}
+        elif effect == "revert":
+            expected = state.get("expected_content")
+        else:
+            snap = state.get("snapshot") or {}
+            target, old, oid = snap.get("target_ref"), snap.get("base_oid"), snap.get("oid")
+            marker = "refs/knowledge-integrations/" + path.stem
+            known = sorted(state.get("baseline") or ())
+            expected = state.get("expected_content")
+            if not target or not oid:
+                raise CheckError("unsupported_live_control", "Pending integration has no recorded snapshot")
+            if state.get("intent") is None and _ref(root, marker) is None:
+                # The CAS intent is saved before the ref transaction; without it Git never ran.
+                return {"outcome": "absent", "target_ref": target, "marker": marker, "oid": oid,
+                        "observed_oid": _ref(root, target), "paths": known, "checkout_drift": []}
+        observed, applied = _ref(root, target), _ref(root, marker)
+        base = {"target_ref": target, "marker": marker, "oid": oid, "expected_old": old,
+                "observed_oid": observed, "marker_oid": applied, "paths": known}
+        if applied is None and observed == old:
+            return {**base, "outcome": "absent", "checkout_drift": []}
+        if applied == oid and expected is not None:
+            if effect == "plan-publication":
+                drift = [{"path": name, "expected_hash": digest,
+                          "observed_hash": (_file_state(root, name) or [None, None])[1], "index_changed": False}
+                         for name, digest in pins.items() if (_file_state(root, name) or [None, None])[1] != digest]
+            else:
+                drift = _drift(root, oid, expected)
+            return {**base, "outcome": "happened", "checkout_drift": drift}
+        return {**base, "outcome": "uncertain", "checkout_drift": []}
+
+
+def observe_baseline(root, target_ref, names):
+    """Current target OID and per-path checkout hashes; read-only, under the checkout-wide guard."""
+    directory = Path(_text(root, "rev-parse", "--absolute-git-dir")) / "knowledge-snapshots"
+    directory.mkdir(exist_ok=True)
+    with publication_guard(directory / "integration"):
+        return {"target_ref": target_ref, "target_oid": _ref(root, target_ref),
+                "paths": {name: (_file_state(root, name) or [None, None])[1] for name in sorted(names)}}
+
+
 def retire(root, workspace, disposition):
     """Close admission durably without deleting interrupted or late writer bytes."""
     with _attempt(root, workspace["attempt_id"]) as (path, state):
@@ -738,7 +953,7 @@ def retire(root, workspace, disposition):
         if state.get("retired", disposition) != disposition:
             raise CheckError("workspace_retired", "Cannot change a retired workspace disposition")
         if "retired" not in state:
-            if (disposition == "integrated") != ("integrated" in state):
+            if (disposition == "integrated") != ("integrated" in state or "empty" in state):
                 raise CheckError("invalid_retirement", "Disposition must match the integration record")
             if "integrated" not in state and _ref(root, "refs/knowledge-integrations/" + path.stem):
                 _pending()

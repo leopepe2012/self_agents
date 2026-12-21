@@ -116,15 +116,15 @@ The user's explicit execution request authorizes only the exact bounded `DIRECT`
 If the user requested only analysis, review, planning, or a proposed diff, do not treat that request as mutation approval.
 
 Before a DIRECT write or test run, check `python .agents/scripts/knowledge_runtime.py --inventory --root <checkout>`.
-An incomplete inventory or **any unsettled v6 workflow across linked worktrees** blocks the whole checkout, even if idle, blocked or awaiting approval. Inspect the listed reasons and reconcile managed work first; do not dispatch an unmarked writer.
+An incomplete inventory or **any unsettled v6 workflow across linked worktrees** blocks the whole checkout, even if idle, blocked or awaiting approval. Inspect the listed reasons and reconcile managed work first; do not dispatch an undeclared writer.
 
-On main, call `authorize_scope` with `mode: "direct"`, the physical checkout `root` and ordered `items` of `{role, operation, targets, argv?}`. Confirm the resolved scope in the UI. Use `implementer:production`, `worker:mechanical` or `tester:test-edit` for writes. Put `DIRECT_SCOPE <id> <index>` on its own line in each corresponding task, using the returned ID and zero-based index. One grant covers one dispatch; the same started child may repeat its exact operations for up to 15 minutes. After restart, request a fresh grant. See [scoped admission](../.agents/orchestration/contracts/RUNTIME_CONTRACT.md#omp-scoped-admission).
+Put one line naming the exact files in each `implementer`, `worker` or `tester` task, for example `TARGETS: src/app.py` or `TARGETS: tests/test_app.py`. Readers need none. Grammar, path kinds, whole-batch refusal and exceptions: [scoped admission](../.agents/orchestration/contracts/RUNTIME_CONTRACT.md#omp-scoped-admission).
 
 ## DIRECT Validation
 
 Use proportionate validation for the exact direct change.
 
-For execution, grant `tester:verify` with exact test targets and `argv`. The tester calls `verify_scope({argv, targets})` unchanged, not a shell. Verification grants do not permit edits.
+For execution, dispatch `tester` with a `TARGETS:` line naming the covered test files and the exact commands to run; it runs them through ordinary `bash`. The declaration also permits edits to those files, so state in the task when execution only is approved.
 
 Examples:
 

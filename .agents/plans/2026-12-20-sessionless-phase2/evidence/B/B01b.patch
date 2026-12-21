@@ -1,0 +1,179 @@
+diff --git a/.agents/tests/test_knowledge_candidate_integration.py b/.agents/tests/test_knowledge_candidate_integration.py
+index d244a4b..802019d 100644
+--- a/.agents/tests/test_knowledge_candidate_integration.py
++++ b/.agents/tests/test_knowledge_candidate_integration.py
+@@ -116,6 +116,11 @@ def _admission_code(boundary, prior, *, historical):
+     return None
+ 
+ 
++def _reasoned(boundary, reason_ref):
++    """Single seam: a retry that carries a new decision `reason_ref` (design 4.2, pre-start)."""
++    return {**boundary, "reason_ref": reason_ref}
++
++
+ def assert_a_slot_ceiling(case):
+     """PRE-O-012 / VP-004 (REQ-002): one work admits attempts one to five, the sixth is refused.
+ 
+@@ -260,6 +265,13 @@ class CandidateIntegrationTests(unittest.TestCase):
+                                     "a proven no-start must not spend one of the five attempts")
+                 self.assertIsNone(_admission_code(changed, after_veto, historical=historical),
+                                   "a changed prompt must admit the fifth turn after a free no-start")
++                for label, altered in (
++                        ("scope", {**boundary(5, did="impl-05-scope"), "allowed_paths": ["src/other.py"]}),
++                        ("baseline", {**boundary(5, did="impl-05-base"), "baseline": {"ref": "baseline-b.json"}}),
++                        ("reason_ref", _reasoned(boundary(5, did="impl-05-reason"),
++                                                 {"ref": "reason-handled.md", "sha256": "e" * 64}))):
++                    self.assertIsNone(_admission_code(altered, after_veto, historical=historical),
++                                      f"a changed {label} must admit the retry after a free no-start")
+                 self.assertEqual(
+                     _admission_code(boundary(6, prompt="prompt-c.json"), after_veto + [(changed, failed)],
+                                     historical=historical),
+@@ -308,6 +320,129 @@ class CandidateIntegrationTests(unittest.TestCase):
+         for historical in (False, True):
+             self.assertEqual(_admission_code(duplicate, [records[1]], historical=historical),
+                              "retry_predecessor_invalid")
++        # Only the failed work reopens, and its ordinal continues from the prior spend.
++        failed_first = (first, {"outcome": "failed"})
++        reopened = work("TASK-001", reentered)
++        spent = [(b, e) for b, e in [failed_first, records[1]] if b["slot_id"] == reopened]
++        self.assertEqual(spent, [failed_first], "the failed work must see its prior spend after re-entry")
++        retry = boundary("TASK-001", len(spent) + 1, reopened, "impl-04")
++        stale_ordinal = boundary("TASK-001", 1, reopened, "impl-05")
++        for historical in (False, True):
++            self.assertIsNone(_admission_code(retry, spent, historical=historical),
++                              "the failed work must reopen with ordinal 2")
++            self.assertEqual(_admission_code(stale_ordinal, spent, historical=historical),
++                             "retry_predecessor_invalid", "the ordinal must never restart below the prior spend")
++
++    # --- Command (1) grant-attempt, host `submit` path (design 4.2; implementation-plan CHG-007). ---
++    # Pinned surface (action name, payload keys, work_id/publications fields) lives in the _p2_* helpers.
++    def _p2_grant_fixture(self):
++        import tempfile
++        from test_runtime_state_publication import (
++            OperationsHost, armed_operations_fixture, claim_open_attempt, drive_omp_hook, pointer_file)
++        operations = _knowledge_operations
++        root, workflow, state_ref = armed_operations_fixture(self)
++        host = OperationsHost(root)
++        opened = claim_open_attempt(self, operations, root, workflow, state_ref, host=host)
++        ctx = {"root": root, "workflow": workflow, "state_ref": state_ref, "host": host,
++               "attempt_id": opened["attempt_id"], "revisions": {}}
++        boundary = opened["boundary"]
++        sessions = tempfile.TemporaryDirectory()
++        self.addCleanup(sessions.cleanup)
++        main_session, child_session = Path(sessions.name) / "main.jsonl", Path(sessions.name) / "child.jsonl"
++        for path in (main_session, child_session):
++            path.write_text("{}\n", encoding="utf-8")
++        pointer_file(
++            root, _knowledge_lifecycle.lifecycle_ref(workflow, opened["payload"]["boundary"], "admitted"),
++            {"contract": "knowledge-core-native-admission/v1", "workflow_id": workflow,
++             "boundary": opened["payload"]["boundary"], "claim": opened["payload"]["claim"],
++             "dispatch_id": boundary["dispatch_id"], "role": boundary["role"],
++             "state": boundary["state"], "attempt_id": boundary["attempt_id"],
++             "tool_call_id": "p2-grant-call", "index": 0})
++        started = drive_omp_hook(root, main_session, lifecycle={
++            "parentToolCallId": "p2-grant-call", "index": 0, "agent": boundary["role"],
++            "id": "p2-grant-child", "sessionFile": str(child_session), "status": "started"})
++        self.assertTrue(started["handled"], started)
++        return ctx
++
++    def _p2_retire(self, ctx):
++        operations = _knowledge_operations
++        view = operations.inspect(ctx["root"], ctx["workflow"], host=ctx["host"])
++        exited = staticmethod(lambda: [{"ProcessId": 77, "ParentProcessId": 1, "CreationDate": "9000"}])
++        with patch.object(operations._BridgeHost, "rows", exited):
++            response = _submit_request(ctx["root"], ctx["workflow"], view["revision"],
++                                       f"{ctx['workflow']}:p2-retire", "interrupted",
++                                       {"attempt_id": ctx["attempt_id"], "consent": None})
++        self.assertEqual(response["result"]["outcome"], "interrupted")
++
++    def _p2_state(self, ctx):
++        return (ctx["root"] / ctx["state_ref"]).read_bytes()
++
++    def _p2_knowledge(self, ctx):
++        return json.loads(self._p2_state(ctx).decode("utf-8"))["execution"]["project_knowledge"]
++
++    def _p2_work_id(self, ctx):
++        view = _knowledge_operations.inspect(ctx["root"], ctx["workflow"], host=ctx["host"])
++        entry = next(item for item in view["attempts"] if item["attempt_id"] == ctx["attempt_id"])
++        if entry.get("work_id") is None:
++            self.fail("Phase 2 behavior missing: inspect attempts must expose the approval-issued work_id")
++        return entry["work_id"]
++
++    def _p2_decision(self, ctx):
++        return _host_request(ctx["root"], "put-evidence", {
++            "workflow_id": ctx["workflow"], "name_hint": "p2-user-decision.md",
++            "content_text": "User decision: grant one additional attempt for this failed work.\n"})["result"]
++
++    def _p2_grant(self, ctx, name, payload, *, refused):
++        """Submit `grant-attempt`. An unsupported action is missing Phase 2 behavior, not a refusal."""
++        operations = _knowledge_operations
++        view = operations.inspect(ctx["root"], ctx["workflow"], host=ctx["host"])
++        ctx["revisions"].setdefault(name, view["revision"])
++        before = self._p2_state(ctx)
++        try:
++            response = _submit_request(ctx["root"], ctx["workflow"], ctx["revisions"][name],
++                                       f"{ctx['workflow']}:p2-{name}", "grant-attempt", payload)
++        except operations.OperationError as error:
++            if error.code == "invalid_request" and "supported action" in str(error):
++                self.fail("Phase 2 behavior missing: 'grant-attempt' is not a supported submit action")
++            if not refused:
++                self.fail(f"grant-attempt {name} must be admitted, refused with {error.code}: {error}")
++            self.assertEqual(self._p2_state(ctx), before, f"refused grant {name} must not mutate state")
++            return None
++        if refused:
++            self.fail(f"grant-attempt {name} must be refused")
++        return response
++
++    def test_p2_v004_grant_attempt_needs_retired_attempts_user_decision_and_applies_once(self):
++        """PRE-O-012 / VP-004 (REQ-002): command (1) grants exactly one attempt, once, on user decision."""
++        ctx = self._p2_grant_fixture()
++        decision = self._p2_decision(ctx)
++        work_id = self._p2_work_id(ctx)
++        # Not while an attempt of the work is still live.
++        self._p2_grant(ctx, "grant-live", {"work_id": work_id, "user_decision_ref": decision}, refused=True)
++        self._p2_retire(ctx)
++        # Never without an immutable user_decision_ref (absent or not retained evidence).
++        self._p2_grant(ctx, "grant-no-decision", {"work_id": work_id}, refused=True)
++        self._p2_grant(ctx, "grant-forged-decision", {
++            "work_id": work_id, "user_decision_ref": {"ref": "missing-decision.md", "sha256": "0" * 64}},
++            refused=True)
++        publications = list(self._p2_knowledge(ctx).get("publications", []))
++        payload = {"work_id": work_id, "user_decision_ref": decision}
++        granted = self._p2_grant(ctx, "grant", payload, refused=False)
++        self.assertEqual(granted["status"], "committed")
++        after = self._p2_knowledge(ctx)
++        self.assertEqual(len(after["publications"]), len(publications) + 1,
++                         "one grant is exactly one publication (+1 attempt)")
++        refs = [fact.get("ref") for fact in after["publications"][-1]["facts"]]
++        self.assertTrue(decision in refs or decision["ref"] in refs,
++                        "the grant fact must cite the user decision evidence")
++        committed = self._p2_state(ctx)
++        # Identical operation and request: replay returns the original and adds nothing.
++        replay = self._p2_grant(ctx, "grant", payload, refused=False)
++        self.assertEqual(replay, granted)
++        self.assertEqual(self._p2_state(ctx), committed, "replay must not add a second attempt")
++        # A different operation after the grant was used is refused.
++        self._p2_grant(ctx, "grant-again", payload, refused=True)
++        self.assertEqual(self._p2_state(ctx), committed)
+ 
+     def test_w04b_pre_unit_mapping_revision_requires_reapproval(self):
+         self.run_stages(lifecycle=True,active_v6=True,revision=True,unit_revision=True)
+diff --git a/.agents/tests/test_knowledge_core.py b/.agents/tests/test_knowledge_core.py
+index bc10e78..c32963d 100644
+--- a/.agents/tests/test_knowledge_core.py
++++ b/.agents/tests/test_knowledge_core.py
+@@ -1120,6 +1120,14 @@ execution_units:
+             self.assertEqual(refusal(numbered(6), spent, historical), "slot_attempts_exhausted")
+             self.assertEqual(refusal({**numbered(6), "intent_digest": "b" * 64}, spent, historical),
+                              "slot_attempts_exhausted", "an intent revision must keep the consumed spend")
++        # VP-005: after a failure-route re-entry only the failed work reopens, with the next ordinal.
++        reopened = core.logical_slot(reentered, intent, execution_unit_id="TASK-001", role="implementer")
++        prior = [(x, y) for x, y in [(first, {"outcome": "failed"})] if x["slot_id"] == reopened]
++        reopen = {**first, "dispatch_id": "impl-b-reopen", "slot_id": reopened, "attempt": 2}
++        for historical in (False, True):
++            self.assertIsNone(refusal(reopen, prior, historical),
++                              "the failed work must reopen with an ordinal continuing from its prior spend")
++            self.assertEqual(refusal({**reopen, "attempt": 1}, prior, historical), "retry_predecessor_invalid")
+         state["history"] += [{"sequence": 2, "from_state": "IMPLEMENTATION", "to_state": "BLOCKED"},
+                              {"sequence": 3, "from_state": "BLOCKED", "to_state": "IMPLEMENTATION"}]
+         self.assertEqual(a, slot("TASK-001"))

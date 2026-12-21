@@ -1,0 +1,28 @@
+TASK-006 slice 3a+3b check; HEAD 434e06fcbf4b562a76feb84e834cdc68e50fabca + working tree
+ .agents/orchestration/orchestration.config.json    |  2 +-
+ .../orchestration/runtime-state.common.schema.json | 35 ++++++++++
+ .agents/scripts/knowledge_bootstrap.py             | 28 ++++++--
+ .agents/scripts/knowledge_core.py                  | 62 ++++++++++++------
+ .agents/scripts/knowledge_execution_units.py       | 19 ++++--
+ .agents/scripts/knowledge_operations.py            | 44 +++++++++----
+ .agents/scripts/knowledge_recovery.py              | 14 ++--
+ .agents/scripts/knowledge_transition_history.py    |  5 +-
+ .agents/scripts/tester_stage.py                    | 75 ++++++++++++++++++++--
+ .agents/scripts/validate_runtime_state.py          | 12 ++++
+ 10 files changed, 239 insertions(+), 57 deletions(-)
+## test_knowledge_core
+FAIL: test_w04b_post_failure_entry_carries_only_current_dependency_receipts (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04b_post_failure_entry_carries_only_current_dependency_receipts)
+Ran 59 tests in 11.460s
+FAILED (failures=1)
+exit=1
+## test_tester_stage
+FAIL: test_p2_v014_duplicate_vector_across_units_is_refused_without_effect (test_tester_stage.PreUnitVectorTests.test_p2_v014_duplicate_vector_across_units_is_refused_without_effect)
+FAIL: test_p2_v014_open_dispatches_only_the_first_missing_unit_in_plan_order (test_tester_stage.PreUnitVectorTests.test_p2_v014_open_dispatches_only_the_first_missing_unit_in_plan_order)
+FAIL: test_p2_v014_own_delta_never_stales_a_unit_and_later_input_change_reopens_without_debt (test_tester_stage.PreUnitVectorTests.test_p2_v014_own_delta_never_stales_a_unit_and_later_input_change_reopens_without_debt)
+FAIL: test_p2_v014_recorded_skip_is_not_a_pass_and_the_aggregate_has_one_fresh_result_per_vector (test_tester_stage.PreUnitVectorTests.test_p2_v014_recorded_skip_is_not_a_pass_and_the_aggregate_has_one_fresh_result_per_vector)
+FAIL: test_p2_v014_required_unit_without_a_result_keeps_the_aggregate_incomplete (test_tester_stage.PreUnitVectorTests.test_p2_v014_required_unit_without_a_result_keeps_the_aggregate_incomplete)
+FAIL: test_p2_v014_unit_without_declared_inputs_is_stale_after_any_later_write (test_tester_stage.PreUnitVectorTests.test_p2_v014_unit_without_declared_inputs_is_stale_after_any_later_write)
+FAIL: test_p2_v014_zero_obligation_aggregate_is_empty_not_a_delivery (test_tester_stage.PreUnitVectorTests.test_p2_v014_zero_obligation_aggregate_is_empty_not_a_delivery)
+Ran 46 tests in 427.035s
+FAILED (failures=7)
+exit=1

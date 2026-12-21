@@ -171,6 +171,20 @@ test('collection incomplete still produces non-green report even with zero known
   assert.doesNotMatch(doc,/"receipt_recorded":true/);
 });
 
+test('collection incomplete report for a workflow without advisor enrollment never labels it observe or enforce',t=>{
+  const f=fixture(t,{inventory:false});
+  assert.equal(f.command('reconcile').status,'collection_incomplete');
+  assert.match(fs.readFileSync(f.reportFile,'utf8'),/"mode":"checkpoint"/);
+  delete f.runtime.execution.advisor_reconciliation;
+  f.saveRuntime();
+  assert.equal(f.command('report').status,'report_written');
+  const doc=fs.readFileSync(f.reportFile,'utf8');
+  assert.match(doc,/"collection":\{"status":"incomplete"/);
+  assert.doesNotMatch(doc,/"mode":"(observe|enforce)"/);
+  const md=f.command('report','--format','md');
+  assert.doesNotMatch(fs.readFileSync(path.join(f.root,md.report_ref),'utf8'),/- Mode: `(observe|enforce)`/);
+});
+
 test('same-event replay does not rewrite report, but explicit report regenerates without scans',t=>{
   const f=fixture(t);
   f.command('reconcile');
@@ -228,7 +242,7 @@ test('a broken report target preserves the committed reconciliation result and C
   assert.equal(f.command('report').report_status,'written');
 });
 
-test('missing runtime fails explicit report without synthesizing observe mode',t=>{
+test('missing runtime fails explicit report without synthesizing a default advisor mode',t=>{
   const f=fixture(t);
   f.command('reconcile');
   fs.unlinkSync(path.join(f.root,'.agents','orchestration','runtime',f.workflowId+'.json'));

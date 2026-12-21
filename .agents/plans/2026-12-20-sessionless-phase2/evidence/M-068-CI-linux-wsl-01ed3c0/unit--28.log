@@ -1,0 +1,31 @@
+# job=unit step=28 name=Test scoped test execution
+# run:
+python -m unittest discover -s .agents/tests -p "test_scoped*.py" -v
+# ---
+test_accepts_green_testing_evidence (test_scoped_execution_post.ScopedExecutionPostTests.test_accepts_green_testing_evidence)
+VP-05: a valid POST group is accepted by the artifact validator. ... ok
+test_distinguishes_legacy_static_and_adopted_scoped_validation (test_scoped_execution_post.ScopedExecutionPostTests.test_distinguishes_legacy_static_and_adopted_scoped_validation)
+VP-09: legacy no-arg static validation is not adopted evidence validation. ... ok
+test_pre_distinguishes_assertion_and_runtime_outcomes (test_scoped_execution_post.ScopedExecutionPostTests.test_pre_distinguishes_assertion_and_runtime_outcomes)
+PRE accepts assertion mismatch red but rejects runtime and subTest errors. ... ok
+test_pre_runtime_error_survives_cleanup_assertion (test_scoped_execution_post.ScopedExecutionPostTests.test_pre_runtime_error_survives_cleanup_assertion)
+CR-001: cleanup assertion must not downgrade a runtime body error. ... ok
+test_rejects_duplicate_and_skipped_scope (test_scoped_execution_post.ScopedExecutionPostTests.test_rejects_duplicate_and_skipped_scope)
+VP-02/VP-05: duplicate IDs fail before bodies and skips fail POST acceptance. ... ok
+test_rejects_incomplete_post_snapshot_evidence (test_scoped_execution_post.ScopedExecutionPostTests.test_rejects_incomplete_post_snapshot_evidence)
+CR-002: adopted evidence needs a complete successful post snapshot. ... ok
+test_rejects_mismatched_execution_evidence (test_scoped_test_execution.ScopedExecutionBaselineTests.test_rejects_mismatched_execution_evidence)
+VP-05: validator rejects evidence whose executed set differs from its plan. ... ok
+test_rejects_missing_explicit_ids_without_file_fallback (test_scoped_test_execution.ScopedExecutionBaselineTests.test_rejects_missing_explicit_ids_without_file_fallback)
+VP-02: a file/module hint cannot replace an explicit ID list. ... ok
+test_rejects_unknown_method_id_before_running_body (test_scoped_test_execution.ScopedExecutionBaselineTests.test_rejects_unknown_method_id_before_running_body)
+VP-02: an unresolved method ID is rejected before any test body runs. ... ok
+test_runs_only_explicit_methods (test_scoped_test_execution.ScopedExecutionBaselineTests.test_runs_only_explicit_methods)
+VP-01: exact IDs run once and the third fixture method stays untouched. ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 1.189s
+
+OK
+
+# exit=0

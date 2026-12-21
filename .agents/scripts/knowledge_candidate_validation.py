@@ -14,29 +14,6 @@ def reject(message):
     raise CheckError("candidate_validation_invalid", message)
 
 
-def dormant_suffix(root, state, k, workflow, boundary):
-    """Proof for an armed head older than the current one; never a substitute for a fresh claim.
-
-    Candidate validity, not decision admission: one correctly bound pending child is allowed."""
-    from knowledge_return_correction import candidate_parent
-    from knowledge_correction_lineage import read_chain, event_digest
-    proof = candidate_parent(root, state)
-    if proof["boundary"] != boundary:
-        reject("Outstanding boundary differs from the bound correction head")
-    events, _ = read_chain(root, workflow, k)
-    armed = boundary.get("correction_head")
-    heads = [event_digest(event) for event in events]
-    position = 0 if armed is None else (heads.index(armed["sha256"]) + 1 if armed["sha256"] in heads else None)
-    if position is None:
-        reject("Armed correction head is not part of the verified chain")
-    suffix = events[position:]
-    if not suffix or any(
-            event["parent_dispatch_id"] != boundary["dispatch_id"] or event["dispatch_id"] != boundary["dispatch_id"]
-            or event["intent_digest"] != boundary["intent_digest"] or event["state"] != boundary["state"]
-            for event in suffix):
-        reject("Decisions after the armed head are not the dormant parent's own contiguous suffix")
-
-
 def candidate_errors(root, state):
     with evidence_membership_pass():
         return _candidate_errors(root, state)
@@ -62,17 +39,9 @@ def _candidate_errors(root, state):
         if state["current_state"] in TERMINAL:
             historical(root, state)
             return []
-        from workflow_definition import s_profile, require_profile_writer
-        if s_profile(k):
-            require_profile_writer(k, root=root)
         ignored_runtime_ref(root, workflow, f".agents/orchestration/runtime/{workflow}.json")
         ignored_runtime_ref(root, workflow, k["policy"]["ref"])
         records = closed(root, workflow, k)
-        from tester_stage import validate_abandonments
-        validate_abandonments(root,state,records)
-        if s_profile(k):
-            from knowledge_retry_policy import verified_state_view
-            verified_state_view(root,state,records=records)
         if k.get("plan_check"):
             # Planning may revise the mutable plan; verify only retained
             # receipt/profile consistency here, not today's plan bytes.
@@ -97,12 +66,8 @@ def _candidate_errors(root, state):
         if active:
             key, ref = active[0]
             b = pointer(root, workflow, ref)
-            if not s_profile(k) and "retry_reservation" in b:
-                reject("Retry reservation requires pinned S profile")
-            if s_profile(k) and b.get("correction_head") != k.get("correction_head"):
-                # An older armed head is valid only for the retained claim of a proven dormant parent
-                # whose later heads are an exact contiguous suffix of decisions it owns.
-                dormant_suffix(root, state, k, workflow, b)
+            if "retry_reservation" in b or "correction_head" in b:
+                reject("Retired S retry/correction boundary fields have no reader")
             if (b.get("contract") != (REVIEW if key == "expected_review" else MUTATION)
                     or b.get("workflow_id") != workflow or b.get("state") != state["current_state"]
                     or b.get("role") != state["active_agent"] or b.get("intent_digest") != k["intent"]["sha256"]):

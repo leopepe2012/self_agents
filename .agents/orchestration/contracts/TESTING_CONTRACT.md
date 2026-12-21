@@ -334,49 +334,14 @@ fenced YAML alike — and cycle delivery is defined by token equality with `exec
 per the stage-return guard in [`RUNTIME_CONTRACT.md`](./RUNTIME_CONTRACT.md). A report carrying a superseded
 token is readable history and never satisfies the current cycle's return check.
 
-### S unused-cycle abandonment
-
-Only pinned S supports [protected retirement](./RUNTIME_APPENDIX_S.md#waiting-tester-retirement).
-In PRE or TESTING, use `tester_stage.py abandon` with the exact token and raw state SHA only
-for an unchecked waiting cycle proven undispatched under the publication guard. A second
-open requires explicit abandonment first unless the old cycle was genuinely delivered or
-conclusively consumed by closed recovery. Legacy repeated-open semantics are unchanged.
-
-Abandonment retains protected chained identity and input snapshots, removes the two open
-blocks in one CAS, and returns `dispatch_authorized: false`. It creates no result or attempt
-and resets no cumulative budget/counter. Reopen gets a fresh token; old envelopes, prepared
-proposals and late reports are inert. After interrupted envelope publication, reconcile the
-exact durable state/lock, abandon that waiting cycle and reopen; never infer no-start from
-a missing envelope, report, metric or CLI error.
-
-S may dispatch an unreserved POST retry within capacity only after the accepted designated writer
-and a genuine failed tester return under unchanged intent, approval, checked scope/plan/
-controls and original verification identity. Blocked reports resolving failed qualify;
-success, rejection, recovery-only or exhausted history does not. Abandonment grants no
-credit and cannot launder an ineligible predecessor. Pending PRE still needs an approved
-earlier ID; pending POST remains forbidden. Unsafe or uncertain activity stays held for
-existing finalization/recovery, not an override. At a settled abandoned frontier, fresh actual
-user cancellation or an independently genuine operational tooling blocker uses only the
-existing transition routes. No tester result is fabricated. Result schemas, handoff shapes,
-role write ownership and independent final verification remain unchanged.
-
-### S raw versus effective results (disabled)
-
-For a pinned `knowledge-core/flex-v2` instance the tester still reports raw results exactly as
-above; `failed`, `blocked` and missing cases are never rewritten. Only the orchestrator-derived
-effective gate may route on verified individual deferrals, and only with a current real POST
-execution (`baseline_ready` always needs the actual PRE report and manifest). An unsealed failed
-PRE or POST report is retained for original-role correction; a sealed report is corrected only as
-an immutable successor that reproduces the sealed facts. Canonical table:
-[S operations](./RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled).
-
 ### Partitioned PRE integration and recovery (dormant)
 
 Partitioned PRE integration is dormant tooling: the prepare/finalize aggregation barrier (`validate_pre_partition_aggregation.py`
 prepare/finalize), the canonical integrator profile, and the recovery/precedence rules live in [`PRE_TEST_PARTITIONER.md`](./PRE_TEST_PARTITIONER.md)
-and are not an active execution path. Single-tester PRE remains the only authorized execution; no partial
-worker outcome, stale sibling evidence, or aggregation result authorizes `baseline_ready` or raises final
-coverage.
+and are not an active execution path. Authorized execution is sequential
+[multi-unit PRE](./RUNTIME_RECOVERY_CORRECTION.md#multi-unit-pre): one tester-owned unit per dispatch, per-unit
+freshness and one aggregate. No partial worker outcome, stale unit result, or partition aggregation result
+authorizes `baseline_ready` or raises final coverage.
 
 ### Implementer local feedback
 
@@ -448,10 +413,10 @@ SLO is not lowered because of a tier.
 
 `workflow_definition_version` pins the workflow definition a record was created under; the current version is `6` and equals each Markdown `schema_version`. Runtime schema remains 1.
 
-- Terminal records stay readable in historical/read-only mode; verify original v1, pilot/native or core evidence in its original shape, without live Git replay. Do not execute historical terminal phases or reconstruct missing receipts.
-- A nonterminal record at version 5 or earlier (including code review) or without a version cannot resume under definition 6. Finish on the exact pinned old harness, or obtain separate explicit approval to restart/replan with a new workflow ID and pristine v6 template. Preserve old state, artifacts, approved decisions and actual workspace delta; the new plan must reconcile that delta. Do not merely change the version field, append a synthetic migration event, enroll an in-flight record, or invent a PRE/knowledge receipt.
-- A separately designed migration requires explicit reviewed approval, exact original evidence and a verified migration procedure. There is no general v5-to-v6 migration helper. The earlier `definition_migrated` event and `workflow_definition_version: 5` rule belong to the pinned v5 harness, not to v6 activation.
-- New v6 delivery requires default policy/bootstrap and durable binding even when capture is disabled; new standalone code review has no knowledge enrollment. DIRECT is unchanged. Rollback: select the prior pinned harness for new work, preserve v6 runtime and real domain docs/index, resolve or finish in-flight v6 on its pinned harness. Never silently downgrade.
+- Terminal records stay readable in historical/read-only mode; verify original v1, retired pilot/native or core evidence in its original shape, without live Git replay. Do not execute historical terminal phases or reconstruct missing receipts.
+- A nonterminal record at version 5 or earlier (including code review) or without a version cannot resume under definition 6 and stays read-only history. Obtain separate explicit approval to restart/replan with a new workflow ID and pristine v6 template. Preserve old state, artifacts, approved decisions and actual workspace delta; the new plan must reconcile that delta. Do not merely change the version field, append a synthetic migration event, enroll an in-flight record, or invent a PRE/knowledge receipt.
+- A separately designed migration requires explicit reviewed approval, exact original evidence and a verified migration procedure. There is no general v5-to-v6 migration helper. The earlier `definition_migrated` event and `workflow_definition_version: 5` rule are retired v5 history, not v6 activation.
+- New v6 delivery requires default policy/bootstrap and durable binding even when capture is disabled; new standalone code review has no knowledge enrollment. DIRECT is unchanged. There is no rollback to a retired harness: preserve v6 runtime and real domain docs/index and finish in-flight v6 on v6. Never silently downgrade.
 
 ### Core report delivery validation
 
@@ -461,29 +426,9 @@ Failed/blocked reports retain classified diagnostics and available evidence, wit
 observations or a missing PRE manifest. The actual result checker and resolution still validate the return
 event; stage-close liveness does not authorize success. Recheck report and dependency hashes under the existing
 state CAS, and retain report bytes in the existing content-addressed artifact store before publication. An
-orphan snapshot after refusal is not authority. Unprofiled and Harness records have no redelivery operation
-or persisted delivery revision.
-
-For S, each seal pins an immutable `tester-delivery/v2` record with
-exact report and dependency snapshots, dispatch/cycle/intent/claim and workspace digest. `activation-publish --publish-operation redeliver`
-accepts `report`, `supersedes` and `correction_reason` only before resolution, with native terminal and idle
-delegation and unchanged workspace/dependencies. Changed bytes require a committed S correction
-that proves equivalence against the current seal. Supersede the prior candidate atomically with
-the active revision. Re-index before resolution. Exact replay is inert. Derive correction spend
-from verified lineage and the limit from the effective v2 policy. Never charge publication twice.
-Semantic or execution changes require fresh dispatch or recovery.
-
-When an S seal cannot be resolved, verified artifact rejection retains the expected revision plus exact observed
-mismatch evidence, or the exact return projection that contradicts the seal. Recovery without an ordinary
-result retains the sealed report as historical evidence, not as an accepted return. A later dispatch opens
-a fresh cycle under existing bounded retry rules. Never reuse a sealed report as evidence of new execution,
-a native terminal callback, or no-start.
-
-Pinned harness uses a separate pre-delivery bounded mechanical correction protocol, not S redelivery. Outstanding/held
-`correction_boundary` blocks tester close. After a settled correction, close validates the canonical report
-under the original cycle token; no test result, measurement, case or evidence identity may change. A correction
-task must not execute tests/builds or shell/code. Context observations, immutable original/attempt snapshots
-and charged correction lineage are retained under the [runtime correction protocol](./RUNTIME_APPENDIX_HARNESS.md#harness-profile-admission-and-correction).
-Invalid preflight is not correctable and uncertain lifecycle/delta stays held.
+orphan snapshot after refusal is not authority. There is no redelivery or correction operation and no
+persisted delivery revision. Semantic or execution changes require fresh dispatch or recovery. A later
+dispatch opens a fresh cycle under existing bounded retry rules. Never reuse a report as evidence of new
+execution, a native terminal callback, or no-start.
 
 Static witnesses and fingerprints support ordinary cache checks only. They confer no separate reuse authority.

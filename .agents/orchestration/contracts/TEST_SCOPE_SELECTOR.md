@@ -98,7 +98,7 @@ actual_delta:
 
 Use the current implementation or remediation delta, not an older retry or an independent worker index.
 Missing evidence requires conservative selection. A draft cannot authorize reuse or reconstruct a mutation receipt.
-See [S protected returns](./RUNTIME_APPENDIX_S.md#protected-returns-and-interruption) for provisional evidence.
+Provisional or unsettled returns are not selection evidence; use only the settled current delta from core finalization.
 
 ## 4. Deterministic Classification
 

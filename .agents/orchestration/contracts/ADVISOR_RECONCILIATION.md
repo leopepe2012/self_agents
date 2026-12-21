@@ -5,7 +5,9 @@
 Only explicit `advisor_mode: checkpoint` on `create_workflow` opts a fresh v6 delivery into advisor
 reconciliation. Submit `bootstrap-publish` before the first child. Keep one canonical ledger at
 `.agents/orchestration/runtime/<workflow_id>-evidence/advisor-concerns.json` with the workflow's
-completion policy. No automatic enrollment, mode upgrade or new enforce enrollment.
+completion policy. No automatic enrollment or mode upgrade. `checkpoint` is the only advisor mode:
+retired `observe`/`enforce` enrollment requests and records fail closed with an `advisor_mode_retired*`
+error naming checkpoint (assessment reports non-pass); they are never relabelled and have no reader.
 
 Continue by workflow ID from any main. Pending reviews, concerns, decisions, debt and warnings stay
 with that workflow. Dispatch attribution follows the original call, index, attempt and child evidence;
@@ -61,16 +63,16 @@ node .agents/scripts/advisor-reconcile.mjs reconcile --root . --workflow-id <id>
 node .agents/scripts/advisor-reconcile.mjs check --root . --workflow-id <id>
 ```
 
-Reconciliation collects only at this explicit review boundary. A known incomplete collection leaves the same native review pending, returns `collection_incomplete` and exit 3, and writes no successful receipt. Repair and explicitly rerun that event. Same-event successful replay neither rescans nor rewrites. Explicit `collect` is diagnostic recovery and invalidates the receipt. `decide --decision <file>` retains existing evidence-backed concern dispositions; `deferred`/`suppressed` in that legacy ledger alone never supplies A completion approval.
+Reconciliation collects only at this explicit review boundary. A known incomplete collection leaves the same native review pending, returns `collection_incomplete` and exit 3, and writes no successful receipt. Repair and explicitly rerun that event. Same-event successful replay neither rescans nor rewrites. Explicit `collect` is diagnostic recovery and invalidates the receipt. `decide --decision <file>` retains existing evidence-backed concern dispositions; `deferred`/`suppressed` in the ledger alone never supplies A completion approval.
 
-Raw `check` semantics and exit codes are unchanged: exit 3 is non-pass, exit 2 is unusable/tooling evidence. `checkpoint pass` is known-source receipt and triage only, never exhaustive coverage. `enforce` retains `omp_runtime_certification_not_implemented` and cannot certify a pass. Standalone HTML generated after reconcile/decide/collect remains a non-authoritative offline presentation; `report` regenerates it without collection, `report --format md` explicitly exports Markdown. Report failure after ledger persistence does not undo reconciliation.
+Raw `check` semantics and exit codes are unchanged: exit 3 is non-pass, exit 2 is unusable/tooling evidence. `checkpoint pass` is known-source receipt and triage only, never exhaustive coverage. No advisor mode certifies runtime execution; a checkpoint pass is never runtime certification. Standalone HTML generated after reconcile/decide/collect remains a non-authoritative offline presentation; `report` regenerates it without collection, `report --format md` explicitly exports Markdown. Report failure after ledger persistence does not undo reconciliation.
 
 ## Fresh-only completion profile
 
 A fresh definition-6 delivery opting into checkpoint pins `advisor-completion/v1` (A). Bootstrap retains
 `advisor-completion-policy/v1` and initial state and publishes `completion_policy`. Check workflow,
 definition, mode, ledger, initial state and policy on replay. Orphan evidence cannot authorize enrollment.
-No in-flight upgrade or fresh S activation. Other profiles retain their own completion proof. Unenrolled
+No in-flight upgrade. Other profiles retain their own completion proof. Unenrolled
 workflows acquire no checkpoint obligation.
 
 ## Ask, repair or explicitly defer
@@ -121,10 +123,10 @@ Under runtime lock then ledger writer exclusion, recompute the shared assessment
 | All / dispatch | Warning-store failure or independent denial | Disclose persistence loss; independent denial still wins | No advisor charge or automatic task replay |
 | A / completion | Clean or all eligible items individually approved | Publish exact assessment/report/debt and terminal state | One ordinary transition; lost acknowledgment reads committed facts |
 | A / completion | Missing answer, noneligible gap, lock, drift or conflict | Ask/repair/exit; no terminal write or wait under lock | Zero extra charge; unchanged item keys retained, changed keys reassessed |
-| Legacy / completion; all / stop | Old proof, finalized history, missing or unverifiable evidence | Retain old authority; surface repair or lawful exit without advisor veto | No rewrite/charge; no new legacy debt or enforce certification |
+| All / stop | Finalized history, retired `observe`/`enforce` record, missing or unverifiable evidence | Surface repair or lawful exit without advisor veto; retired records fail closed | No rewrite/charge; no new debt or certification |
 | All / recovery | Supported operational stage vs review/remediation vs unsettled | Existing blocker/resume vs settled explicit cancellation vs quarantine | Existing counters only; exact fresh frontier/diagnostic required |
 
 Deploy compatible readers and contracts together, quiesce writers and restart OMP at an authorized settled
 boundary. Installed interactive/headless visibility, continuation, restart and platform acceptance remain
-independent gates. Do not hot-swap or lift the [S hold](./RUNTIME_APPENDIX_S.md#s-flexible-guard-profile-creation-disabled).
+independent gates. Do not hot-swap.
 On rollback stop enrollment, preserve journals, evidence and debt and isolate unresolved work.

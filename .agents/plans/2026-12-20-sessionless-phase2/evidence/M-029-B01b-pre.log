@@ -1,0 +1,131 @@
+cwd=F:\CodeSource\self_agents-sessionless-p2 head=2927d6c tree=8d7c838a138172682192a222b1bbfde68ed47960
+python=Python 3.12.10 exe=C:\Users\leope\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe
+status:
+ M .agents/plans/2026-12-20-sessionless-phase2/progress.md
+M  .agents/tests/test_knowledge_candidate_integration.py
+M  .agents/tests/test_knowledge_core.py
+MM .agents/tests/test_knowledge_recovery.py
+ M .omp/config.yml
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/B/
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-027-B01-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-028-B02-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-029-B01b-pre.log
+worktree-diff-sha256(tests)=128edbef11d1fa3840dab3e230b7605c790567ace9bce358c574958eb92b8190
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_candidate_integration.py' -k 'p2_v004' -v
+test_p2_v004_grant_attempt_needs_retired_attempts_user_decision_and_applies_once (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v004_grant_attempt_needs_retired_attempts_user_decision_and_applies_once)
+PRE-O-012 / VP-004 (REQ-002): command (1) grants exactly one attempt, once, on user decision. ... FAIL
+test_p2_v004_work_budget_no_start_economics_and_generation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v004_work_budget_no_start_economics_and_generation)
+PRE-O-012 / VP-004 (REQ-002): proven no-start is free but cannot be repeated unchanged. ... 
+  test_p2_v004_work_budget_no_start_economics_and_generation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v004_work_budget_no_start_economics_and_generation) (ceiling_historical=False)
+PRE-O-012 / VP-004 (REQ-002): proven no-start is free but cannot be repeated unchanged. ... FAIL
+  test_p2_v004_work_budget_no_start_economics_and_generation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v004_work_budget_no_start_economics_and_generation) (ceiling_historical=True)
+PRE-O-012 / VP-004 (REQ-002): proven no-start is free but cannot be repeated unchanged. ... FAIL
+  test_p2_v004_work_budget_no_start_economics_and_generation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v004_work_budget_no_start_economics_and_generation) (no_start_historical=False)
+PRE-O-012 / VP-004 (REQ-002): proven no-start is free but cannot be repeated unchanged. ... FAIL
+  test_p2_v004_work_budget_no_start_economics_and_generation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v004_work_budget_no_start_economics_and_generation) (no_start_historical=True)
+PRE-O-012 / VP-004 (REQ-002): proven no-start is free but cannot be repeated unchanged. ... FAIL
+test_p2_v004_work_budget_no_start_economics_and_generation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v004_work_budget_no_start_economics_and_generation)
+PRE-O-012 / VP-004 (REQ-002): proven no-start is free but cannot be repeated unchanged. ... FAIL
+
+======================================================================
+FAIL: test_p2_v004_grant_attempt_needs_retired_attempts_user_decision_and_applies_once (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v004_grant_attempt_needs_retired_attempts_user_decision_and_applies_once)
+PRE-O-012 / VP-004 (REQ-002): command (1) grants exactly one attempt, once, on user decision.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_candidate_integration.py", line 419, in test_p2_v004_grant_attempt_needs_retired_attempts_user_decision_and_applies_once
+    work_id = self._p2_work_id(ctx)
+              ^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_candidate_integration.py", line 387, in _p2_work_id
+    self.fail("Phase 2 behavior missing: inspect attempts must expose the approval-issued work_id")
+AssertionError: Phase 2 behavior missing: inspect attempts must expose the approval-issued work_id
+
+======================================================================
+FAIL: test_p2_v004_work_budget_no_start_economics_and_generation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v004_work_budget_no_start_economics_and_generation) (ceiling_historical=False)
+PRE-O-012 / VP-004 (REQ-002): proven no-start is free but cannot be repeated unchanged.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_candidate_integration.py", line 143, in assert_a_slot_ceiling
+    case.assertIsNone(_admission_code(numbered(n), retired[:n - 1], historical=historical),
+AssertionError: 'slot_attempts_exhausted' is not None : attempt 3 of one work must be admitted (budget is five)
+
+======================================================================
+FAIL: test_p2_v004_work_budget_no_start_economics_and_generation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v004_work_budget_no_start_economics_and_generation) (ceiling_historical=True)
+PRE-O-012 / VP-004 (REQ-002): proven no-start is free but cannot be repeated unchanged.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_candidate_integration.py", line 143, in assert_a_slot_ceiling
+    case.assertIsNone(_admission_code(numbered(n), retired[:n - 1], historical=historical),
+AssertionError: 'slot_attempts_exhausted' is not None : attempt 3 of one work must be admitted (budget is five)
+
+======================================================================
+FAIL: test_p2_v004_work_budget_no_start_economics_and_generation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v004_work_budget_no_start_economics_and_generation) (no_start_historical=False)
+PRE-O-012 / VP-004 (REQ-002): proven no-start is free but cannot be repeated unchanged.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_candidate_integration.py", line 266, in test_p2_v004_work_budget_no_start_economics_and_generation
+    self.assertIsNone(_admission_code(changed, after_veto, historical=historical),
+AssertionError: 'retry_predecessor_invalid' is not None : a changed prompt must admit the fifth turn after a free no-start
+
+======================================================================
+FAIL: test_p2_v004_work_budget_no_start_economics_and_generation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v004_work_budget_no_start_economics_and_generation) (no_start_historical=True)
+PRE-O-012 / VP-004 (REQ-002): proven no-start is free but cannot be repeated unchanged.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_candidate_integration.py", line 266, in test_p2_v004_work_budget_no_start_economics_and_generation
+    self.assertIsNone(_admission_code(changed, after_veto, historical=historical),
+AssertionError: 'retry_predecessor_invalid' is not None : a changed prompt must admit the fifth turn after a free no-start
+
+======================================================================
+FAIL: test_p2_v004_work_budget_no_start_economics_and_generation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v004_work_budget_no_start_economics_and_generation)
+PRE-O-012 / VP-004 (REQ-002): proven no-start is free but cannot be repeated unchanged.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_candidate_integration.py", line 282, in test_p2_v004_work_budget_no_start_economics_and_generation
+    self.assertNotEqual(fresh, work, "new_generation must open a new work")
+AssertionError: 'ed950b7460532e3a2a4449d38d9c37863e06525d8bef3adb8fb133f86c8868c1' == 'ed950b7460532e3a2a4449d38d9c37863e06525d8bef3adb8fb133f86c8868c1' : new_generation must open a new work
+
+----------------------------------------------------------------------
+Ran 2 tests in 99.399s
+
+FAILED (failures=6)
+exit=1
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_candidate_integration.py' -k 'p2_v005' -v
+test_p2_v005_failure_route_and_blocked_resume_keep_independent_works (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v005_failure_route_and_blocked_resume_keep_independent_works)
+PRE-O-012 / VP-005 (REQ-002, REQ-005): re-entry keeps both works and their consumed spend. ... FAIL
+
+======================================================================
+FAIL: test_p2_v005_failure_route_and_blocked_resume_keep_independent_works (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v005_failure_route_and_blocked_resume_keep_independent_works)
+PRE-O-012 / VP-005 (REQ-002, REQ-005): re-entry keeps both works and their consumed spend.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_candidate_integration.py", line 313, in test_p2_v005_failure_route_and_blocked_resume_keep_independent_works
+    self.assertEqual(reopened, accepted["slot_id"], f"{unit} must stay the same work after re-entry")
+AssertionError: '6684dec79f787ca2f19521f8d74c4c4fc971bf63c7868ace0afaf61ae07ab1e2' != 'ed950b7460532e3a2a4449d38d9c37863e06525d8bef3adb8fb133f86c8868c1'
+- 6684dec79f787ca2f19521f8d74c4c4fc971bf63c7868ace0afaf61ae07ab1e2
++ ed950b7460532e3a2a4449d38d9c37863e06525d8bef3adb8fb133f86c8868c1
+ : TASK-001 must stay the same work after re-entry
+
+----------------------------------------------------------------------
+Ran 1 test in 0.022s
+
+FAILED (failures=1)
+exit=1
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_core.py' -k 'test_w04b_slot_v2_independent_attempts_and_intent_stability' -v
+test_w04b_slot_v2_independent_attempts_and_intent_stability (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04b_slot_v2_independent_attempts_and_intent_stability) ... FAIL
+
+======================================================================
+FAIL: test_w04b_slot_v2_independent_attempts_and_intent_stability (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04b_slot_v2_independent_attempts_and_intent_stability)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_core.py", line 1076, in test_w04b_slot_v2_independent_attempts_and_intent_stability
+    self.assertEqual(a, core.logical_slot(reentered, intent, execution_unit_id="TASK-001", role="implementer"),
+AssertionError: 'ed950b7460532e3a2a4449d38d9c37863e06525d8bef3adb8fb133f86c8868c1' != '6684dec79f787ca2f19521f8d74c4c4fc971bf63c7868ace0afaf61ae07ab1e2'
+- ed950b7460532e3a2a4449d38d9c37863e06525d8bef3adb8fb133f86c8868c1
++ 6684dec79f787ca2f19521f8d74c4c4fc971bf63c7868ace0afaf61ae07ab1e2
+ : re-entering IMPLEMENTATION after a TESTING failure must keep the same work
+
+----------------------------------------------------------------------
+Ran 1 test in 0.021s
+
+FAILED (failures=1)
+exit=1

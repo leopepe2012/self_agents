@@ -1,0 +1,11 @@
+TASK-006 slice 5c check; HEAD 434e06fcbf4b562a76feb84e834cdc68e50fabca + working tree
+compile exit=0
+## test_knowledge_core -k W04
+Ran 20 tests in 0.022s
+OK
+## test_knowledge_candidate_integration -k p2_v00
+Ran 3 tests in 92.576s
+OK
+## test_knowledge_recovery -k test_p2_v018_grant_is_refused
+Ran 1 test in 88.294s
+OK

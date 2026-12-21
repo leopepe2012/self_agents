@@ -1,0 +1,318 @@
+cwd=F:\CodeSource\self_agents-sessionless-p2 head=2927d6c tree=8d7c838a138172682192a222b1bbfde68ed47960
+python=Python 3.12.10 exe=C:\Users\leope\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe
+status:
+ M .agents/plans/2026-12-20-sessionless-phase2/progress.md
+M  .agents/tests/test_contract_validators.py
+M  .agents/tests/test_knowledge_candidate_integration.py
+M  .agents/tests/test_knowledge_core.py
+M  .agents/tests/test_knowledge_core_task_guard.mjs
+M  .agents/tests/test_knowledge_crash_recovery.py
+M  .agents/tests/test_knowledge_default_activation.py
+M  .agents/tests/test_knowledge_recovery.py
+M  .agents/tests/test_knowledge_round2.py
+M  .agents/tests/test_tester_stage.py
+ M .omp/config.yml
+M  .omp/extensions/enforce-agent-boundaries.test.mjs
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/B/
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-027-B01-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-028-B02-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-029-B01b-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-030-B02b-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-031-B03-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-032-B04-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-033-B04b-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-034-B05-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-035-B06-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-036-B07-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-037-B09-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-038-B07b-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-039-B06b-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-040-B10-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-041-B11-pre.log
+worktree-diff-sha256(tests)=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_crash_recovery.py' -k 'p2_v011' -v
+test_p2_v011_integrate_crash_after_checkout_sync_records_actual_oid_once_as_debt (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_after_checkout_sync_records_actual_oid_once_as_debt) ... FAIL
+test_p2_v011_integrate_crash_before_ref_cas_cancels_reservation_without_git_effect (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_before_ref_cas_cancels_reservation_without_git_effect) ... FAIL
+test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift) ... 
+  test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift) (window='after_sync', kind='worktree') ... FAIL
+  test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift) (window='after_sync', kind='index') ... FAIL
+  test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift) (window='after_cas', kind='worktree') ... ERROR
+test_p2_v011_plan_crash_after_ref_cas_records_effect_once_without_approval_or_second_effect (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_plan_crash_after_ref_cas_records_effect_once_without_approval_or_second_effect) ... FAIL
+test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done) ... 
+  test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done) (window='before_cas') ... FAIL
+  test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done) (window='after_cas') ... FAIL
+test_p2_v011_unprovable_integrate_settles_uncertain_then_accept_as_is_closes_debt_without_git (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_unprovable_integrate_settles_uncertain_then_accept_as_is_closes_debt_without_git) ... FAIL
+test_p2_v011_unprovable_plan_marker_is_fenced_not_cancelled_and_settles_only_after_publisher_exit (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_unprovable_plan_marker_is_fenced_not_cancelled_and_settles_only_after_publisher_exit) ... FAIL
+
+======================================================================
+ERROR: test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift) (window='after_cas', kind='worktree')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1744, in test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift
+    ctx["target_path"].write_bytes(drift_bytes)
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\pathlib.py", line 1036, in write_bytes
+    with self.open(mode='wb') as f:
+         ^^^^^^^^^^^^^^^^^^^^
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\pathlib.py", line 1013, in open
+    return io.open(self, mode, buffering, encoding, errors, newline)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\Users\\leope\\AppData\\Local\\Temp\\p1-operations-eoxmllxz\\src\\refund\\new.py'
+
+======================================================================
+FAIL: test_p2_v011_integrate_crash_after_checkout_sync_records_actual_oid_once_as_debt (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_after_checkout_sync_records_actual_oid_once_as_debt)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1287, in _b_cancel
+    return _submit(ctx["root"], ctx["workflow"], revision,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 47, in _submit
+    return _host_request(root, "submit", {
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 41, in _host_request
+    return operations._serve_request(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1718, in _serve_request
+    return _dispatch(root, envelope, host)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1750, in _dispatch
+    result = function(root, host=host, **params)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1164, in submit
+    raise OperationError("invalid_request", "Select a supported action and revision", operation_id)
+knowledge_operations.OperationError: Select a supported action and revision
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1718, in test_p2_v011_integrate_crash_after_checkout_sync_records_actual_oid_once_as_debt
+    result = _b_cancel(self, ctx, "integrate-after-sync", revision=revision)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1290, in _b_cancel
+    case.fail(f"Phase 2 behavior missing: 'cancel' refused with "
+AssertionError: Phase 2 behavior missing: 'cancel' refused with invalid_request: Select a supported action and revision
+
+======================================================================
+FAIL: test_p2_v011_integrate_crash_before_ref_cas_cancels_reservation_without_git_effect (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_before_ref_cas_cancels_reservation_without_git_effect)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1287, in _b_cancel
+    return _submit(ctx["root"], ctx["workflow"], revision,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 47, in _submit
+    return _host_request(root, "submit", {
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 41, in _host_request
+    return operations._serve_request(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1718, in _serve_request
+    return _dispatch(root, envelope, host)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1750, in _dispatch
+    result = function(root, host=host, **params)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1164, in submit
+    raise OperationError("invalid_request", "Select a supported action and revision", operation_id)
+knowledge_operations.OperationError: Select a supported action and revision
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1697, in test_p2_v011_integrate_crash_before_ref_cas_cancels_reservation_without_git_effect
+    result = _b_cancel(self, ctx, "integrate-before-cas", revision=revision)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1290, in _b_cancel
+    case.fail(f"Phase 2 behavior missing: 'cancel' refused with "
+AssertionError: Phase 2 behavior missing: 'cancel' refused with invalid_request: Select a supported action and revision
+
+======================================================================
+FAIL: test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift) (window='after_sync', kind='worktree')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1287, in _b_cancel
+    return _submit(ctx["root"], ctx["workflow"], revision,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 47, in _submit
+    return _host_request(root, "submit", {
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 41, in _host_request
+    return operations._serve_request(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1718, in _serve_request
+    return _dispatch(root, envelope, host)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1750, in _dispatch
+    result = function(root, host=host, **params)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1164, in submit
+    raise OperationError("invalid_request", "Select a supported action and revision", operation_id)
+knowledge_operations.OperationError: Select a supported action and revision
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1748, in test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift
+    result = _b_cancel(self, ctx, f"integrate-drift-{window}-{kind}")
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1290, in _b_cancel
+    case.fail(f"Phase 2 behavior missing: 'cancel' refused with "
+AssertionError: Phase 2 behavior missing: 'cancel' refused with invalid_request: Select a supported action and revision
+
+======================================================================
+FAIL: test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift) (window='after_sync', kind='index')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1287, in _b_cancel
+    return _submit(ctx["root"], ctx["workflow"], revision,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 47, in _submit
+    return _host_request(root, "submit", {
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 41, in _host_request
+    return operations._serve_request(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1718, in _serve_request
+    return _dispatch(root, envelope, host)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1750, in _dispatch
+    result = function(root, host=host, **params)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1164, in submit
+    raise OperationError("invalid_request", "Select a supported action and revision", operation_id)
+knowledge_operations.OperationError: Select a supported action and revision
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1748, in test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift
+    result = _b_cancel(self, ctx, f"integrate-drift-{window}-{kind}")
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1290, in _b_cancel
+    case.fail(f"Phase 2 behavior missing: 'cancel' refused with "
+AssertionError: Phase 2 behavior missing: 'cancel' refused with invalid_request: Select a supported action and revision
+
+======================================================================
+FAIL: test_p2_v011_plan_crash_after_ref_cas_records_effect_once_without_approval_or_second_effect (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_plan_crash_after_ref_cas_records_effect_once_without_approval_or_second_effect)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1287, in _b_cancel
+    return _submit(ctx["root"], ctx["workflow"], revision,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 47, in _submit
+    return _host_request(root, "submit", {
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 41, in _host_request
+    return operations._serve_request(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1718, in _serve_request
+    return _dispatch(root, envelope, host)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1750, in _dispatch
+    result = function(root, host=host, **params)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1164, in submit
+    raise OperationError("invalid_request", "Select a supported action and revision", operation_id)
+knowledge_operations.OperationError: Select a supported action and revision
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1773, in test_p2_v011_plan_crash_after_ref_cas_records_effect_once_without_approval_or_second_effect
+    result = _b_cancel(self, fx, "plan-after-cas", revision=revision)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1290, in _b_cancel
+    case.fail(f"Phase 2 behavior missing: 'cancel' refused with "
+AssertionError: Phase 2 behavior missing: 'cancel' refused with invalid_request: Select a supported action and revision
+
+======================================================================
+FAIL: test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done) (window='before_cas')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1890, in test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done
+    receipt = _b11_view_key(self, ctx, "debt")[0]["receipt_ref"]
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1554, in _b11_view_key
+    case.fail(f"Phase 2 behavior missing: inspect exposes no '{key}' projection")
+AssertionError: Phase 2 behavior missing: inspect exposes no 'debt' projection
+
+======================================================================
+FAIL: test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done) (window='after_cas')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1890, in test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done
+    receipt = _b11_view_key(self, ctx, "debt")[0]["receipt_ref"]
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1554, in _b11_view_key
+    case.fail(f"Phase 2 behavior missing: inspect exposes no '{key}' projection")
+AssertionError: Phase 2 behavior missing: inspect exposes no 'debt' projection
+
+======================================================================
+FAIL: test_p2_v011_unprovable_integrate_settles_uncertain_then_accept_as_is_closes_debt_without_git (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_unprovable_integrate_settles_uncertain_then_accept_as_is_closes_debt_without_git)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1287, in _b_cancel
+    return _submit(ctx["root"], ctx["workflow"], revision,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 47, in _submit
+    return _host_request(root, "submit", {
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 41, in _host_request
+    return operations._serve_request(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1718, in _serve_request
+    return _dispatch(root, envelope, host)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1750, in _dispatch
+    result = function(root, host=host, **params)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1164, in submit
+    raise OperationError("invalid_request", "Select a supported action and revision", operation_id)
+knowledge_operations.OperationError: Select a supported action and revision
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1838, in test_p2_v011_unprovable_integrate_settles_uncertain_then_accept_as_is_closes_debt_without_git
+    result = _b_cancel(self, ctx, "integrate-uncertain")
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1290, in _b_cancel
+    case.fail(f"Phase 2 behavior missing: 'cancel' refused with "
+AssertionError: Phase 2 behavior missing: 'cancel' refused with invalid_request: Select a supported action and revision
+
+======================================================================
+FAIL: test_p2_v011_unprovable_plan_marker_is_fenced_not_cancelled_and_settles_only_after_publisher_exit (test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_unprovable_plan_marker_is_fenced_not_cancelled_and_settles_only_after_publisher_exit)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1287, in _b_cancel
+    return _submit(ctx["root"], ctx["workflow"], revision,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 47, in _submit
+    return _host_request(root, "submit", {
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 41, in _host_request
+    return operations._serve_request(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1718, in _serve_request
+    return _dispatch(root, envelope, host)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1750, in _dispatch
+    result = function(root, host=host, **params)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1164, in submit
+    raise OperationError("invalid_request", "Select a supported action and revision", operation_id)
+knowledge_operations.OperationError: Select a supported action and revision
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1804, in test_p2_v011_unprovable_plan_marker_is_fenced_not_cancelled_and_settles_only_after_publisher_exit
+    result = _b_cancel(self, fx, "plan-uncertain")
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_crash_recovery.py", line 1290, in _b_cancel
+    case.fail(f"Phase 2 behavior missing: 'cancel' refused with "
+AssertionError: Phase 2 behavior missing: 'cancel' refused with invalid_request: Select a supported action and revision
+
+----------------------------------------------------------------------
+Ran 7 tests in 208.897s
+
+FAILED (failures=9, errors=1)
+exit=1

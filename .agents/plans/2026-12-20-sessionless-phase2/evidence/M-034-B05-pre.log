@@ -1,0 +1,161 @@
+cwd=F:\CodeSource\self_agents-sessionless-p2 head=2927d6c tree=8d7c838a138172682192a222b1bbfde68ed47960
+python=Python 3.12.10 exe=C:\Users\leope\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe
+status:
+ M .agents/plans/2026-12-20-sessionless-phase2/progress.md
+ M .agents/tests/test_contract_validators.py
+M  .agents/tests/test_knowledge_candidate_integration.py
+MM .agents/tests/test_knowledge_core.py
+ M .agents/tests/test_knowledge_core_task_guard.mjs
+M  .agents/tests/test_knowledge_crash_recovery.py
+ M .agents/tests/test_knowledge_default_activation.py
+MM .agents/tests/test_knowledge_recovery.py
+M  .agents/tests/test_knowledge_round2.py
+ M .agents/tests/test_tester_stage.py
+ M .omp/config.yml
+ M .omp/extensions/enforce-agent-boundaries.test.mjs
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/B/
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-027-B01-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-028-B02-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-029-B01b-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-030-B02b-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-031-B03-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-032-B04-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-033-B04b-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-034-B05-pre.log
+worktree-diff-sha256(tests)=8be82060840c88c930de6de173183a19a39f22ea209b5e65c51dd6eaf980309e
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_round2.py' -k 'p2_v012' -v
+test_p2_v012_clean_deferred_is_settled_while_controls_and_nonterminal_still_block (test_knowledge_round2.SessionlessResourceConflictTests.test_p2_v012_clean_deferred_is_settled_while_controls_and_nonterminal_still_block) ... FAIL
+test_p2_v012_consent_matching_observed_descendants_releases_only_after_host_exit (test_knowledge_round2.SessionlessResourceConflictTests.test_p2_v012_consent_matching_observed_descendants_releases_only_after_host_exit) ... FAIL
+test_p2_v012_legacy_record_is_read_for_envelope_and_controls_only (test_knowledge_round2.SessionlessResourceConflictTests.test_p2_v012_legacy_record_is_read_for_envelope_and_controls_only) ... FAIL
+test_p2_v012_writer_fence_blocks_until_host_exit_and_clean_scan_and_other_proofs_do_not_replace_it (test_knowledge_round2.SessionlessResourceConflictTests.test_p2_v012_writer_fence_blocks_until_host_exit_and_clean_scan_and_other_proofs_do_not_replace_it) ... FAIL
+
+======================================================================
+FAIL: test_p2_v012_clean_deferred_is_settled_while_controls_and_nonterminal_still_block (test_knowledge_round2.SessionlessResourceConflictTests.test_p2_v012_clean_deferred_is_settled_while_controls_and_nonterminal_still_block)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_round2.py", line 1637, in test_p2_v012_clean_deferred_is_settled_while_controls_and_nonterminal_still_block
+    self.assertEqual(clean["reasons"], [],
+AssertionError: Lists differ: ['deferred'] != []
+
+First list contains 1 additional elements.
+First extra element 0:
+'deferred'
+
+- ['deferred']
++ [] : Phase 2 behavior missing: clean DEFERRED must not be reported as a control
+
+======================================================================
+FAIL: test_p2_v012_consent_matching_observed_descendants_releases_only_after_host_exit (test_knowledge_round2.SessionlessResourceConflictTests.test_p2_v012_consent_matching_observed_descendants_releases_only_after_host_exit)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_round2.py", line 1340, in submit
+    return self.request(fx, name, action, payload)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_round2.py", line 1333, in request
+    return serve(fx["root"], "submit", {
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_round2.py", line 130, in serve
+    return operations._serve_request(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1718, in _serve_request
+    return _dispatch(root, envelope, host)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1750, in _dispatch
+    result = function(root, host=host, **params)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1164, in submit
+    raise OperationError("invalid_request", "Select a supported action and revision", operation_id)
+knowledge_operations.OperationError: Select a supported action and revision
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_round2.py", line 1769, in test_p2_v012_consent_matching_observed_descendants_releases_only_after_host_exit
+    fx = self.writer_fenced()
+         ^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_round2.py", line 1710, in writer_fenced
+    self.submit(fx, "cancel", "cancel", {"user_decision_ref": decision})
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_round2.py", line 1342, in submit
+    self.fail(f"Phase 2 behavior missing: {action!r} refused with "
+AssertionError: Phase 2 behavior missing: 'cancel' refused with invalid_request: Select a supported action and revision
+
+======================================================================
+FAIL: test_p2_v012_legacy_record_is_read_for_envelope_and_controls_only (test_knowledge_round2.SessionlessResourceConflictTests.test_p2_v012_legacy_record_is_read_for_envelope_and_controls_only)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_round2.py", line 1678, in test_p2_v012_legacy_record_is_read_for_envelope_and_controls_only
+    self.assertTrue(result["complete"],
+AssertionError: False is not true : Phase 2 behavior missing: a legacy record is classified from its envelope: {'complete': False, 'roots': ['C:\\Users\\leope\\AppData\\Local\\Temp\\round2-audit-k_ztnx62'], 'workflows': [], 'ignored': [], 'controls': [], 'unsettled': True}
+
+======================================================================
+FAIL: test_p2_v012_writer_fence_blocks_until_host_exit_and_clean_scan_and_other_proofs_do_not_replace_it (test_knowledge_round2.SessionlessResourceConflictTests.test_p2_v012_writer_fence_blocks_until_host_exit_and_clean_scan_and_other_proofs_do_not_replace_it)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_round2.py", line 1340, in submit
+    return self.request(fx, name, action, payload)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_round2.py", line 1333, in request
+    return serve(fx["root"], "submit", {
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_round2.py", line 130, in serve
+    return operations._serve_request(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1718, in _serve_request
+    return _dispatch(root, envelope, host)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1750, in _dispatch
+    result = function(root, host=host, **params)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_operations.py", line 1164, in submit
+    raise OperationError("invalid_request", "Select a supported action and revision", operation_id)
+knowledge_operations.OperationError: Select a supported action and revision
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_round2.py", line 1743, in test_p2_v012_writer_fence_blocks_until_host_exit_and_clean_scan_and_other_proofs_do_not_replace_it
+    fx = self.writer_fenced()
+         ^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_round2.py", line 1710, in writer_fenced
+    self.submit(fx, "cancel", "cancel", {"user_decision_ref": decision})
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_round2.py", line 1342, in submit
+    self.fail(f"Phase 2 behavior missing: {action!r} refused with "
+AssertionError: Phase 2 behavior missing: 'cancel' refused with invalid_request: Select a supported action and revision
+
+----------------------------------------------------------------------
+Ran 4 tests in 56.155s
+
+FAILED (failures=4)
+exit=1
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_operator_recovery.py' -k 'p1_v005' -v
+test_p1_v005_live_or_unknown_host_blocks_competing_interruption_not_inspection (test_knowledge_operator_recovery.SessionlessProcessObservationTests.test_p1_v005_live_or_unknown_host_blocks_competing_interruption_not_inspection) ... ok
+test_p1_v005_second_instance_host_identity_and_liveness_are_typed (test_knowledge_operator_recovery.SessionlessProcessObservationTests.test_p1_v005_second_instance_host_identity_and_liveness_are_typed) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 95.349s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_round2.py' -k 'test_cr015_default_and_audit_agree_on_live_controls_and_default_has_no_warnings' -v
+test_cr015_default_and_audit_agree_on_live_controls_and_default_has_no_warnings (test_knowledge_round2.InventoryAuditBoundaryTests.test_cr015_default_and_audit_agree_on_live_controls_and_default_has_no_warnings) ... FAIL
+
+======================================================================
+FAIL: test_cr015_default_and_audit_agree_on_live_controls_and_default_has_no_warnings (test_knowledge_round2.InventoryAuditBoundaryTests.test_cr015_default_and_audit_agree_on_live_controls_and_default_has_no_warnings)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_round2.py", line 1248, in test_cr015_default_and_audit_agree_on_live_controls_and_default_has_no_warnings
+    self.assertEqual(reasons["wf-deferred"], [],
+AssertionError: Lists differ: ['deferred'] != []
+
+First list contains 1 additional elements.
+First extra element 0:
+'deferred'
+
+- ['deferred']
++ [] : Phase 2 behavior missing: a clean DEFERRED workflow is terminal and is not a control
+
+----------------------------------------------------------------------
+Ran 1 test in 2.356s
+
+FAILED (failures=1)
+exit=1

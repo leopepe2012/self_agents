@@ -34,10 +34,6 @@ class CandidateRoutingTests(unittest.TestCase):
                 old={**state,"workflow_definition_version":5,"execution":{}}
                 with self.assertRaisesRegex(ValueError,"resume is blocked"):
                     definitions.phase_kind(old,"verify")
-                old["current_state"]="CANCELLED"
-                self.assertEqual(definitions.phase_kind(old,"verify"),"legacy")
-                with self.assertRaisesRegex(ValueError,"Historical"):
-                    definitions.phase_kind(old,"result")
             for value in (None,{"mode":"knowledge-v2-pilot"},{"mode":"knowledge-v2","adoption_ref":"fake"}):
                 broken=deepcopy(state)
                 broken["execution"]["project_knowledge"]=value
@@ -52,10 +48,6 @@ class CandidateRoutingTests(unittest.TestCase):
             marked["metadata"]={"additional_context":{"notes":["project_knowledge=v2_pilot; approval_ref=legacy"]}}
             with self.assertRaisesRegex(ValueError,"legacy knowledge enrollment"):
                 definitions.phase_kind(marked,"core-prepare")
-            native=deepcopy(state)
-            native["execution"]["project_knowledge"]["native_guard"]="native"
-            with self.assertRaisesRegex(ValueError,"ownership are separate"):
-                definitions.phase_kind(native,"core-prepare")
         excluded={"workflow_definition_version":6,"workflow_name":"wf_code_review","current_state":"CODE_REVIEW","execution":{}}
         self.assertEqual(definitions.lifecycle_kind(excluded),"excluded")
         with self.assertRaises(ValueError):
@@ -64,11 +56,30 @@ class CandidateRoutingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Excluded"):
             definitions.lifecycle_kind(excluded)
 
+    def test_retired_profile_pilot_and_v5_records_have_no_reader(self):
+        """PRE-O-004 / VP-003: only the active unprofiled delivery v6 route and schema are accepted."""
+        from copy import deepcopy
+        from knowledge_bootstrap import fragment
+        base={"workflow_definition_version":6,"workflow_name":"wf_feature_development","current_state":"PLAN_REVIEW",
+              "execution":{"project_knowledge":fragment({"ref":"policy","sha256":"a"*64})}}
+        self.assertEqual(definitions.lifecycle_kind(base),"core")
+        # Literal values: the S/Harness constants are retired from workflow_definition.
+        for profile in ("knowledge-core/flex-v2","knowledge-core/harness-v1"):
+            with self.subTest(explicit_profile=profile):
+                profiled=deepcopy(base)
+                profiled["execution"]["project_knowledge"]["contract_profile"]=profile
+                with self.assertRaises(ValueError):
+                    definitions.lifecycle_kind(profiled)
+        with self.subTest(v5_terminal_record="no legacy reader"):
+            old={**base,"workflow_definition_version":5,"execution":{},"current_state":"CANCELLED"}
+            with self.assertRaises(ValueError):
+                definitions.phase_kind(old,"verify")
+
     def test_normal_core_validator_uses_same_candidate_reader_after_switch(self):
         from knowledge_bootstrap import fragment
         state={"workflow_id":"routing-fixture","workflow_definition_version":6,"workflow_name":"wf_quick_update","current_state":"QUICK_ANALYSIS",
                "execution":{"project_knowledge":fragment({"ref":"policy","sha256":"a"*64})}}
-        with patch.object(runtime,"verify_default_policy"), patch.object(runtime,"native_enrollment"), patch.object(runtime,"journal",return_value=None), patch("knowledge_candidate_validation.candidate_errors",return_value=["fixture refusal"]) as verify:
+        with patch.object(runtime,"verify_default_policy"), patch.object(runtime,"journal",return_value=None), patch("knowledge_candidate_validation.candidate_errors",return_value=["fixture refusal"]) as verify:
             with patch.object(definitions,"CURRENT_DEFINITION_VERSION",5):
                 self.assertIn("staged",runtime.knowledge_runtime_errors(Path("."),state)[0])
             verify.assert_not_called()

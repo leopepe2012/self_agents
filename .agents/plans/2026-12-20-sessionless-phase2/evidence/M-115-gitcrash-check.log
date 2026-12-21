@@ -1,0 +1,23 @@
+SessionlessGitCrashWindowTests + round2 p2_v013 (B12) after fixes; HEAD f87004494c380c3aae571387bb43a5f8e5cce999 + working tree
+## g
+Ran 7 tests in 242.649s
+OK
+## r13
+ERROR: test_p2_v013_uncertain_effect_survives_cancel_and_settles_only_after_exit_clearance_and_baseline_consent (test_knowledge_round2.SessionlessCorruptionTests.test_p2_v013_uncertain_effect_survives_cancel_and_settles_only_after_exit_clea
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\Users\\leope\\AppData\\Local\\Temp\\tmpqhg8jmyk\\ws\\src\\refund\\new.py'
+FAIL: test_p2_v013_cancel_over_damaged_chain_records_recovery_anchor_and_replays_from_it (test_knowledge_round2.SessionlessCorruptionTests.test_p2_v013_cancel_over_damaged_chain_records_recovery_anchor_and_replays_from_it)
+check_knowledge_targets.CheckError: Missing evidence or SHA-256 mismatch
+check_knowledge_targets.CheckError: Missing evidence or SHA-256 mismatch
+AssertionError: Phase 2 behavior missing: 'cancel' must run from a recovery anchor over damaged control: CheckError: evidence_unusable: Missing evidence or SHA-256 mismatch
+FAIL: test_p2_v013_damaged_business_payload_is_quarantined_by_user_decision_and_never_reused (test_knowledge_round2.SessionlessCorruptionTests.test_p2_v013_damaged_business_payload_is_quarantined_by_user_decision_and_never_reused)
+AssertionError: None is not an instance of <class 'list'> : Phase 2 behavior missing: inspect must report corrupt_refs[]
+FAIL: test_p2_v013_inspect_gathers_independent_corrupt_refs_by_role_and_dependent_operation_fails_closed (test_knowledge_round2.SessionlessCorruptionTests.test_p2_v013_inspect_gathers_independent_corrupt_refs_by_role_and_dependent_operation
+check_knowledge_targets.CheckError: Missing evidence or SHA-256 mismatch
+check_knowledge_targets.CheckError: Missing evidence or SHA-256 mismatch
+AssertionError: Phase 2 behavior missing: inspect must return a degraded view with corrupt_refs[] instead of stopping at the first damaged ref: CheckError: Missing evidence or SHA-256 mismatch
+FAIL: test_p2_v013_missing_business_payload_is_quarantined_with_null_observed_and_a_diagnostic (test_knowledge_round2.SessionlessCorruptionTests.test_p2_v013_missing_business_payload_is_quarantined_with_null_observed_and_a_diagnostic)
+AssertionError: None is not an instance of <class 'list'> : Phase 2 behavior missing: inspect must report corrupt_refs[]
+FAIL: test_p2_v013_unknown_allowed_paths_are_unsupported_live_control_and_cancel_does_not_guess (test_knowledge_round2.SessionlessCorruptionTests.test_p2_v013_unknown_allowed_paths_are_unsupported_live_control_and_cancel_does_not_guess)
+AssertionError: 'unsupported_live_control' not found in 'evidence_unusable Missing evidence or SHA-256 mismatch {}' : no determinable allowed paths is outside U5: stop for operator quarantine
+Ran 6 tests in 137.405s
+FAILED (failures=5, errors=1)

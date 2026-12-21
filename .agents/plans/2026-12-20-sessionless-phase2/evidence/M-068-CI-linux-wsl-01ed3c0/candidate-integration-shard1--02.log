@@ -1,0 +1,590 @@
+# job=candidate-integration-shard1 step=2 name=Run candidate-integration shard 1 of 3
+# run:
+python .agents/scripts/unittest_shard.py --pattern test_knowledge_candidate_integration.py --shard 1 --of 3
+# ---
+test_all_six_core_stages_accept_verified_success_and_failure (test_knowledge_candidate_integration.CandidateIntegrationTests.test_all_six_core_stages_accept_verified_success_and_failure) ... ok
+test_candidate_approval_to_atomic_completion_with_actual_tester_open_close (test_knowledge_candidate_integration.CandidateIntegrationTests.test_candidate_approval_to_atomic_completion_with_actual_tester_open_close) ... ok
+test_candidate_review_findings_and_production_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_candidate_review_findings_and_production_remediation) ... ok
+test_cr021_harness_correction_host_admission_checks_parent_provenance (test_knowledge_candidate_integration.CandidateIntegrationTests.test_cr021_harness_correction_host_admission_checks_parent_provenance) ... ok
+test_interrupted_native_execution_recovery_and_retry (test_knowledge_candidate_integration.CandidateIntegrationTests.test_interrupted_native_execution_recovery_and_retry) ... ok
+test_kgf_followup_historical_valid_frontier_zero_preserved (test_knowledge_candidate_integration.CandidateIntegrationTests.test_kgf_followup_historical_valid_frontier_zero_preserved)
+VP-003 AC-003: valid retained replay still accepts frontier zero unchanged. ... ok
+test_publisher_s2_review_receipt_readiness (test_knowledge_candidate_integration.CandidateIntegrationTests.test_publisher_s2_review_receipt_readiness) ... ok
+test_review_and_remediation_settled_cancellation_across_deliveries (test_knowledge_candidate_integration.CandidateIntegrationTests.test_review_and_remediation_settled_cancellation_across_deliveries) ... ok
+test_rr1_vp004_cr004_sealed_successor_resolves_from_retained_snapshot_after_canonical_path_reuse (test_knowledge_candidate_integration.CandidateIntegrationTests.test_rr1_vp004_cr004_sealed_successor_resolves_from_retained_snapshot_after_canonical_path_reuse)
+A later tester cycle reusing the canonical report path cannot change what the older selection resolved. ... ok
+test_rr1_vp007_cr007_root_and_slot_exhaustion_report_together_and_need_one_complete_vector (test_knowledge_candidate_integration.CandidateIntegrationTests.test_rr1_vp007_cr007_root_and_slot_exhaustion_report_together_and_need_one_complete_vector)
+Admission, status and the decision frame show root and slot stops together; partial grants never publish. ... ok
+test_s3b_gap1_independent_units_race_for_one_boundary (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_gap1_independent_units_race_for_one_boundary)
+VP-005: two prepared units race for one checkout; exactly one arms and the other is refused on every surface. ... ok
+test_s3b_gap1_sequential_units_settle_reopen_and_exclude_a_second_claim (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_gap1_sequential_units_settle_reopen_and_exclude_a_second_claim)
+VP-002 / VP-005 / VP-007: sequential slots settle and replay; a held claim excludes another unit; crash points stay inert. ... ok
+test_s3b_pre_o002_sequential_units_start_on_own_slot_and_charge_only_their_correction (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_pre_o002_sequential_units_start_on_own_slot_and_charge_only_their_correction)
+PRE-O-002 / REQ-002,003,004,010: after accepted A, B starts initial on another slot; one settled B correction is one B charge. ... ok
+test_s3b_vp002_retained_history_with_children_and_grants_replays_without_git (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_vp002_retained_history_with_children_and_grants_replays_without_git)
+VP-002 / AC-009: the same lifecycle's terminal retained history (settled children, both grants) replays after ... ok
+test_scheduled_writer_retry_and_earlier_dispatch_after_writer_refusals (test_knowledge_candidate_integration.CandidateIntegrationTests.test_scheduled_writer_retry_and_earlier_dispatch_after_writer_refusals) ... ok
+test_slice3_nested_third_round_produces_checkpoint_in_reopened_assessment (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_nested_third_round_produces_checkpoint_in_reopened_assessment)
+VP-005: two settled rounds plus a verified nested third on one unresolved root ask after three. ... ok
+test_slice3_tightened_workflow_total_used_by_nested_child_asks_at_ordinary_admission (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_tightened_workflow_total_used_by_nested_child_asks_at_ordinary_admission)
+VP-006: a settled child spends the last tightened workflow allowance; the next ordinary correction asks. ... ok
+test_slice3_vp007_only_proven_nonblocking_items_with_exact_approval_become_debt_once (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_vp007_only_proven_nonblocking_items_with_exact_approval_become_debt_once)
+VP-007: each eligible kind yields exactly one debt row; duplicates and alternatives do not. ... ok
+test_slice3_vp009_applied_and_validated_failed_replacement_each_charge_once_and_replay_inert (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_vp009_applied_and_validated_failed_replacement_each_charge_once_and_replay_inert)
+VP-009: applied and validated-failed publications both spend +1 total, root and slot; replay is inert. ... ok
+test_slice3_vp011_format_correction_keeps_only_the_independently_pinned_findings (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_vp011_format_correction_keeps_only_the_independently_pinned_findings)
+VP-011: reformatting and duplicate redelivery keep the pinned facts; any changed fact is refused. ... ok
+test_vp001_vp029_harness_real_post_retry_and_history (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp001_vp029_harness_real_post_retry_and_history) ... ok
+test_vp011_foreign_out_of_scope_file_is_refused_naming_the_path (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp011_foreign_out_of_scope_file_is_refused_naming_the_path) ... ok
+test_vp031_vp032_vp040_harness_full_correction_and_drain (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp031_vp032_vp040_harness_full_correction_and_drain) ... ok
+test_vp034_harness_correction_exhaustion_real_recovery (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp034_harness_correction_exhaustion_real_recovery) ... ok
+test_w01a_direct_cancel_after_accepted_tester_preserves_verdict (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w01a_direct_cancel_after_accepted_tester_preserves_verdict) ... ok
+test_w01b_bound_indexed_prepared_stop_reconciles_original (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w01b_bound_indexed_prepared_stop_reconciles_original) ... ok
+test_w01b_stop_retains_partial_mutation_and_knowledge_debt (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w01b_stop_retains_partial_mutation_and_knowledge_debt) ... ok
+test_w04_unsupported_profiled_units_rejected_before_approval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04_unsupported_profiled_units_rejected_before_approval) ... ok
+test_w04b_pre_unit_mapping_revision_requires_reapproval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04b_pre_unit_mapping_revision_requires_reapproval) ... 
+  test_w04b_pre_unit_mapping_revision_requires_reapproval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04b_pre_unit_mapping_revision_requires_reapproval) (stage='PRE_IMPLEMENT_TESTING') ... ERROR
+  test_w04b_pre_unit_mapping_revision_requires_reapproval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04b_pre_unit_mapping_revision_requires_reapproval) (stage='PRE_IMPLEMENT_TESTING') ... FAIL
+  test_w04b_pre_unit_mapping_revision_requires_reapproval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04b_pre_unit_mapping_revision_requires_reapproval) (stage='IMPLEMENTATION') ... FAIL
+  test_w04b_pre_unit_mapping_revision_requires_reapproval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04b_pre_unit_mapping_revision_requires_reapproval) (stage='TESTING') ... FAIL
+  test_w04b_pre_unit_mapping_revision_requires_reapproval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04b_pre_unit_mapping_revision_requires_reapproval) (stage='CODE_REVIEW') ... FAIL
+test_w04b_pre_unit_mapping_revision_requires_reapproval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04b_pre_unit_mapping_revision_requires_reapproval) ... FAIL
+test_w04d_logical_writer_failed_result_retries_and_completes (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04d_logical_writer_failed_result_retries_and_completes) ... ok
+test_w06_enabled_no_capture_post_unit_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_enabled_no_capture_post_unit_remediation) ... 
+  test_w06_enabled_no_capture_post_unit_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_enabled_no_capture_post_unit_remediation) (stage='CODE_REVIEW') ... ERROR
+  test_w06_enabled_no_capture_post_unit_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_enabled_no_capture_post_unit_remediation) (stage='REMEDIATION') ... FAIL
+  test_w06_enabled_no_capture_post_unit_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_enabled_no_capture_post_unit_remediation) (stage='TESTING') ... FAIL
+  test_w06_enabled_no_capture_post_unit_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_enabled_no_capture_post_unit_remediation) (stage='CODE_REVIEW') ... FAIL
+test_w06_enabled_no_capture_post_unit_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_enabled_no_capture_post_unit_remediation) ... FAIL
+test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) ... 
+  test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='PRE_IMPLEMENT_TESTING') ... ERROR
+  test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='PRE_IMPLEMENT_TESTING') ... FAIL
+  test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='PRE_IMPLEMENT_TESTING') ... FAIL
+  test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='IMPLEMENTATION') ... FAIL
+  test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='TESTING') ... FAIL
+  test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='CODE_REVIEW') ... FAIL
+  test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='REMEDIATION') ... FAIL
+  test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='TESTING') ... FAIL
+  test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='CODE_REVIEW') ... FAIL
+test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) ... FAIL
+test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration) ... 
+  test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration) (stage='PRE_IMPLEMENT_TESTING') ... ERROR
+  test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration) (stage='PRE_IMPLEMENT_TESTING') ... FAIL
+  test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration) (stage='PRE_IMPLEMENT_TESTING') ... FAIL
+  test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration) (stage='IMPLEMENTATION') ... FAIL
+  test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration) (stage='TESTING') ... FAIL
+  test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration) (stage='CODE_REVIEW') ... FAIL
+test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration) ... FAIL
+test_w06_shared_post_repair_dependency_revalidation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_shared_post_repair_dependency_revalidation) ... ok
+test_w06_traced_explicit_verification_revision_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_explicit_verification_revision_lifecycle) ... 
+  test_w06_traced_explicit_verification_revision_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_explicit_verification_revision_lifecycle) (stage='PRE_IMPLEMENT_TESTING') ... ERROR
+  test_w06_traced_explicit_verification_revision_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_explicit_verification_revision_lifecycle) (stage='PRE_IMPLEMENT_TESTING') ... FAIL
+  test_w06_traced_explicit_verification_revision_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_explicit_verification_revision_lifecycle) (stage='IMPLEMENTATION') ... FAIL
+  test_w06_traced_explicit_verification_revision_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_explicit_verification_revision_lifecycle) (stage='TESTING') ... FAIL
+  test_w06_traced_explicit_verification_revision_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_explicit_verification_revision_lifecycle) (stage='CODE_REVIEW') ... FAIL
+test_w06_traced_explicit_verification_revision_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_explicit_verification_revision_lifecycle) ... FAIL
+test_p1_v003_operation_facade_inspects_workflow_revision_and_missing_lookup (test_knowledge_candidate_integration.SessionlessCandidateBaselineTests.test_p1_v003_operation_facade_inspects_workflow_revision_and_missing_lookup) ... ok
+
+======================================================================
+ERROR: test_w04b_pre_unit_mapping_revision_requires_reapproval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04b_pre_unit_mapping_revision_requires_reapproval) (stage='PRE_IMPLEMENT_TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 9698, in run_stages
+    rebind()
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6512, in rebind
+    ordinary_update(approved,"unit-reapproval"+suffix)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6623, in ordinary_update
+    publish_transition(root,state_ref,before["sha256"],{"candidate":save(folder+label+".json",candidate)},update=True)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 79, in publish_transition
+    return _RAW_PUBLISH_TRANSITION(root, ref, expected, request, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 707, in publish
+    return _publish(root,ref,expected,request,update=update)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/runtime_state_publication.py", line 65, in observed
+    return fn(root,*args,**kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 763, in _publish
+    expected = publish_approval(root, updated, expected, result)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_operations.py", line 228, in publish_approval
+    manifest = approved_artifacts(state, plan)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_operations.py", line 193, in approved_artifacts
+    raise OperationError("plan_artifact_changed", "Implementation plan differs from the approved plan check")
+knowledge_operations.OperationError: Implementation plan differs from the approved plan check
+
+======================================================================
+ERROR: test_w06_enabled_no_capture_post_unit_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_enabled_no_capture_post_unit_remediation) (stage='CODE_REVIEW')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 9730, in run_stages
+    rebind(expanded=True)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6484, in rebind
+    ordinary_update(approved,"checked-remediation-approval")
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6623, in ordinary_update
+    publish_transition(root,state_ref,before["sha256"],{"candidate":save(folder+label+".json",candidate)},update=True)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 79, in publish_transition
+    return _RAW_PUBLISH_TRANSITION(root, ref, expected, request, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 707, in publish
+    return _publish(root,ref,expected,request,update=update)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/runtime_state_publication.py", line 65, in observed
+    return fn(root,*args,**kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 747, in _publish
+    updated = ordinary_update(root,state,request) if update else proposal(root,state,request,audit=audit)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 590, in ordinary_update
+    reject("Ordinary update cannot change runtime identity, state, status, or history")
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 25, in reject
+    raise CheckError("candidate_transition_invalid", message)
+check_knowledge_targets.CheckError: Ordinary update cannot change runtime identity, state, status, or history
+
+======================================================================
+ERROR: test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='PRE_IMPLEMENT_TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 9698, in run_stages
+    rebind()
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6512, in rebind
+    ordinary_update(approved,"unit-reapproval"+suffix)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6623, in ordinary_update
+    publish_transition(root,state_ref,before["sha256"],{"candidate":save(folder+label+".json",candidate)},update=True)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 79, in publish_transition
+    return _RAW_PUBLISH_TRANSITION(root, ref, expected, request, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 707, in publish
+    return _publish(root,ref,expected,request,update=update)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/runtime_state_publication.py", line 65, in observed
+    return fn(root,*args,**kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 763, in _publish
+    expected = publish_approval(root, updated, expected, result)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_operations.py", line 228, in publish_approval
+    manifest = approved_artifacts(state, plan)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_operations.py", line 193, in approved_artifacts
+    raise OperationError("plan_artifact_changed", "Implementation plan differs from the approved plan check")
+knowledge_operations.OperationError: Implementation plan differs from the approved plan check
+
+======================================================================
+ERROR: test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration) (stage='PRE_IMPLEMENT_TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 9698, in run_stages
+    rebind()
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6512, in rebind
+    ordinary_update(approved,"unit-reapproval"+suffix)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6623, in ordinary_update
+    publish_transition(root,state_ref,before["sha256"],{"candidate":save(folder+label+".json",candidate)},update=True)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 79, in publish_transition
+    return _RAW_PUBLISH_TRANSITION(root, ref, expected, request, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 707, in publish
+    return _publish(root,ref,expected,request,update=update)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/runtime_state_publication.py", line 65, in observed
+    return fn(root,*args,**kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 763, in _publish
+    expected = publish_approval(root, updated, expected, result)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_operations.py", line 228, in publish_approval
+    manifest = approved_artifacts(state, plan)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_operations.py", line 193, in approved_artifacts
+    raise OperationError("plan_artifact_changed", "Implementation plan differs from the approved plan check")
+knowledge_operations.OperationError: Implementation plan differs from the approved plan check
+
+======================================================================
+ERROR: test_w06_traced_explicit_verification_revision_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_explicit_verification_revision_lifecycle) (stage='PRE_IMPLEMENT_TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 9698, in run_stages
+    rebind()
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6512, in rebind
+    ordinary_update(approved,"unit-reapproval"+suffix)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6623, in ordinary_update
+    publish_transition(root,state_ref,before["sha256"],{"candidate":save(folder+label+".json",candidate)},update=True)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 79, in publish_transition
+    return _RAW_PUBLISH_TRANSITION(root, ref, expected, request, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 707, in publish
+    return _publish(root,ref,expected,request,update=update)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/runtime_state_publication.py", line 65, in observed
+    return fn(root,*args,**kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 763, in _publish
+    expected = publish_approval(root, updated, expected, result)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_operations.py", line 228, in publish_approval
+    manifest = approved_artifacts(state, plan)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_operations.py", line 193, in approved_artifacts
+    raise OperationError("plan_artifact_changed", "Implementation plan differs from the approved plan check")
+knowledge_operations.OperationError: Implementation plan differs from the approved plan check
+
+======================================================================
+FAIL: test_w04b_pre_unit_mapping_revision_requires_reapproval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04b_pre_unit_mapping_revision_requires_reapproval) (stage='PRE_IMPLEMENT_TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'PRE_IMPLEMENT_TESTING'
+- PLAN_REVIEW
++ PRE_IMPLEMENT_TESTING
+
+
+======================================================================
+FAIL: test_w04b_pre_unit_mapping_revision_requires_reapproval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04b_pre_unit_mapping_revision_requires_reapproval) (stage='IMPLEMENTATION')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'IMPLEMENTATION'
+- PLAN_REVIEW
++ IMPLEMENTATION
+
+
+======================================================================
+FAIL: test_w04b_pre_unit_mapping_revision_requires_reapproval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04b_pre_unit_mapping_revision_requires_reapproval) (stage='TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'TESTING'
+- PLAN_REVIEW
++ TESTING
+
+
+======================================================================
+FAIL: test_w04b_pre_unit_mapping_revision_requires_reapproval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04b_pre_unit_mapping_revision_requires_reapproval) (stage='CODE_REVIEW')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'CODE_REVIEW'
+- PLAN_REVIEW
++ CODE_REVIEW
+
+
+======================================================================
+FAIL: test_w04b_pre_unit_mapping_revision_requires_reapproval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04b_pre_unit_mapping_revision_requires_reapproval)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 685, in test_w04b_pre_unit_mapping_revision_requires_reapproval
+    self.run_stages(lifecycle=True,active_v6=True,revision=True,unit_revision=True)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 9934, in run_stages
+    self.assertEqual(len(persisted["execution"]["project_knowledge"]["boundary_history"]),expected_count)
+AssertionError: 1 != 5
+
+======================================================================
+FAIL: test_w06_enabled_no_capture_post_unit_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_enabled_no_capture_post_unit_remediation) (stage='REMEDIATION')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'REMEDIATION_APPROVAL' != 'REMEDIATION'
+- REMEDIATION_APPROVAL
++ REMEDIATION
+
+
+======================================================================
+FAIL: test_w06_enabled_no_capture_post_unit_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_enabled_no_capture_post_unit_remediation) (stage='TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'REMEDIATION_APPROVAL' != 'TESTING'
+- REMEDIATION_APPROVAL
++ TESTING
+
+
+======================================================================
+FAIL: test_w06_enabled_no_capture_post_unit_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_enabled_no_capture_post_unit_remediation) (stage='CODE_REVIEW')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'REMEDIATION_APPROVAL' != 'CODE_REVIEW'
+- REMEDIATION_APPROVAL
++ CODE_REVIEW
+
+
+======================================================================
+FAIL: test_w06_enabled_no_capture_post_unit_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_enabled_no_capture_post_unit_remediation)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 705, in test_w06_enabled_no_capture_post_unit_remediation
+    self.run_stages(lifecycle=True,active_v6=True,remediation="production",
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 9934, in run_stages
+    self.assertEqual(len(persisted["execution"]["project_knowledge"]["boundary_history"]),expected_count)
+AssertionError: 4 != 7
+
+======================================================================
+FAIL: test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='PRE_IMPLEMENT_TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'PRE_IMPLEMENT_TESTING'
+- PLAN_REVIEW
++ PRE_IMPLEMENT_TESTING
+
+
+======================================================================
+FAIL: test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='PRE_IMPLEMENT_TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'PRE_IMPLEMENT_TESTING'
+- PLAN_REVIEW
++ PRE_IMPLEMENT_TESTING
+
+
+======================================================================
+FAIL: test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='IMPLEMENTATION')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'IMPLEMENTATION'
+- PLAN_REVIEW
++ IMPLEMENTATION
+
+
+======================================================================
+FAIL: test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'TESTING'
+- PLAN_REVIEW
++ TESTING
+
+
+======================================================================
+FAIL: test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='CODE_REVIEW')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'CODE_REVIEW'
+- PLAN_REVIEW
++ CODE_REVIEW
+
+
+======================================================================
+FAIL: test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='REMEDIATION')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'REMEDIATION'
+- PLAN_REVIEW
++ REMEDIATION
+
+
+======================================================================
+FAIL: test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'TESTING'
+- PLAN_REVIEW
++ TESTING
+
+
+======================================================================
+FAIL: test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation) (stage='CODE_REVIEW')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'CODE_REVIEW'
+- PLAN_REVIEW
++ CODE_REVIEW
+
+
+======================================================================
+FAIL: test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 696, in test_w06_migrated_capture_then_settled_remediation
+    self.run_stages(lifecycle=True,active_v6=True,revision=True,unit_revision=True,
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 9934, in run_stages
+    self.assertEqual(len(persisted["execution"]["project_knowledge"]["boundary_history"]),expected_count)
+AssertionError: 1 != 13
+
+======================================================================
+FAIL: test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration) (stage='PRE_IMPLEMENT_TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'PRE_IMPLEMENT_TESTING'
+- PLAN_REVIEW
++ PRE_IMPLEMENT_TESTING
+
+
+======================================================================
+FAIL: test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration) (stage='PRE_IMPLEMENT_TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'PRE_IMPLEMENT_TESTING'
+- PLAN_REVIEW
++ PRE_IMPLEMENT_TESTING
+
+
+======================================================================
+FAIL: test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration) (stage='IMPLEMENTATION')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'IMPLEMENTATION'
+- PLAN_REVIEW
++ IMPLEMENTATION
+
+
+======================================================================
+FAIL: test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration) (stage='TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'TESTING'
+- PLAN_REVIEW
++ TESTING
+
+
+======================================================================
+FAIL: test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration) (stage='CODE_REVIEW')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'CODE_REVIEW'
+- PLAN_REVIEW
++ CODE_REVIEW
+
+
+======================================================================
+FAIL: test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 692, in test_w06_repeated_logical_pre_debt_migration
+    self.run_stages(lifecycle=True,active_v6=True,revision=True,unit_revision=True,
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 9934, in run_stages
+    self.assertEqual(len(persisted["execution"]["project_knowledge"]["boundary_history"]),expected_count)
+AssertionError: 1 != 8
+
+======================================================================
+FAIL: test_w06_traced_explicit_verification_revision_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_explicit_verification_revision_lifecycle) (stage='PRE_IMPLEMENT_TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'PRE_IMPLEMENT_TESTING'
+- PLAN_REVIEW
++ PRE_IMPLEMENT_TESTING
+
+
+======================================================================
+FAIL: test_w06_traced_explicit_verification_revision_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_explicit_verification_revision_lifecycle) (stage='IMPLEMENTATION')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'IMPLEMENTATION'
+- PLAN_REVIEW
++ IMPLEMENTATION
+
+
+======================================================================
+FAIL: test_w06_traced_explicit_verification_revision_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_explicit_verification_revision_lifecycle) (stage='TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'TESTING'
+- PLAN_REVIEW
++ TESTING
+
+
+======================================================================
+FAIL: test_w06_traced_explicit_verification_revision_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_explicit_verification_revision_lifecycle) (stage='CODE_REVIEW')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'PLAN_REVIEW' != 'CODE_REVIEW'
+- PLAN_REVIEW
++ CODE_REVIEW
+
+
+======================================================================
+FAIL: test_w06_traced_explicit_verification_revision_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_explicit_verification_revision_lifecycle)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 5480, in test_w06_traced_explicit_verification_revision_lifecycle
+    self.run_stages(lifecycle=True,active_v6=True,revision=True,unit_revision=True,
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 9934, in run_stages
+    self.assertEqual(len(persisted["execution"]["project_knowledge"]["boundary_history"]),expected_count)
+AssertionError: 1 != 5
+
+Slowest test durations
+----------------------------------------------------------------------
+40.535s    test_w04d_logical_writer_failed_result_retries_and_completes (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04d_logical_writer_failed_result_retries_and_completes)
+34.514s    test_review_and_remediation_settled_cancellation_across_deliveries (test_knowledge_candidate_integration.CandidateIntegrationTests.test_review_and_remediation_settled_cancellation_across_deliveries)
+26.294s    test_all_six_core_stages_accept_verified_success_and_failure (test_knowledge_candidate_integration.CandidateIntegrationTests.test_all_six_core_stages_accept_verified_success_and_failure)
+20.280s    test_s3b_vp002_retained_history_with_children_and_grants_replays_without_git (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_vp002_retained_history_with_children_and_grants_replays_without_git)
+12.847s    test_s3b_gap1_independent_units_race_for_one_boundary (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_gap1_independent_units_race_for_one_boundary)
+12.711s    test_s3b_gap1_sequential_units_settle_reopen_and_exclude_a_second_claim (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_gap1_sequential_units_settle_reopen_and_exclude_a_second_claim)
+12.291s    test_rr1_vp007_cr007_root_and_slot_exhaustion_report_together_and_need_one_complete_vector (test_knowledge_candidate_integration.CandidateIntegrationTests.test_rr1_vp007_cr007_root_and_slot_exhaustion_report_together_and_need_one_complete_vector)
+10.228s    test_w06_shared_post_repair_dependency_revalidation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_shared_post_repair_dependency_revalidation)
+10.216s    test_rr1_vp004_cr004_sealed_successor_resolves_from_retained_snapshot_after_canonical_path_reuse (test_knowledge_candidate_integration.CandidateIntegrationTests.test_rr1_vp004_cr004_sealed_successor_resolves_from_retained_snapshot_after_canonical_path_reuse)
+10.078s    test_vp001_vp029_harness_real_post_retry_and_history (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp001_vp029_harness_real_post_retry_and_history)
+10.034s    test_vp031_vp032_vp040_harness_full_correction_and_drain (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp031_vp032_vp040_harness_full_correction_and_drain)
+9.049s     test_candidate_review_findings_and_production_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_candidate_review_findings_and_production_remediation)
+8.985s     test_publisher_s2_review_receipt_readiness (test_knowledge_candidate_integration.CandidateIntegrationTests.test_publisher_s2_review_receipt_readiness)
+6.103s     test_candidate_approval_to_atomic_completion_with_actual_tester_open_close (test_knowledge_candidate_integration.CandidateIntegrationTests.test_candidate_approval_to_atomic_completion_with_actual_tester_open_close)
+6.010s     test_w06_enabled_no_capture_post_unit_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_enabled_no_capture_post_unit_remediation)
+5.742s     test_p1_v003_operation_facade_inspects_workflow_revision_and_missing_lookup (test_knowledge_candidate_integration.SessionlessCandidateBaselineTests.test_p1_v003_operation_facade_inspects_workflow_revision_and_missing_lookup)
+4.271s     test_w01a_direct_cancel_after_accepted_tester_preserves_verdict (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w01a_direct_cancel_after_accepted_tester_preserves_verdict)
+4.160s     test_interrupted_native_execution_recovery_and_retry (test_knowledge_candidate_integration.CandidateIntegrationTests.test_interrupted_native_execution_recovery_and_retry)
+3.398s     test_w06_traced_explicit_verification_revision_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_explicit_verification_revision_lifecycle)
+3.329s     test_w01b_bound_indexed_prepared_stop_reconciles_original (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w01b_bound_indexed_prepared_stop_reconciles_original)
+3.322s     test_vp034_harness_correction_exhaustion_real_recovery (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp034_harness_correction_exhaustion_real_recovery)
+3.022s     test_scheduled_writer_retry_and_earlier_dispatch_after_writer_refusals (test_knowledge_candidate_integration.CandidateIntegrationTests.test_scheduled_writer_retry_and_earlier_dispatch_after_writer_refusals)
+3.000s     test_w01b_stop_retains_partial_mutation_and_knowledge_debt (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w01b_stop_retains_partial_mutation_and_knowledge_debt)
+2.650s     test_w06_repeated_logical_pre_debt_migration (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_repeated_logical_pre_debt_migration)
+2.601s     test_w06_migrated_capture_then_settled_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_capture_then_settled_remediation)
+2.533s     test_vp011_foreign_out_of_scope_file_is_refused_naming_the_path (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp011_foreign_out_of_scope_file_is_refused_naming_the_path)
+2.138s     test_w04b_pre_unit_mapping_revision_requires_reapproval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04b_pre_unit_mapping_revision_requires_reapproval)
+1.847s     test_cr021_harness_correction_host_admission_checks_parent_provenance (test_knowledge_candidate_integration.CandidateIntegrationTests.test_cr021_harness_correction_host_admission_checks_parent_provenance)
+0.468s     test_slice3_vp009_applied_and_validated_failed_replacement_each_charge_once_and_replay_inert (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_vp009_applied_and_validated_failed_replacement_each_charge_once_and_replay_inert)
+0.349s     test_slice3_vp007_only_proven_nonblocking_items_with_exact_approval_become_debt_once (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_vp007_only_proven_nonblocking_items_with_exact_approval_become_debt_once)
+0.181s     test_w04_unsupported_profiled_units_rejected_before_approval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04_unsupported_profiled_units_rejected_before_approval)
+0.133s     test_slice3_vp011_format_correction_keeps_only_the_independently_pinned_findings (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_vp011_format_correction_keeps_only_the_independently_pinned_findings)
+0.117s     test_slice3_tightened_workflow_total_used_by_nested_child_asks_at_ordinary_admission (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_tightened_workflow_total_used_by_nested_child_asks_at_ordinary_admission)
+0.079s     test_s3b_pre_o002_sequential_units_start_on_own_slot_and_charge_only_their_correction (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_pre_o002_sequential_units_start_on_own_slot_and_charge_only_their_correction)
+0.077s     test_slice3_nested_third_round_produces_checkpoint_in_reopened_assessment (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_nested_third_round_produces_checkpoint_in_reopened_assessment)
+0.002s     test_kgf_followup_historical_valid_frontier_zero_preserved (test_knowledge_candidate_integration.CandidateIntegrationTests.test_kgf_followup_historical_valid_frontier_zero_preserved)
+
+----------------------------------------------------------------------
+Ran 36 tests in 273.648s
+
+FAILED (failures=29, errors=5)
+
+# exit=1

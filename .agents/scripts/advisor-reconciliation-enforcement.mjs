@@ -110,47 +110,6 @@ export function workspaceFingerprint(root) {
   return h.digest('hex');
 }
 
-/** Structural preflight cannot independently certify OMP advisor settlement or delivery. */
-export function completionVerdict(root, ledger, runtime) {
-  const problems = [];
-  if (!isObject(runtime) || runtime.workflow_id !== ledger.workflow_id) return { status: 'incomplete', problems: ['workflow_identity_mismatch'], outstanding: [] };
-  const exec = runtime.execution?.advisor_reconciliation;
-  if (exec?.mode !== 'enforce') problems.push('enforce_mode_not_selected');
-  if (exec?.ledger_ref !== `.agents/orchestration/runtime/${ledger.workflow_id}-evidence/advisor-concerns.json`) problems.push('canonical_ledger_binding_missing');
-  const assessment = assess(ledger);
-  problems.push(...assessment.problems.filter(x=>x !== 'batch_a_cannot_certify_pass'));
-  if (ledger.inventory?.dispatch_index?.exhaustive !== true) problems.push('dispatch_inventory_not_exhaustive');
-  if (ledger.inventory?.dispatch_index?.gaps?.length) problems.push('dispatch_inventory_gaps');
-  // The one-shot post-review receipt must match the stored accepted review event.
-  // Terminal checking never runs collection or repairs a missing receipt.
-  try {
-    const expectedEvent = reviewEventId(ledger.workflow_id, ledger.checkpoint || {});
-    if (ledger.checkpoint?.reconciliation?.event_id !== expectedEvent ||
-        ledger.checkpoint?.reconciliation?.completed !== true ||
-        ledger.checkpoint?.reconciliation?.invalidated)
-      problems.push('post_review_reconciliation_receipt_missing_or_invalid');
-  } catch { problems.push('post_review_reconciliation_receipt_missing_or_invalid'); }
-  if (ledger.checkpoint?.source_attestation !== 'verified') problems.push('working_tree_attestation_unverified');
-  for (const item of ledger.concerns || []) {
-    if (!item.source_refs?.length || item.source_refs.some(s => s.delivery !== 'verified')) problems.push(`advice_delivery_unverified:${item.id}`);
-  }
-  problems.push(...(ledger.scan?.issues || []), ...transcriptDriftIssues(ledger));
-  try { problems.push(...reviewCheckpointIssues(root, ledger, runtime)); }
-  catch (e) { problems.push(`review_checkpoint_unavailable:${e.message}`); }
-  if (ledger.checkpoint?.workspace_fingerprint) {
-    try { if (workspaceFingerprint(root) !== ledger.checkpoint.workspace_fingerprint) problems.push('workspace_changed_since_review'); }
-    catch(e) { problems.push(`workspace_snapshot_unavailable:${e.message}`); }
-  } else problems.push('workspace_fingerprint_unavailable');
-  if (!['CODE_REVIEW','DIFF_REVIEW','RE_REVIEW','COMPLETED'].includes(runtime.current_state)) problems.push('review_stage_not_finalized');
-  if (runtime.status === 'cancelled' || runtime.status === 'deferred') problems.push('terminal_state_not_completed');
-  const outstanding = unresolvedConcerns(ledger).map(c => c.id);
-  // Definitive pass is forbidden until trusted OMP runtime APIs can independently attest all four claims:
-  // session ancestry, exhaustive dispatch inventory, accepted advice delivery, drained advisor work.
-  // User-edited JSON/CLI decisions are not an attestation; no static field may override this guard.
-  problems.push('omp_runtime_certification_not_implemented');
-  return { status: problems.length ? 'incomplete' : outstanding.length ? 'needs_resolution' : 'pass', problems: [...new Set(problems)], outstanding };
-}
-
 /** Lean V3.1: validate the native review obligation without claiming full OMP delivery/settlement. */
 export function checkpointVerdict(root, ledger, runtime, {observations = null, retained = null} = {}) {
   const problems = [];
@@ -289,7 +248,7 @@ export function advisorEnrollmentIssues(root, runtime) {
   try {
     if(block.completion_profile!=='advisor-completion/v1' || runtime.workflow_definition_version!==6 ||
         !['wf_feature_development','wf_bug_resolving','wf_quick_update'].includes(runtime.workflow_name) ||
-        !['checkpoint','enforce'].includes(block.mode) || block.completion_policy?.ref!==ref)
+        block.mode!=='checkpoint' || block.completion_policy?.ref!==ref)
       throw Error('profile');
     const file=path.resolve(root,ref); regularSafe(fs.realpathSync(root),file);
     const raw=fs.readFileSync(file), policy=JSON.parse(raw);
@@ -415,12 +374,12 @@ export function completionAssessment(root, workflowId, {decision_pointer=null,re
     runtime=loadWorkflowRuntime(root,workflowId);
     mode=runtime.execution?.advisor_reconciliation?.mode;
     ledger=loadLedger(root,workflowId);
-    // Only checkpoint/enforce acquire completion obligations. Observe and unenrolled workflows
-    // yield an empty frontier so no checkpoint requirement is synthesized; their recorded
-    // warnings still surface below.
-    raw=mode==='enforce' ? completionVerdict(root,ledger,runtime)
-      : mode==='checkpoint' ? checkpointVerdict(root,ledger,runtime,{observations})
-      : {status:'not_enrolled',problems:[],outstanding:[],coverage_warnings:[]};
+    // Only checkpoint acquires completion obligations. Unenrolled workflows yield an empty
+    // frontier (their recorded warnings still surface below); retired observe/enforce
+    // records have no reader and never pass.
+    raw=mode==='checkpoint' ? checkpointVerdict(root,ledger,runtime,{observations})
+      : mode===undefined || mode===null ? {status:'not_enrolled',problems:[],outstanding:[],coverage_warnings:[]}
+      : {status:'incomplete',problems:['advisor_mode_retired_checkpoint_only'],outstanding:[],coverage_warnings:[]};
     const enrollmentIssues=advisorEnrollmentIssues(root,runtime);
     if(enrollmentIssues.length) raw={...raw,status:'incomplete',problems:[...raw.problems,...enrollmentIssues]};
   } catch { failure='advisor_evidence_unavailable'; raw={status:'incomplete',problems:[failure],outstanding:[]}; }
@@ -442,8 +401,7 @@ export function completionAssessment(root, workflowId, {decision_pointer=null,re
         :eligibility.eligible && profile===COMPLETION_PROFILE?['resolve','defer','exit']:['resolve','exit']});
   };
   for(const reason of raw.problems||[]) {
-    let eligibility={eligible:false,excluded_reason:reason==='omp_runtime_certification_not_implemented'
-      ?'certification_cannot_be_deferred':'gap_requires_independently_proven_underlying_obligation'};
+    let eligibility={eligible:false,excluded_reason:'gap_requires_independently_proven_underlying_obligation'};
     let concern=null;
     // Only a missing receipt/reconciliation may follow an explicitly linked,
     // independently proven eligible obligation. Integrity/unknown-source gaps cannot.
@@ -466,11 +424,11 @@ export function completionAssessment(root, workflowId, {decision_pointer=null,re
   // Workflow correlation is mandatory; unassigned diagnostics are a separate view.
   // A warning stays open until settled: derived from repaired ledger/verdict state, or by an
   // explicit user acknowledgement recorded through workflow-answer (applied after the recorded
-  // answers are read below). Agent-authored repair notes never settle. Observe/unenrolled
+  // answers are read below). Agent-authored repair notes never settle. Unenrolled
   // workflows keep every actual warning visible; the absence of checkpoint obligations never
   // settles one. Originals are retained and settled ones are listed in settled_warnings.
   const settled=[];
-  const enrolled=mode==='checkpoint' || mode==='enforce';
+  const enrolled=mode==='checkpoint';
   const verdictClean=enrolled && !failure && !(raw.problems||[]).length;
   const settlement=w=>derivedSettlement(ledger,workflowId,w) ??
     (verdictClean && ['D2','D3','D5'].includes(w.category) ? {basis:'verdict_clean'} : null);
@@ -639,7 +597,10 @@ export function validateRetainedAssessment(root, value) {
     if(sha(item.text)!==item.original.sha256 || retained.has(item.original.ref)) throw Error('retained_original_mismatch');
     retained.set(item.original.ref,item.text);
   }
-  if(source.execution?.advisor_reconciliation?.mode==='checkpoint') {
+  const retainedMode=source.execution?.advisor_reconciliation?.mode;
+  if(retainedMode!==undefined && retainedMode!==null && retainedMode!=='checkpoint')
+    throw Error('retained_advisor_mode_retired_checkpoint_only');
+  if(retainedMode==='checkpoint') {
     if(!Array.isArray(a.observations?.transcript_drift)) throw Error('retained_observations_missing');
     const replay=checkpointVerdict(root,ledger,source,{retained:{
       transcript_drift:a.observations.transcript_drift,workspace:a.observations.workspace,
@@ -669,7 +630,5 @@ export function validateRetainedAssessment(root, value) {
   if(expectedIds.size) throw Error('retained_items_incomplete');
   if(a.raw_verdict.status==='pass' && ((a.raw_verdict.problems||[]).length || (a.raw_verdict.outstanding||[]).length))
     throw Error('synthetic_raw_pass');
-  if(source.execution?.advisor_reconciliation?.mode==='enforce' &&
-      !a.raw_verdict.problems?.includes('omp_runtime_certification_not_implemented')) throw Error('certification_gap_removed');
   return {status:'verified'};
 }

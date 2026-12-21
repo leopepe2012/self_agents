@@ -23,13 +23,13 @@ postflight changes. Every result has `dispatch_authorized: false`. It neither su
 provider delivery, sandbox enforcement, locking, or caller identity. Keep independent provider trace evidence
 when delivery is required. Legacy validation, approvals, transitions, and role/testing contracts remain mandatory.
 
-## OMP planning and coordination
+## OMP planning and main reports
 
-Before planner dispatch, call `authorize_scope` in `planning` mode with the workflow ID, current revision,
-package and exact planner slots. Include `PLAN_SCOPE <id> 0` on its own line in the task. The planner
-grant does not cover main's progress or report writes: obtain a separate `coordination` grant for those
-files. Follow [scoped admission](./RUNTIME_CONTRACT.md#omp-scoped-admission) for confirmation, renewal
-and checkout conflicts. Neither grant replaces approval or a managed writer claim.
+Give the planner task one line naming its exact package files, for example
+`TARGETS: .agents/plans/<slug>/spec.md, .agents/plans/<slug>/implementation-plan.md`. Main writes its own
+progress and reports without a declaration, outside runtime state. Follow
+[scoped admission](./RUNTIME_CONTRACT.md#omp-scoped-admission) for grammar, batch refusal and checkout
+conflicts. A declaration replaces neither approval nor a managed writer claim.
 
 ## OMP nested evidence delegation
 
@@ -145,22 +145,8 @@ expected variant and the identity values the child echoes verbatim. Without a re
 and a declared dispatch never falls back. The rollout rule, record keys, variants, check and persistence
 are in [`RESULT_CONTRACT.md`](./RESULT_CONTRACT.md); this paragraph adds no second definition.
 
-For pinned `knowledge-core/harness-v1`, every core dispatch record also carries `receipt_policy: model-gate/v1`
-and `agent_config`. The orchestrator independently captures the native child's model/gate observation after
-terminal; the child never supplies authoritative chronology. A correction is exactly one same-role task carrying
-`KNOWLEDGE_CORE_CORRECTION <parent_dispatch_id> <charged_index> <correction_boundary_sha256>`, with dispatch
-ID `<parent_dispatch_id>-c<charged_index>`. It reads gates/intake/skills and pinned originals/evidence, writes
-only the correction boundary's canonical artifacts, and runs no tests, builds, shell/code or nested tasks.
-It retains the parent attempt, slot and tester cycle. The [runtime correction protocol](./RUNTIME_APPENDIX_HARNESS.md#harness-profile-admission-and-correction)
-governs Harness eligibility, charge and settlement. For pinned S, use
-[S correction boundaries](./RUNTIME_APPENDIX_S.md#capacity-and-corrections) instead.
-
-For the Harness correction, the guard allows reads and canonical artifact writes only. PRE artifacts are `pre-test-report.md`
-and the base-spec manifest, TESTING is `test-report.json`, ordinary return is its result file. Original status/conclusion,
-cases/obligations, results, classifications, measurements, expected-result refs and evidence digests stay
-equal. Ref repair uses only the original proposal's exact existing-file/digest pin; a missing reason must
-already occur verbatim in pinned originals/evidence. Receipt/context failure, source changes, identity/dependency
-drift or uncertain lifecycle is never repairable.
+Core dispatches have no correction boundary: a return is reconciled as delivered or rejected, never
+corrected in place.
 
 ### Implementer / tester artifact reference preflight
 
@@ -215,9 +201,18 @@ Do not provide implementation deltas, selector decisions, or Jev output.
 
 Partitioned PRE dispatch is dormant tooling owned by [`PRE_TEST_PARTITIONER.md`](./PRE_TEST_PARTITIONER.md):
 the Stage 3 executable guard (`validate_pre_partition_dispatch.py`), its preflight/postflight invocations,
-the prepare/finalize aggregation barrier, and the live-pilot revival condition all live there. Single-tester
-PRE is the only active path — any missing, failed, or unverified partition guard falls back to one tester
-in normal PRE, and neither worker partials nor guard success authorize `baseline_ready`.
+the prepare/finalize aggregation barrier, and the live-pilot revival condition all live there. The active path
+is [multi-unit PRE](./RUNTIME_RECOVERY_CORRECTION.md#multi-unit-pre): one tester dispatch per approved ordered
+unit, in sequence. Any missing, failed, or unverified partition guard falls back to that path, and neither
+worker partials nor guard success authorize `baseline_ready`.
+
+### Work binding
+
+Every implementer, tester or delegated-worker dispatch binds one exact `work_id` occurrence (approved unit or
+default work) and that unit's approved scope; never widen scope across units. Admission follows the
+[attempt budget](./RUNTIME_RECOVERY_CORRECTION.md#attempt-budget-and-no-start). Remediation of
+[integration debt](./RUNTIME_RECOVERY_CORRECTION.md#integration-debt-and-remediation) is bound to its `debt_ref`
+scope. Correction, cancellation and maintenance actions are not dispatches and never launch work.
 
 ### Active dispatch and review
 
@@ -312,7 +307,7 @@ When `baseline_required: true`, capture a baseline before dispatch that is suffi
 user changes from agent-introduced changes. Prefer a Git status/diff snapshot plus path/content hashes for
 relevant modified or untracked files when practical. Do not attribute pre-existing changes to the child.
 
-For definition 6 delivery use [core lifecycle prepare/arm and the actual OMP claim](./RUNTIME_CONTRACT.md#default-v6-core-lifecycle) before every core mutation or reviewer dispatch, including tester open before arm. No manual fallback; ordinary dispatch assurance is independent. For pinned v5 delivery knowledge checks, use the [required baseline format](./RUNTIME_APPENDIX_LEGACY.md#project-knowledge-checkpoints). In explicitly enrolled v2 pilots, use the [runtime adapter](./RUNTIME_APPENDIX_LEGACY.md#project-knowledge-v2-runtime-pilot) to verify the current hash-pinned approved intent before any mutating dispatch; use one designated index writer, collect each mutating dispatch baseline, and require successful review readiness before the completion-authorizing reviewer dispatch. See the [enforcement rehearsal protocol](./RUNTIME_APPENDIX_LEGACY.md#project-knowledge-v2-enforcement-rehearsal-inactive). No role permission or active v1 guard changes.
+For definition 6 delivery use [core lifecycle prepare/arm and the actual OMP claim](./RUNTIME_CONTRACT.md#default-v6-core-lifecycle) before every core mutation or reviewer dispatch, including tester open before arm. No manual fallback; ordinary dispatch assurance is independent. Pinned v5 and pilot/native enrollment are retired and never dispatched. No role permission or active v1 guard changes.
 
 When `baseline_required: false`, **do not run Git status/diff solely for mutation-boundary capture**. Set
 `workspace_baseline_ref: null`. The child must honor `write_intent: none`; for an isolated support-state
@@ -350,7 +345,7 @@ validation.
 
 ### Persistent project knowledge selection
 
-For default v6 delivery, pinned-v5 enrolled pilots or explicit read-only rehearsals, select durable capability
+For default v6 delivery or explicit read-only rehearsals, select durable capability
 references for the actual assignment, independently of Context Hub Lite (transient explorer evidence). Before
 composing References, supply the actual role, workflow/session/dispatch identities, exact known source/verification
 paths or evidence-backed capability IDs, and the complete mandatory base-file references. Do not scan the
@@ -437,8 +432,3 @@ file, skip-worktree/assume-unchanged index entry, or failed Git inspection is no
 This is scoped advisory evidence, not complete source history, semantic validation or a replacement for the
 v1 stale command. Git is not invoked by the default audit or resolver. No model calls; never expand source
 globs or schedule audit/backfill automatically.
-
-Only on the pinned v5 harness, for an explicitly enrolled OMP native knowledge subpilot, use the [native boundary contract](./RUNTIME_APPENDIX_LEGACY.md#omp-native-knowledge-subpilot-batch-h)
-as the sole procedure for arming, baseline provenance and bound consumption. Do not repeat raw checkpoint
-commands at task dispatch; the native hook invokes them. Mandatory references and ordinary dispatch assurance
-remain independent.

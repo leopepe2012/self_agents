@@ -1,0 +1,32 @@
+TASK-008 8D detecting check (parallel); HEAD 88811d11fd6f4ee582ffde2d04533905751c3b6e + working tree
+compile exit=0
+## r13
+ERROR: test_p2_v013_uncertain_effect_survives_cancel_and_settles_only_after_exit_clearance_and_baseline_consent (test_knowledge_round2.SessionlessCorruptionTests.test_p2_v013_uncertain_effect_survives_cancel_and_settles_only_after_exit_clea
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\Users\\leope\\AppData\\Local\\Temp\\tmpn7a8gwg9\\ws\\src\\refund\\new.py'
+FAIL: test_p2_v013_damaged_business_payload_is_quarantined_by_user_decision_and_never_reused (test_knowledge_round2.SessionlessCorruptionTests.test_p2_v013_damaged_business_payload_is_quarantined_by_user_decision_and_never_reused)
+check_knowledge_targets.CheckError: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Missing evidence or SHA-256 mismatch
+knowledge_operations.OperationError: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Missing evidence or SHA-256 mismatch
+AssertionError: Phase 2 behavior missing: 'successor' refused with candidate_transition_invalid: .agents/orchestration/runtime/p1-plan-publish.json: $.execution.project_knowledge: Missing evidence or SHA-256 mismatch
+Ran 6 tests in 203.426s
+FAILED (failures=1, errors=1)
+## race
+Ran 8 tests in 206.906s
+OK
+## git
+Ran 7 tests in 295.852s
+OK
+## r12
+Ran 4 tests in 108.467s
+OK
+## v006
+Ran 8 tests in 323.362s
+OK
+## v007
+Ran 9 tests in 328.750s
+OK
+## core
+Ran 59 tests in 15.791s
+OK
+## op
+Ran 13 tests in 153.625s
+OK

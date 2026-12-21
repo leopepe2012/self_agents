@@ -106,7 +106,8 @@ class ContractValidatorTests(unittest.TestCase):
             (r"amend-staging-schedule", "schedule amendment operation"),
             (r"(?i)verification[-_ ]revision", "verification-plan revision evidence"),
             (r"(?i)evidence[- ]bearing", "evidence-bearing case protection"),
-            (r"(?i)profile[- ]independent|every (?:scheduled |dispatched )?profile|all profiles",
+            (r"(?i)profile[- ]independent|every (?:scheduled |dispatched )?profile|all profiles"
+             r"|refuses an unscheduled pending PRE dispatch",
              "universal scheduled pending guard"),
         )
         for pattern, label in runtime_requirements:
@@ -231,13 +232,17 @@ class ContractValidatorTests(unittest.TestCase):
     # contract-slimming plan, not from current production behavior.
 
     CONTRACT_DIR = ".agents/orchestration/contracts"
-    S_APPENDIX = "RUNTIME_APPENDIX_S.md"
-    RETIRED_APPENDICES = ("RUNTIME_APPENDIX_B.md", "RUNTIME_APPENDIX_FLEX.md")
+    # Đợt A (CHG-005/006): RECOVERY stays the one RUNTIME appendix until B replaces it; S, HARNESS and LEGACY are retired
+    # together with the earlier B and FLEX owners and must be neither present, required nor linked.
+    RECOVERY_APPENDIX = "RUNTIME_APPENDIX_RECOVERY.md"
+    RECOVERY_OWNER = "RUNTIME_RECOVERY_CORRECTION.md"
+    RETIRED_APPENDICES = ("RUNTIME_APPENDIX_B.md", "RUNTIME_APPENDIX_FLEX.md", "RUNTIME_APPENDIX_S.md",
+                          "RUNTIME_APPENDIX_HARNESS.md", "RUNTIME_APPENDIX_LEGACY.md")
     ORCHESTRATOR_REL = ".agents/orchestration/ORCHESTRATOR.md"
     DEFAULT_CORES = ("ORCHESTRATOR.md", "PLANNING_CONTRACT.md", "RUNTIME_CONTRACT.md",
                      "DISPATCH_CONTRACT.md", "TESTING_CONTRACT.md", "RESULT_CONTRACT.md")
     # Frozen step-0 raw byte baselines, in implementation-plan step 5 order.
-    LOAD_BASELINES = (64839, 302221, 344766, 351053, 261867, 213200)
+    LOAD_BASELINES = (64839, 302221, 344766, 351053, 261867)
 
     def contract_rel(self, name: str) -> str:
         return self.ORCHESTRATOR_REL if name == "ORCHESTRATOR.md" else f"{self.CONTRACT_DIR}/{name}"
@@ -249,20 +254,35 @@ class ContractValidatorTests(unittest.TestCase):
         return re.sub(r"\s+", " ", "\n".join(parts))
 
     def load_paths(self, root: Path) -> tuple[tuple[str, ...], ...]:
-        """The six declared cold-read unions as workspace-relative POSIX paths; the one S appendix counts once."""
+        """The five declared cold-read unions as workspace-relative POSIX paths (the S validation union is retired)."""
         o, p, r, d, t, x = (self.contract_rel(name) for name in self.DEFAULT_CORES)
-        s_extras = (self.contract_rel(self.S_APPENDIX),)
         return ((o, p),
                 (o, p, r, d),
                 (o, r, d, t, x, self.contract_rel("TESTING_APPENDIX_PRE.md")),
                 (o, r, d, t, x, self.contract_rel("TEST_SCOPE_SELECTOR.md")),
-                (o, r, x, self.contract_rel("ADVISOR_RECONCILIATION.md")),
-                (o, r) + s_extras)
+                (o, r, x, self.contract_rel("ADVISOR_RECONCILIATION.md")))
 
-    def require_s_appendix(self, root: Path) -> None:
-        """Absence of the single S owner is a measured contract mismatch, never a file error in later steps."""
-        self.assertTrue((root / self.contract_rel(self.S_APPENDIX)).is_file(),
-                        f"{self.S_APPENDIX} is the one required S runtime appendix")
+    RETIRED_APPENDIX_LINK = re.compile(r"\]\([^)\s]*RUNTIME_APPENDIX_(?:S|HARNESS|LEGACY|B|FLEX)\.md[^)]*\)")
+
+    def retired_appendix_mentions(self, root: Path) -> list[str]:
+        """Workspace-relative files that still name or link a retired appendix.
+
+        Core contracts, the orchestrator guide and the state models must not name one at all; every other reader
+        folder the workflow validator checks must not link one (a dead link is a stale appendix reference)."""
+        names = "|".join(re.escape(name) for name in self.RETIRED_APPENDICES)
+        bare = re.compile(names)
+        found = []
+        strict = [root / self.ORCHESTRATOR_REL, *sorted((root / self.CONTRACT_DIR).glob("*.md")),
+                  *sorted((root / ".agents/orchestration").glob("wf_*/state-model.md"))]
+        for path in strict:
+            if path.is_file() and bare.search(path.read_text(encoding="utf-8")):
+                found.append(path.relative_to(root).as_posix())
+        for folder in (".agents/agent_instructions", ".agents/skills", ".omp/agents", ".codex/agents",
+                       ".claude/agents", ".agents/maintenance", ".agents/domain"):
+            for path in sorted((root / folder).rglob("*.md")):
+                if self.RETIRED_APPENDIX_LINK.search(path.read_text(encoding="utf-8")):
+                    found.append(path.relative_to(root).as_posix())
+        return found
 
     def fingerprint_bytes(self, root: Path) -> dict[str, int]:
         result = subprocess.run([sys.executable, str(SCRIPTS_DIR / "contract_fingerprints.py"),
@@ -277,59 +297,47 @@ class ContractValidatorTests(unittest.TestCase):
         return result.stdout.splitlines()
 
     def test_default_load_path_keeps_pre_action_rules_and_pinned_owner_text(self) -> None:
-        """PRE-O-001: general rules stay on the default path; S keeps shared restrictions, not B4."""
+        """PRE-O-005 / VP-003 and PRE-O-022 / VP-018: general rules stay on the default path, the B owner
+        RUNTIME_RECOVERY_CORRECTION.md keeps all three recovery restrictions, and the old RECOVERY, S, HARNESS and
+        LEGACY appendices are neither present nor referenced."""
         default = self.normalized_contracts(REPO_ROOT, *self.DEFAULT_CORES)
         general = (
             ("approval: PRE retries reserved before plan approval", r"Reserve PRE retry IDs before plan approval"),
             ("approval: staged schedule amendment wire term", r"`amend-staging-schedule`"),
             ("schedule: pending is never final success", r"Pending is never final TESTING, review or completion success"),
             ("retry: no slot, counter or ceiling reset", r"No slot, counter or retry ceiling resets"),
-            ("retry: budget extension is a distinct wire term", r"`extend-retry-budget`"),
             ("refusal: unknown or duplicate IDs refuse", r"Unknown IDs, duplicate IDs and partial versioned packages refuse"),
             ("refusal: unresolved tester failures block", r"route to the workflow's `BLOCKED` handling instead of guessing or mutating production code"),
             ("finalization: lost acknowledgment looks up operation before reconciliation",
              r"After a lost acknowledgment, look up the operation before exact reconciliation"),
-            ("finalization: unsupported profiled finalization refused", r"unsupported review or profiled finalization is explicitly refused"),
+            ("finalization: unsupported review finalization refused", r"unsupported review (?:or profiled )?finalization is explicitly refused"),
             ("finalization: wire term", r"`finalize-return`"),
         )
         for label, pattern in general:
             with self.subTest(rule=label):
                 self.assertRegex(default, pattern, f"{label} must be readable on the default load path")
 
-        # Owner-specific destinations: the pin lives in the core or in its single approved appendix.
-        self.require_s_appendix(REPO_ROOT)
+        # Đợt B: RUNTIME_RECOVERY_CORRECTION.md replaces the old RECOVERY appendix and owns its three restrictions.
+        recovery = self.RECOVERY_OWNER
+        self.assertTrue((REPO_ROOT / self.contract_rel(recovery)).is_file(), f"{recovery} must own recovery text")
+        self.assertFalse((REPO_ROOT / self.contract_rel(self.RECOVERY_APPENDIX)).exists(),
+                         f"{self.RECOVERY_APPENDIX} must be absent after Đợt B")
         for retired in self.RETIRED_APPENDICES:
-            self.assertFalse((REPO_ROOT / self.contract_rel(retired)).exists(), f"{retired} is superseded by the S appendix")
-        s_app, harness, recovery = (self.S_APPENDIX, "RUNTIME_APPENDIX_HARNESS.md", "RUNTIME_APPENDIX_RECOVERY.md")
-        owner_pins = (
-            ("S identity is separate", s_app, r"`knowledge-core/flex-v2` \(S\) is a separate raw identity"),
-            ("S writer stays disabled", s_app, r"`S_PROFILE_WRITER_ENABLED` stays false"),
-            ("S replays pinned bytes", s_app, r"Initialized S instances replay their pinned bytes; no migration, relabelling or downgrade exists"),
-            ("S creation guard anchor", s_app, r"s-flexible-guard-profile-creation-disabled"),
-            ("Harness identity", harness, r"`knowledge-core/harness-v1` is distinct from \[S\]"),
-            ("Harness enrollment disabled", harness, r"`HARNESS_ENROLLMENT_ENABLED` remains false"),
-        )
-        for label, appendix, pattern in owner_pins:
-            with self.subTest(pin=label, destination=appendix):
-                self.assertRegex(self.normalized_contracts(REPO_ROOT, "RUNTIME_CONTRACT.md", appendix), pattern)
-        self.assertRegex(self.normalized_contracts(REPO_ROOT, recovery), r"partial record is not rollback authority\.")
-        self.assertRegex(self.normalized_contracts(REPO_ROOT, recovery), r"Do not fabricate a diagnostic, result, acceptance, veto or terminal\.")
-        self.assertRegex(self.normalized_contracts(REPO_ROOT, recovery), r"No stage, scope or retry permission is implied\.")
+            with self.subTest(retired=retired):
+                self.assertFalse((REPO_ROOT / self.contract_rel(retired)).exists(), f"{retired} is retired")
+        recovery_text = self.normalized_contracts(REPO_ROOT, recovery)
+        self.assertRegex(recovery_text, r"partial record is not rollback authority\.")
+        self.assertRegex(recovery_text, r"Do not fabricate a diagnostic, result, acceptance, veto or terminal\.")
+        self.assertRegex(recovery_text, r"No stage, scope or retry permission is implied\.")
 
-        # S reads default plus its own appendix: shared restrictions present, abandonment and protection retained.
-        s_set = self.normalized_contracts(REPO_ROOT, *self.DEFAULT_CORES, s_app)
-        for pattern in (r"No slot, counter or retry ceiling resets",
-                        r"Pending is never final TESTING, review or completion success",
-                        r"`knowledge-core/flex-v2` \(S\) is a separate raw identity",
-                        r"(?i)abandon", r"(?i)protected", r"(?i)raw (?:gate|failure)"):
-            with self.subTest(s_set=pattern):
-                self.assertRegex(s_set, pattern)
-        # Rollout: S stays held and an OMP restart precedes any native reliance on the changed guard.
-        for label, pattern in (("S remains held", r"(?i)S\b[^.]{0,120}(?:held|disabled|stays false)"),
-                               ("restart before native reliance",
-                                r"(?i)restart[^.]{0,120}\bOMP\b[^.]{0,240}before[^.]{0,120}native")):
-            with self.subTest(rollout=label):
-                self.assertRegex(s_set, pattern)
+        # Retired S/Harness identities, writer switches and appendix links must be gone from the load path.
+        loaded = self.normalized_contracts(REPO_ROOT, *self.DEFAULT_CORES, recovery)
+        for stale in ("`knowledge-core/flex-v2`", "`knowledge-core/harness-v1`", "S_PROFILE_WRITER_ENABLED",
+                      "HARNESS_ENROLLMENT_ENABLED", ".s-rollout"):
+            with self.subTest(retired_text=stale):
+                self.assertNotIn(stale, loaded)
+        self.assertEqual(self.retired_appendix_mentions(REPO_ROOT), [],
+                         "no contract, guide, state model or reader may name or link a retired appendix")
 
         # Historical anchors consumers link to stay resolvable in the RUNTIME core.
         runtime = (REPO_ROOT / self.contract_rel("RUNTIME_CONTRACT.md")).read_text(encoding="utf-8")
@@ -338,13 +346,13 @@ class ContractValidatorTests(unittest.TestCase):
         slugs |= set(re.findall(r'(?:id="|\{#)([\w-]+)', runtime))
         for anchor in ("metadata-contract", "context-gap-measurement",
                        "content-controls-and-explicitly-approved-revisions", "default-v6-core-lifecycle",
-                       "read-only-runtime-exit-inventory", "f03-signed-and-local-cooperative-owner-recovery"):
+                       "read-only-runtime-exit-inventory"):
             with self.subTest(anchor=anchor):
                 self.assertIn(anchor, slugs)
 
     def test_workflow_validator_rejects_missing_required_appendix_and_displaced_row(self) -> None:
         """PRE-O-002: exact appendix diagnostics for deleted files and a PRE row outside the loading table."""
-        pre, scoped, s_app = "TESTING_APPENDIX_PRE.md", "TESTING_APPENDIX_SCOPED_UNITTEST.md", self.S_APPENDIX
+        pre, scoped, recovery = "TESTING_APPENDIX_PRE.md", "TESTING_APPENDIX_SCOPED_UNITTEST.md", self.RECOVERY_OWNER
 
         def diagnostic(name: str, message: str) -> str:
             return f"  - {self.CONTRACT_DIR}/{name}: {message}"
@@ -374,7 +382,7 @@ class ContractValidatorTests(unittest.TestCase):
                                      "Workflow contract validation passed")
 
         for label, deleted in (("delete PRE", (pre,)), ("delete SCOPED", (scoped,)), ("delete all", (pre, scoped)),
-                               ("delete S", (s_app,))):
+                               ("delete RECOVERY", (recovery,))):
             with self.subTest(mutation=label):
                 root = self.make_fixture()
                 for name in deleted:
@@ -382,7 +390,7 @@ class ContractValidatorTests(unittest.TestCase):
                     (root / self.CONTRACT_DIR / name).unlink()
                 expect_lines(root, label, tuple(diagnostic(name, "missing required file") for name in deleted))
 
-        for appendix in (pre, s_app):
+        for appendix in (pre, recovery):
             generic_missing = diagnostic(appendix, "appendix must be linked exactly once in the loading table: missing")
             for destination, message in (("table", "appendix row outside loading table"),
                                          ("fence", "appendix row in fence")):
@@ -390,6 +398,15 @@ class ContractValidatorTests(unittest.TestCase):
                     root = self.make_fixture()
                     displace(root, destination, appendix)
                     expect_lines(root, f"row in {destination}", (diagnostic(appendix, message),), (generic_missing,))
+
+        with self.subTest(control="retired appendices are neither required nor linked"):
+            root = self.make_fixture()
+            for name in self.RETIRED_APPENDICES:
+                retired = root / self.CONTRACT_DIR / name
+                if retired.exists():
+                    retired.unlink()
+            self.assert_validator_passes("validate_workflow_contracts.py", root,
+                                         "Workflow contract validation passed")
 
         with self.subTest(control="outside-table hold link plus single real row"):
             root = self.make_fixture()
@@ -399,7 +416,7 @@ class ContractValidatorTests(unittest.TestCase):
             self.assert_validator_passes("validate_workflow_contracts.py", root,
                                          "Workflow contract validation passed")
 
-    LOAD_PATH_IDS = ("selection", "fresh_v6", "pre", "testing", "review", "s_validation")
+    LOAD_PATH_IDS = ("selection", "fresh_v6", "pre", "testing", "review")
 
     def cold_read_lines(self, root: Path, sizes: dict[str, int]) -> list[str]:
         """Expected plan step 5 `cold_read_bytes` lines from independent raw sums (members once, table order)."""
@@ -414,14 +431,19 @@ class ContractValidatorTests(unittest.TestCase):
     def test_validator_reports_cold_read_bytes_and_warns_without_failing(self) -> None:
         """PRE-O-003: exact cold_read_bytes lines and WARNING lines; growth and coded headings never fail."""
         root = self.make_fixture()
-        self.require_s_appendix(root)
+        for retired in self.RETIRED_APPENDICES:
+            self.assertFalse((root / self.contract_rel(retired)).exists(), f"{retired} is retired")
         sizes = self.fingerprint_bytes(root)
         for path, size in sizes.items():  # fingerprint bytes are the raw file sizes
             self.assertEqual(size, (root / path).stat().st_size, path)
         clean = self.cold_read_lines(root, sizes)
         out = self.validator_stdout(root)
         success = next(i for i, line in enumerate(out) if line.startswith("Workflow contract validation passed"))
-        self.assertEqual(out[success + 1:success + 7], clean, "six cold_read_bytes lines directly after success")
+        self.assertEqual(out[success + 1:success + 1 + len(clean)], clean,
+                         "five cold_read_bytes lines directly after success")
+        for row in out[success + 1:]:
+            if row.startswith("cold_read_bytes "):
+                self.assertFalse([name for name in self.RETIRED_APPENDICES if name in row], row)
 
         # Growing DISPATCH moves only the three unions that contain it, each by the added raw bytes.
         dispatch = root / self.contract_rel("DISPATCH_CONTRACT.md")
@@ -440,12 +462,14 @@ class ContractValidatorTests(unittest.TestCase):
 
         out = self.validator_stdout(root)  # exit 0: growth is advisory
         success = next(i for i, line in enumerate(out) if line.startswith("Workflow contract validation passed"))
-        self.assertEqual(out[success + 1:success + 7], grown)
+        self.assertEqual(out[success + 1:success + 1 + len(grown)], grown)
         growth = [f"WARNING cold_read_bytes growth path={path_id} delta={json.loads(line.split(' ', 1)[1])['delta']}"
                   for path_id, line in zip(self.LOAD_PATH_IDS, grown) if json.loads(line.split(" ", 1)[1])["total"]
                   > json.loads(line.split(" ", 1)[1])["baseline"]]
         self.assertTrue({"fresh_v6", "pre", "testing"} <= {line.split()[3][5:] for line in growth})
-        self.assertEqual([line for line in out[success + 7:] if line.startswith("WARNING cold_read_bytes")], growth)
+        self.assertEqual([line for line in out[success + 1:]
+                          if line.startswith("WARNING cold_read_bytes") and line.split()[3][5:] in self.LOAD_PATH_IDS],
+                         growth)
 
         # A delivery-code core heading warns by exact line; ordinary terminology does not.
         root = self.make_fixture()
@@ -1035,7 +1059,7 @@ class ContractValidatorTests(unittest.TestCase):
         self.assert_validator_fails(
             "validate_workflow_contracts.py",
             root,
-            "IMPLEMENTATION/cancelled requires the exact idle-frontier user cancellation guard and CANCELLED target",
+            "IMPLEMENTATION/cancelled requires the user-consented host cancel guard 'user_cancelled_at_idle_frontier' and CANCELLED target",
         )
 
     def test_workflow_validator_rejects_tests_bypassing_reviewer(self) -> None:
@@ -1574,8 +1598,12 @@ class ContractValidatorTests(unittest.TestCase):
         (".agents/agent_instructions/planner.md", ("knowledge_targets", "check_knowledge_targets.py stale")),
         (".agents/orchestration/contracts/RESULT_CONTRACT.md", ("check_knowledge_targets.py result",)),
         (".agents/agent_instructions/implementer.md", ("knowledge_targets", "project-knowledge")),
-        (".agents/orchestration/contracts/RUNTIME_APPENDIX_LEGACY.md", (
-            "knowledge_declaration_valid", "knowledge_targets_reconciled", "check_knowledge_targets.py complete")),
+        (".agents/orchestration/wf_feature_development/state-model.md", (
+            "knowledge_declaration_valid", "knowledge_targets_reconciled")),
+        (".agents/orchestration/wf_bug_resolving/state-model.md", (
+            "knowledge_declaration_valid", "knowledge_targets_reconciled")),
+        (".agents/orchestration/wf_quick_update/state-model.md", (
+            "knowledge_declaration_valid", "knowledge_targets_reconciled")),
         (".agents/agent_instructions/code_reviewer.md", ("no_knowledge_rationale",)),
         (".agents/agent_instructions/policies/CONCISE_DOCUMENTATION.md", (".agents/domain/index.md",)),
         (".agents/skills/self/project-knowledge/SKILL.md", ("| Capability | Doc | Sources |",)),
@@ -1609,12 +1637,6 @@ class ContractValidatorTests(unittest.TestCase):
             if not path.is_file():
                 continue
             text = path.read_text(encoding="utf-8")
-            if relative.endswith("RUNTIME_APPENDIX_LEGACY.md"):
-                # R191 lives in one paragraph under "### Project knowledge checkpoints"; pin it there only.
-                section = self.markdown_section(text, "### Project knowledge checkpoints")
-                paragraphs = [p for p in section.split("\n\n") if p.startswith("For v1 instances of `wf_feature_development`")]
-                self.assertEqual(len(paragraphs), 1, "R191 paragraph must exist exactly once")
-                text = paragraphs[0]
             for literal in literals:
                 with self.subTest(file=relative, literal=literal):
                     self.assertIn(literal, text)

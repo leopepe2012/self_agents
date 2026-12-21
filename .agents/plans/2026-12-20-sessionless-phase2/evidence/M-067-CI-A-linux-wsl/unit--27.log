@@ -1,0 +1,27 @@
+# job=unit step=27 name=Test test-scope selector contract
+# run:
+python -m unittest discover -s .agents/tests -p "test_test_scope_selector_contract.py" -v
+# ---
+test_accepts_current_selector_contract_tree (test_test_scope_selector_contract.TestScopeSelectorContractTests.test_accepts_current_selector_contract_tree) ... ok
+test_active_selector_is_free_of_resolver_pins (test_test_scope_selector_contract.TestScopeSelectorContractTests.test_active_selector_is_free_of_resolver_pins)
+The active selector doc must not carry resolver vocabulary. ... ok
+test_rejects_batch_network_before_validation (test_test_scope_selector_contract.TestScopeSelectorContractTests.test_rejects_batch_network_before_validation) ... ok
+test_rejects_missing_canonical_dispatch_contract (test_test_scope_selector_contract.TestScopeSelectorContractTests.test_rejects_missing_canonical_dispatch_contract) ... ok
+test_rejects_missing_decision_provenance (test_test_scope_selector_contract.TestScopeSelectorContractTests.test_rejects_missing_decision_provenance) ... ok
+test_rejects_missing_implementer_impact_evidence_field (test_test_scope_selector_contract.TestScopeSelectorContractTests.test_rejects_missing_implementer_impact_evidence_field) ... ok
+test_rejects_missing_jev_batch_registration (test_test_scope_selector_contract.TestScopeSelectorContractTests.test_rejects_missing_jev_batch_registration) ... ok
+test_rejects_missing_shadow_telemetry_contract (test_test_scope_selector_contract.TestScopeSelectorContractTests.test_rejects_missing_shadow_telemetry_contract) ... ok
+test_rejects_missing_vp007_selector_markers (test_test_scope_selector_contract.TestScopeSelectorContractTests.test_rejects_missing_vp007_selector_markers)
+VP-007: removing any pre-phase selector marker from TEST_SCOPE_SELECTOR.md fails. ... ok
+test_rejects_resolver_marker_drift_in_archive (test_test_scope_selector_contract.TestScopeSelectorContractTests.test_rejects_resolver_marker_drift_in_archive) ... ok
+test_rejects_shadow_rollout_drift (test_test_scope_selector_contract.TestScopeSelectorContractTests.test_rejects_shadow_rollout_drift) ... ok
+test_rejects_shadow_without_calibration_guard (test_test_scope_selector_contract.TestScopeSelectorContractTests.test_rejects_shadow_without_calibration_guard) ... ok
+test_rejects_tester_semantic_resolver_ownership_drift (test_test_scope_selector_contract.TestScopeSelectorContractTests.test_rejects_tester_semantic_resolver_ownership_drift) ... ok
+test_rejects_workflow_without_shared_selector_reference (test_test_scope_selector_contract.TestScopeSelectorContractTests.test_rejects_workflow_without_shared_selector_reference) ... ok
+
+----------------------------------------------------------------------
+Ran 14 tests in 0.801s
+
+OK
+
+# exit=0

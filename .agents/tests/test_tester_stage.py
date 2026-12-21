@@ -196,9 +196,9 @@ class StageFixture(unittest.TestCase):
         return output
 
 
-def core_captures(s_profile=False):
+def core_captures():
     from test_knowledge_candidate_integration import core_lifecycle_captures
-    return core_lifecycle_captures(s_limits={} if s_profile else None)
+    return core_lifecycle_captures()
 
 
 class CoreStageFixture(unittest.TestCase):
@@ -208,11 +208,10 @@ class CoreStageFixture(unittest.TestCase):
     process; every test copies the workspace and mutates only its own copy."""
 
     CAPTURE = "pre_open_testing"
-    S_CAPTURE = False
 
     @classmethod
     def setUpClass(cls):
-        cls.captures = core_captures(s_profile=cls.S_CAPTURE)
+        cls.captures = core_captures()
 
     def snapshot(self, capture=None):
         from test_knowledge_candidate_integration import remove_git_dir
@@ -787,148 +786,6 @@ class CloseTests(CoreStageFixture):
         self.assertEqual(self.path.read_bytes(), before)
 
 
-class SAbandonTests(CoreStageFixture):
-    """AC-001/002/003/007: protected retirement of an unused S tester token.
-
-    The fixture is driven from a genuinely bootstrapped ``knowledge-core/flex-v2``
-    delivery: the exact pristine fragment was published through ``knowledge_bootstrap``
-    under the fixture-local writer switch before the lifecycle, so its policy pin, intent
-    provenance and plan-check lineage are S-created rather than relabelled. The switch
-    stays active for child CLIs only inside each test.
-    """
-
-    CAPTURE = "s_pre_open_pre_implement_testing"
-    S_PROFILE = "knowledge-core/flex-v2"
-    S_CAPTURE = True
-
-    def setUp(self):
-        from test_knowledge_candidate_integration import s_writer_enabled
-        guard = s_writer_enabled()
-        guard.__enter__()
-        self.addCleanup(guard.__exit__, None, None, None)
-        super().setUp()
-        knowledge = self.state["execution"]["project_knowledge"]
-        self.assertEqual(knowledge.get("contract_profile"), self.S_PROFILE)
-        self.assertIsInstance(knowledge.get("policy"), dict)
-        self.assertIsInstance(knowledge.get("retry_policy"), dict)
-        self.assertNotIn("worktree_identity", knowledge)
-
-    def open_waiting(self):
-        result, output = self.open_pre()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return output["cycle_token"]
-
-    def test_vp002_abandon_unused_token_then_reopen_as_attempt_one(self):
-        self.require_abandon()
-        token = self.open_waiting()
-        before = json.loads(self.path.read_text(encoding="utf-8"))
-        result = self.abandon(token, hashlib.sha256(self.path.read_bytes()).hexdigest())
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        output = json.loads(result.stdout)
-        self.assertFalse(output["dispatch_authorized"])
-        self.assertEqual(output["retired_cycle_token"], token)
-        after = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual(after["testing"], before["testing"])
-        self.assertEqual(after["history"], before["history"])
-        self.assertIsNone(after["execution"].get("dispatch_return"))
-        records = after["execution"]["project_knowledge"]["tester_abandonments"]
-        self.assertEqual(len(records), 1)
-        record = records[0]
-        self.assertEqual(record["contract"], "tester-abandonment/v1")
-        self.assertEqual(record["cycle_token"], token)
-        self.assertEqual(record["phase"], "PRE_IMPLEMENT_TESTING")
-        self.assertIsNone(record["previous_digest"])
-        # The replacement starts a fresh unconsumed token at attempt 1, and an
-        # implicit second open cannot launder it into another attempt.
-        replacement = self.open_waiting()
-        self.assertNotEqual(replacement, token)
-        envelope = json.loads(self.envelope_path.read_text(encoding="utf-8"))
-        self.assertEqual(envelope["cycle_token"], replacement)
-        before_bytes = self.path.read_bytes()
-        result = self.run_raw("open", "--case-id", "VP-001", "--requirement-id", "REQ-001")
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(self.path.read_bytes(), before_bytes)
-        self.assertFalse((self.evidence / "pre-test-report.md").exists())
-
-    def test_vp003_unsafe_activity_refuses_and_idle_history_does_not_block(self):
-        self.require_abandon()
-        token = self.open_waiting()
-        marker = self.evidence / "core-parent-live.json"
-        marker.write_text("{}\n", encoding="utf-8")
-        try:
-            before = self.path.read_bytes()
-            result = self.abandon(token, hashlib.sha256(before).hexdigest())
-            self.assertNotEqual(result.returncode, 0, result.stdout)
-            self.assertFalse(json.loads(result.stdout)["dispatch_authorized"])
-            self.assertEqual(self.path.read_bytes(), before)
-        finally:
-            marker.unlink()
-        # A retained arm keeps authority and leaves the waiting token intact.
-        state = json.loads(self.path.read_text(encoding="utf-8"))
-        state["execution"]["project_knowledge"]["outstanding_boundary"] = {
-            "ref": ".agents/orchestration/runtime/" + self.workflow + "-evidence/armed-boundary.json",
-            "sha256": "a" * 64}
-        self.path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-        before = self.path.read_bytes()
-        result = self.abandon(token, hashlib.sha256(before).hexdigest())
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(self.path.read_bytes(), before)
-        # Once the arm is gone, only verified idle history remains and retirement succeeds.
-        state["execution"]["project_knowledge"].pop("outstanding_boundary")
-        self.path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-        result = self.abandon(token, hashlib.sha256(self.path.read_bytes()).hexdigest())
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        after = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual(len(after["execution"]["project_knowledge"]["tester_abandonments"]), 1)
-
-    def test_vp007_cancel_after_abandon_needs_fresh_confirmation_and_no_report(self):
-        from check_knowledge_targets import CheckError, canonical_digest, digest_bytes
-        from knowledge_bootstrap import canonical_bytes
-        from knowledge_transition_history import verify_cancel_confirmation
-
-        self.require_abandon()
-        token = self.open_waiting()
-        pre_sha = hashlib.sha256(self.path.read_bytes()).hexdigest()
-        result = self.abandon(token, pre_sha)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        state = json.loads(self.path.read_text(encoding="utf-8"))
-        post_sha = hashlib.sha256(self.path.read_bytes()).hexdigest()
-        self.assertNotEqual(post_sha, pre_sha)
-        # The retired token cannot fabricate a tester result or blocker.
-        before = self.path.read_bytes()
-        result = self.run_raw("close")
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(self.path.read_bytes(), before)
-        self.assertFalse((self.evidence / "pre-test-report.md").exists())
-        self.assertFalse((self.evidence / "test-report.json").exists())
-        self.assertIsNone(state["execution"].get("blocker"))
-        knowledge = state["execution"]["project_knowledge"]
-        tail = knowledge.get("boundary_history", [])[-1:]
-
-        def store(name, value):
-            raw = canonical_bytes(value)
-            ref = ".agents/orchestration/runtime/" + self.workflow + "-evidence/" + name
-            target = self.root / ref
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(raw)
-            return {"ref": ref, "sha256": digest_bytes(raw)}
-
-        base = {"contract": "knowledge-core-user-cancellation/v1", "workflow_id": self.workflow,
-                "from_state": "PRE_IMPLEMENT_TESTING", "decision": "cancel",
-                "history_digest": canonical_digest(state["history"]), "intent": knowledge["intent"],
-                "boundary_history_tail": tail,
-                "user_message": "Fixture user explicitly cancels the abandoned PRE stage"}
-        stale = store("stale-cancel-confirmation.json", {**base, "state_sha256": pre_sha})
-        decision = {"from_state": "PRE_IMPLEMENT_TESTING", "cancel_confirmation": stale}
-        with self.assertRaises(CheckError):
-            verify_cancel_confirmation(self.root, self.workflow, decision, state["history"],
-                                       knowledge["intent"], tail, post_sha)
-        fresh = store("fresh-cancel-confirmation.json", {**base, "state_sha256": post_sha})
-        value = verify_cancel_confirmation(self.root, self.workflow,
-                                           {**decision, "cancel_confirmation": fresh},
-                                           state["history"], knowledge["intent"], tail, post_sha)
-        self.assertEqual(value["state_sha256"], post_sha)
-
 class TelemetryTests(CoreStageFixture):
     CAPTURE = "pre_close_testing"
 
@@ -1206,19 +1063,48 @@ class ActiveV6OwnershipTests(StageFixture):
                 self.assertFalse(self.envelope_path.exists())
                 self.assertFalse(self.metrics.exists())
 
-    def test_close_refuses_outstanding_correction_without_mutation(self):
-        self.state["execution"]["project_knowledge"] = {
-            **self.state["execution"]["project_knowledge"],
-            "contract_profile": "knowledge-core/harness-v1",
-            "correction_boundary": {"ref": "held", "sha256": "a"*64}}
-        self.write_state()
-        before = self.path.read_bytes()
-        result, output = self.run_stage("close")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("Outstanding correction", json.dumps(output["errors"]))
-        self.assertFalse(output["runtime_updated"])
-        self.assertEqual(self.path.read_bytes(), before)
-        self.assertFalse(self.metrics.exists())
+    def test_vp002_retired_s_tester_retirement_surface_is_absent(self):
+        """VP-002 / REQ-001: S tester retirement (abandon) is not part of v6 tester_stage."""
+        import tester_stage
+        for name in ("abandon_candidate", "abandon_stage", "validate_abandonments", "s_profile"):
+            with self.subTest(symbol=name):
+                self.assertFalse(hasattr(tester_stage, name), name + " must be retired from tester_stage")
+        result = run_script(stage_command("abandon", "--help"))
+        self.assertNotEqual(result.returncode, 0, "tester_stage must not offer the retired abandon action")
+
+    def test_vp002_close_refuses_a_substituted_cycle_token_and_never_delivers(self):
+        """VP-002 / PRE-O-003 (cycle pin retained from the retired correction lifecycle suite):
+        a delivered report carrying a foreign cycle token is stale, never a delivery."""
+        from test_knowledge_candidate_integration import remove_git_dir
+        root = Path(tempfile.mkdtemp(prefix="core-cycle-pin-")).resolve()
+        self.addCleanup(remove_git_dir, root)
+        shutil.copytree(core_captures()["pre_close_testing"], root, dirs_exist_ok=True)
+        runtime = root / ".agents/orchestration/runtime"
+        path = runtime / f"{WORKFLOW_ID}.json"
+        evidence = runtime / f"{WORKFLOW_ID}-evidence"
+        before_state = json.loads(path.read_text(encoding="utf-8"))
+        clock = before_state["execution"].get("stage_clock")
+        now = (clock or {}).get("dispatched_at") or NOW
+        token = before_state["execution"]["dispatch_return"]["cycle_token"]
+        report = evidence / "test-report.json"
+        recorded = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual(recorded["cycle_token"], token, "fixture report must carry the recorded cycle")
+        recorded["cycle_token"] = "foreign-cycle"
+        report.write_text(json.dumps(recorded, indent=2) + "\n", encoding="utf-8")
+        metrics = evidence / "dispatch-metrics.jsonl"
+        metrics_before = metrics.read_bytes() if metrics.exists() else None
+        result = host_stage(root, WORKFLOW_ID, "close", "--now", now)
+        output = json.loads(result.stdout)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertFalse(output["delivered"])
+        self.assertEqual(output["stage_return"]["verdict"], "stale_leftover")
+        after_state = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(after_state["current_state"], before_state["current_state"])
+        self.assertEqual(after_state["history"], before_state["history"])
+        self.assertEqual(after_state["execution"]["dispatch_return"]["cycle_token"], token)
+        self.assertIsNone(after_state["execution"]["stage_clock"].get("returned_at"))
+        self.assertEqual(metrics.read_bytes() if metrics.exists() else None, metrics_before)
+        self.assertNotRegex(result.stdout, r'"(?:passed|accepted|tests_passed)"')
 
 
 class HostBoundaryTests(CoreStageFixture):
@@ -1232,16 +1118,14 @@ class HostBoundaryTests(CoreStageFixture):
     def action_args(self, action):
         if action == "open":
             return self.open_args()
-        if action == "close":
-            return ["--now", self.now]
-        return ["--cycle-token", "pre-" + "a" * 32,
-                "--expected-state-sha256", hashlib.sha256(self.path.read_bytes()).hexdigest()]
+        return ["--now", self.now]
 
     def test_cr002_standalone_and_import_refusals_preserve_runtime(self):
         import io
         from contextlib import redirect_stderr, redirect_stdout
         import tester_stage
-        for action in ("open", "close", "abandon"):
+        # abandon is retired; pinned absent by test_vp002_retired_s_tester_retirement_surface_is_absent.
+        for action in ("open", "close"):
             for invocation in ("import", "handler", "standalone"):
                 with self.subTest(action=action, invocation=invocation):
                     self.snapshot()
@@ -1458,81 +1342,19 @@ class SummaryTests(unittest.TestCase):
     def usage(known, unknown, **totals):
         return {"known": known, "unknown": unknown, **{key: totals.get(key) for key in USAGE_KEYS}}
 
-    PARITY_PROFILES = {
-        "unprofiled": {},
-        "harness": {"contract_profile": "knowledge-core/harness-v1"},
-        "s": {"contract_profile": "knowledge-core/flex-v2", "retry_policy": {}},
-        "unknown": {"contract_profile": "knowledge-core/unknown"},
-        "mixed": {"contract_profile": "knowledge-core/harness-v1", "retry_policy": {}},
-    }
-    RETIRED_PARITY_PROFILES = {
-        "retired_b1": {"contract_profile": "knowledge-core/b1-v1"},
-        "retired_b2": {"contract_profile": "knowledge-core/b2-v1"},
-        "retired_b3": {"contract_profile": "knowledge-core/b3-v1", "retry_policy": {}},
-        "retired_b4": {"contract_profile": "knowledge-core/b4-v1", "retry_policy": {}},
-        "retired_flex": {"contract_profile": "knowledge-core/flex-v1"},
-    }
-
-    def attempt_records(self, profiles):
-        from unittest.mock import patch
+    def test_unprofiled_attempt_record_carries_no_retry_accounting(self):
         from tester_stage import attempt_record
         runtime = self.root / ".agents/orchestration/runtime"
-        saved, results = {}, {}
-        for name, knowledge in profiles.items():
-            state = {"workflow_id": name, "workflow_name": "wf_feature_development",
-                     "current_state": "TESTING",
-                     "execution": {"project_knowledge": knowledge,
-                                   "dispatch_return": {"cycle_token": "test-token"}}}
-            path = runtime / (name + ".json")
-            raw = json.dumps(state).encode()
-            path.write_bytes(raw)
-            saved[path] = raw
-            row = {"phase": "TESTING", "cycle_token": "test-token", "dispatch_ordinal": 3}
-            with patch("knowledge_retry_policy.tester_telemetry", return_value={"attempts": [row]}) as projection:
-                record = attempt_record(self.root, name, state, "TESTING", [], None, NOW, "delivered")
-            results[name] = (record, projection, row, state)
-        return saved, results
-
-    def test_profile_capability_parity_in_attempt_and_summary(self):
-        typed = {"s"}
-        invalid = {"unknown", "mixed"}
-        saved, results = self.attempt_records(self.PARITY_PROFILES)
-        for name, (record, projection, row, state) in results.items():
-            with self.subTest(profile=name):
-                if name in typed:
-                    projection.assert_called_once_with(self.root, state)
-                    self.assertEqual(record["attempt"], 3)
-                    self.assertEqual(record["retry_accounting"], row)
-                elif name in invalid:
-                    projection.assert_not_called()
-                    self.assertIsNone(record["attempt"])
-                    self.assertTrue(record["retry_accounting_error"])
-                else:
-                    projection.assert_not_called()
-                    self.assertEqual(record["attempt"], 1)
-                    self.assertNotIn("retry_accounting", record)
-        output = self.summary()
-        # The actual summary reader rejects incomplete S evidence; the
-        # mock above only isolates capability routing, not evidence validity.
-        self.assertEqual(set(output["retry_accounting"]), typed | invalid)
-        for name in typed | invalid:
-            self.assertTrue(output["retry_accounting"][name]["error"])
-        for path, raw in saved.items():
-            self.assertEqual(path.read_bytes(), raw)
-
-    def test_retired_profile_attempt_and_summary_treat_every_retired_pin_as_invalid(self):
-        saved, results = self.attempt_records({**self.RETIRED_PARITY_PROFILES, "unknown": self.PARITY_PROFILES["unknown"]})
-        for name, (record, projection, row, state) in results.items():
-            with self.subTest(retired_profile=name):
-                projection.assert_not_called()
-                self.assertIsNone(record["attempt"])
-                self.assertTrue(record["retry_accounting_error"])
-        output = self.summary()
-        self.assertEqual(set(output["retry_accounting"]), set(results))
-        for name in results:
-            self.assertTrue(output["retry_accounting"][name]["error"], name)
-        for path, raw in saved.items():
-            self.assertEqual(path.read_bytes(), raw)
+        state = {"workflow_id": "wf-plain", "workflow_name": "wf_feature_development",
+                 "current_state": "TESTING",
+                 "execution": {"project_knowledge": {},
+                               "dispatch_return": {"cycle_token": "test-token"}}}
+        raw = json.dumps(state).encode()
+        (runtime / "wf-plain.json").write_bytes(raw)
+        record = attempt_record(self.root, "wf-plain", state, "TESTING", [], None, NOW, "delivered")
+        self.assertEqual(record["attempt"], 1)
+        self.assertNotIn("retry_accounting", record)
+        self.assertEqual((runtime / "wf-plain.json").read_bytes(), raw)
 
     def test_vp006_summary_fixture_s1(self):
         output = self.summary()
@@ -1569,6 +1391,364 @@ class SummaryTests(unittest.TestCase):
         invalid = self.summary("--workflow-id", "wf-sum")
         self.assertEqual((invalid["records"], invalid["invalid_lines"]), (3, 2))
         self.summary("--workflow-id", "../x", code=2)
+
+
+class PreUnitVectorTests(CoreStageFixture):
+    """Phase 2 PRE (VP-014, REQ-009): ordered PRE units, input-fingerprint freshness, recorded skips and one
+    fresh result per vector. Drives the real tester-stage host path on the PRE captures.
+
+    The B surface is pinned only in this helper block (design 8, plan CHG-011); adjust names here only:
+    the PRE execution plan carries ``pre_units[]``; ``open`` reports ``pre_unit`` for the dispatched unit
+    and takes ``--unit-id``; ``close`` reports the closed unit's ``observation`` and a ``pre_aggregate``;
+    ``skip-unit --unit-id --decision-ref`` records an optional unit's skip."""
+
+    CAPTURE = "pre_open_pre_implement_testing"
+    UNITS_KEY = "pre_units"
+    UNIT_FIELD = "pre_unit"
+    AGGREGATE_FIELD = "pre_aggregate"
+    TEST_FILE = ".agents/tests/p2_pre_unit_t.py"
+    FIXTURE_FILE = ".agents/tests/fixtures/p2_pre_unit_f.txt"
+    OTHER_FILE = ".agents/tests/fixtures/p2_pre_unit_other.txt"
+
+    def write_input(self, relative, text):
+        """Write a unit input into the workspace without moving the approved exact scope.
+
+        The armed boundary reconciles the live tree against the intent baseline, so any visible new file
+        is an unapproved actual path (knowledge_core.reconcile -> actual_path_unapproved). A unit input is
+        a test-owned byte source, not a delivery path: keep it Git-excluded (``.git/info/exclude``, as the
+        other fixtures do) so only its bytes, never its membership, are observable."""
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        exclude = self.root / ".git/info/exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a", encoding="utf-8") as handle:
+            handle.write("/" + relative + "\n")
+
+    @staticmethod
+    def unit(unit_id, vectors, *, inputs=(), scope=(), required=True, selector="p2"):
+        value = {"unit_id": unit_id, "vector_ids": list(vectors), "selector": selector,
+                 "test_write_scope": list(scope), "required": required}
+        if inputs is not None:
+            value["inputs"] = list(inputs)
+        return value
+
+    def install_units(self, units):
+        """Declare the ordered PRE units on the PRE plan; obligations cover exactly their vectors."""
+        plan = json.loads(self.plan_path().read_text(encoding="utf-8"))
+        vectors = [vector for unit in units for vector in unit["vector_ids"]]
+        plan["obligations"] = [StageFixture.obligation(vector) for vector in dict.fromkeys(vectors)]
+        plan[self.UNITS_KEY] = units
+        self.plan_path().write_text(json.dumps(plan), encoding="utf-8")
+
+    def surface(self, output, field, what):
+        value = output.get(field) if isinstance(output, dict) else None
+        if value is None:
+            self.fail(f"Phase 2 behavior missing: {what}: tester-stage output carries no {field!r}: {output}")
+        return value
+
+    def dispatched(self, output, unit_id, ordinal):
+        unit = self.surface(output, self.UNIT_FIELD, "PRE unit dispatch")
+        self.assertEqual(unit["unit_id"], unit_id)
+        self.assertEqual(unit["work_id"][:4], [self.workflow, "tester", "PRE_IMPLEMENT_TESTING", unit_id])
+        self.assertEqual(unit["occurrence_id"], [unit["work_id"], ordinal])
+        return unit
+
+    def open_unit(self, *extra):
+        self.commit_baseline_once()
+        result, output = self.open_pre(*extra)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return output
+
+    def install_zero_obligations(self, units=None):
+        """A zero-obligation PRE plan in its final shape (rationale included) before the cycle is opened."""
+        plan = json.loads(self.plan_path().read_text(encoding="utf-8"))
+        plan["obligations"] = []
+        # `open --case-id VP-001` requires the case ID to appear in the PRE plan text, so the rationale names it.
+        plan["zero_obligation_rationale"] = ("No PRE obligation: VP-001 and REQ-001 are covered by compile "
+                                             "validation only; the unit vector fixture covers delivery only.")
+        if units is not None:
+            plan[self.UNITS_KEY] = units
+        self.plan_path().write_text(json.dumps(plan), encoding="utf-8")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True,
+                              text=True).stdout
+
+    def commit_baseline_once(self):
+        """Inputs written by a test are committed before the first open, as the lifecycle drive does."""
+        if getattr(self, "baseline_committed", False):
+            return
+        self.baseline_committed = True
+        for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid")):
+            self.git("config", key, value)
+        if self.git("status", "--porcelain").strip():
+            self.git("add", "-A")
+            self.git("-c", "commit.gpgsign=false", "commit", "-m", "fixture baseline before PRE units")
+
+    def deliver(self, token):
+        """Publish a ready PRE report for the open cycle through the real arm, claim, native-event and
+        integrate path, so close reaches the delivery seal. The execution plan must already be in its final
+        shape: open pins it and the armed boundary pins it again."""
+        from knowledge_bootstrap import canonical_bytes
+        from knowledge_core import prepare, CLAIM
+        from test_check_knowledge_targets import sha256
+        from test_check_result_contract import build_dispatch, build_result, build_evidence, GATE
+        from test_runtime_state_publication import host_request, submit_request
+
+        state = json.loads(self.path.read_text(encoding="utf-8"))
+        plan = json.loads(self.plan_path().read_text(encoding="utf-8"))
+        folder = f".agents/orchestration/runtime/{self.workflow}-evidence/"
+        self.deliveries = getattr(self, "deliveries", 0) + 1
+        number = self.deliveries
+        did = f"pre-implement-testing-1-{number}"
+
+        def save(ref, value):
+            raw = canonical_bytes(value)
+            (self.root / ref).write_bytes(raw)
+            return {"ref": ref, "sha256": sha256(raw)}
+
+        entries = [{"artifact_id": f"A{index}", "requirement_or_case_ids": list(item["requirement_or_case_ids"])}
+                   for index, item in enumerate(plan["obligations"], 1)]
+        manifest_value = {"workflow_id": self.workflow, "verification_plan_ref": state["artifacts"]["verification_plan"],
+                          "source_snapshot_ref": plan["source_snapshot_ref"], "entries": entries}
+        if not entries:
+            manifest_value["zero_obligation_rationale"] = plan["zero_obligation_rationale"]
+        manifest = save(f"{folder}{did}-manifest.json", manifest_value)
+        observations = "".join(
+            f"    - artifact_id: {entry['artifact_id']}\n"
+            f"      requirement_or_case_ids: [{', '.join(entry['requirement_or_case_ids'])}]\n"
+            "      observation: passed\n" for entry in entries)
+        report_ref = folder + "pre-test-report.md"
+        (self.root / report_ref).write_bytes((
+            "```yaml\npre_test_report:\n  status: ready\n  cycle_token: " + token
+            + "\n  pre_test_execution_plan_ref: " + state["artifacts"]["pre_test_execution_plan"]
+            + "\n  manifest_ref: " + manifest["ref"]
+            + "\n  source_snapshot_ref: " + plan["source_snapshot_ref"]
+            + ("\n  observations:\n" + observations.rstrip("\n") if entries else "\n  observations: []")
+            + "\n  blockers: []\n```\n").encode("utf-8"))
+        state["artifacts"]["pre_test_report"] = report_ref
+        state["artifacts"]["base_spec_test_manifest"] = manifest["ref"]
+        self.path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+        dispatch = build_dispatch(workflow_id=self.workflow, dispatch_id=did, current_state="PRE_IMPLEMENT_TESTING",
+            agent="tester", variant="tester.pre", allowed_events=["baseline_ready", "pre_testing_blocked"],
+            mutation_boundary={"ownership": "test_only", "write_intent": "test_artifacts", "baseline_required": True})
+        dispatch["agent_config"]["repository_root"] = str(self.root)
+        request = {"dispatch": save(f"{folder}{did}-dispatch.json", dispatch),
+                   "allowed_paths": ["tests/test_refund.py"]}
+        proposal = prepare(self.root, state, request)
+        request["baseline"] = save(f"{folder}{did}-baseline.json", proposal["baseline"])
+        request["preflight"] = save(f"{folder}{did}-preflight.json", proposal["preflight"])
+        boundary = dict(proposal["boundary"], baseline=request["baseline"], preflight=request["preflight"])
+        request["boundary"] = save(f"{folder}{did}-boundary.json", boundary)
+        armed = submit_request(self.root, self.workflow, sha256(self.path.read_bytes()),
+                               f"{self.workflow}:pre-unit-arm-{number}", "arm", request)
+        self.assertEqual(armed["status"], "committed")
+        claim = save(f"{folder}{did}-claim.json",
+            {"contract": CLAIM, "workflow_id": self.workflow, "boundary": request["boundary"],
+             "dispatch_id": did, "intent_digest": state["execution"]["project_knowledge"]["intent"]["sha256"]})
+        served = host_request(self.root, "submit", {
+            "workflow_id": self.workflow, "expected_revision": armed["revision"],
+            "operation_id": f"{self.workflow}:pre-unit-claim-{number}", "action": "claim",
+            "payload": {"boundary": request["boundary"], "claim": claim}})
+        claimed = served["result"]
+        self.assertEqual(claimed["status"], "committed")
+        attempt_id = claimed["result"]["attempt_id"]
+        sessions = tempfile.TemporaryDirectory()
+        self.addCleanup(sessions.cleanup)
+        session = Path(sessions.name) / (did + "-session.jsonl")
+        session.write_text("{}\n", encoding="utf-8")
+        native = {"tool_call_id": did, "index": 0, "role": "tester"}
+        host_request(self.root, "native-event", {
+            "workflow_id": self.workflow, "attempt_id": attempt_id,
+            "event": {**native, "status": "admitted"}}, reservation=served["reservation"])
+        host_request(self.root, "native-event", {
+            "workflow_id": self.workflow, "attempt_id": attempt_id,
+            "event": {**native, "status": "started", "child_id": did, "session_file": str(session.resolve())}})
+        frozen = host_request(self.root, "native-event", {
+            "workflow_id": self.workflow, "attempt_id": attempt_id,
+            "event": {**native, "status": "completed", "child_id": did,
+                      "session_file": str(session.resolve())}})["result"]
+        snapshot = frozen["snapshot"]
+        reconciled = submit_request(self.root, self.workflow, sha256(self.path.read_bytes()),
+            f"{self.workflow}:pre-unit-integrate-{number}", "reconcile-snapshot",
+            {"attempt_id": attempt_id, "oid": snapshot["oid"],
+             "expected_old_oid": snapshot["base_oid"], "decision": "integrate"})
+        self.assertEqual(reconciled["status"], "committed")
+
+        # The unit's structured return is prepared now; it is submitted after close (integrate, close,
+        # finalize-return), which is what releases the outstanding boundary and the dispatch claim.
+        payload = build_result(self.root, workflow_id=self.workflow, dispatch_id=did, agent="tester",
+            executor_agent="tester", current_state="PRE_IMPLEMENT_TESTING", variant="tester.pre",
+            proposed_event="baseline_ready", changed_paths=[])
+        payload["context_preflight"]["role_instruction"] = ".agents/agent_instructions/tester.md"
+        payload["result"] = {"pre_test_report": {"status": "ready", "cycle_token": token,
+            "report_ref": report_ref, "manifest_ref": manifest["ref"]}}
+        returned = save(f"{folder}{did}-return.json", payload)
+        ordinary = save(f"{folder}{did}-ordinary.json", build_evidence(
+            dispatch_id=did, baseline_ref=request["baseline"]["ref"], actual_changed_paths=[],
+            gate_paths_read=[GATE]))
+        self.pending_finalize = {"operation_id": f"{self.workflow}:pre-unit-finalize-{number}",
+            "payload": {"boundary": request["boundary"], "return": returned, "ordinary_evidence": ordinary}}
+
+    def finalize_unit(self):
+        """Submit the delivered unit's finalize-return after its tester stage closed."""
+        from test_check_knowledge_targets import sha256
+        from test_runtime_state_publication import host_request
+
+        pending = self.pending_finalize
+        self.pending_finalize = None
+        served = host_request(self.root, "submit", {
+            "workflow_id": self.workflow, "expected_revision": sha256(self.path.read_bytes()),
+            "operation_id": pending["operation_id"], "action": "finalize-return",
+            "payload": pending["payload"]})
+        finalized = served["result"]
+        self.assertEqual(finalized["status"], "committed", json.dumps(finalized, default=str))
+
+    def close_unit(self, token=None):
+        """Open (unless a cycle is already open), deliver and close one PRE cycle on the final plan."""
+        if token is None:
+            token = self.open_unit()["cycle_token"]
+        self.deliver(token)
+        result, output = self.run_stage("close")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(output["delivered"])
+        self.finalize_unit()
+        return output
+
+    def decision(self, text="Skip the optional PRE unit; its vector is not needed for this baseline."):
+        return host_call(self.root, "put-evidence", {
+            "workflow_id": self.workflow, "name_hint": "p2-pre-skip-decision.md",
+            "content_text": f"Orchestrator decision: {text}\n"})["result"]
+
+    def skip_unit(self, unit_id, pointer):
+        """Run skip-unit; an action the host does not support is Phase 2 missing, not a refusal.
+
+        The host bridge accepts only open/close/abandon and raises its generic argv error for any other
+        action; that exact error is the missing surface. Every other error, and every refusal the stage
+        itself reports, is a real outcome and propagates."""
+        from knowledge_operations import OperationError
+        try:
+            result, output = self.run_stage("skip-unit", "--unit-id", unit_id, "--decision-ref", json.dumps(pointer))
+        except OperationError as error:
+            if str(error) != "Supply tester-stage argv without --root":
+                raise
+            self.fail(f"Phase 2 behavior missing: tester-stage has no skip-unit action: {error}")
+        text = result.stdout + result.stderr
+        if not (isinstance(output, dict) and output.get("errors") is not None) or re.search(
+                r"invalid choice|unrecognized arguments|usage:", text):
+            self.fail(f"Phase 2 behavior missing: tester-stage has no skip-unit action: {text}")
+        return result, output
+
+    def refused_without_effect(self, result, before):
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertFalse(self.envelope_path.exists())
+
+    def test_p2_v014_open_dispatches_only_the_first_missing_unit_in_plan_order(self):
+        self.snapshot("pre_open_pre_implement_testing")
+        self.install_units([self.unit("U1", ["PRE-O-001"]), self.unit("U2", ["PRE-O-002"]),
+                            self.unit("U3", ["PRE-O-003"], required=False)])
+        self.dispatched(self.open_unit(), "U1", 1)
+        # Control: naming the valid next unit is accepted, so a refusal of U2 below is about order.
+        self.snapshot("pre_open_pre_implement_testing")
+        self.install_units([self.unit("U1", ["PRE-O-001"]), self.unit("U2", ["PRE-O-002"])])
+        self.dispatched(self.open_unit("--unit-id", "U1"), "U1", 1)
+        self.snapshot("pre_open_pre_implement_testing")
+        self.install_units([self.unit("U1", ["PRE-O-001"]), self.unit("U2", ["PRE-O-002"])])
+        before = self.path.read_bytes()
+        result, output = self.open_pre("--unit-id", "U2")
+        self.refused_without_effect(result, before)
+        self.assertIn("U1", json.dumps(output["errors"]), "the refusal must name the unit that is next")
+
+    def test_p2_v014_duplicate_vector_across_units_is_refused_without_effect(self):
+        self.snapshot("pre_open_pre_implement_testing")
+        self.install_units([self.unit("U1", ["PRE-O-001", "PRE-O-002"]), self.unit("U2", ["PRE-O-002"])])
+        before = self.path.read_bytes()
+        result, output = self.open_pre()
+        if result.returncode == 0:
+            self.fail("Phase 2 behavior missing: a PRE vector declared by two units was accepted: "
+                      + result.stdout)
+        self.refused_without_effect(result, before)
+        self.assertIn("PRE-O-002", json.dumps(output["errors"]), "the refusal must name the duplicated vector")
+
+    def test_p2_v014_own_delta_never_stales_a_unit_and_later_input_change_reopens_without_debt(self):
+        self.write_input(self.TEST_FILE, "# unit U1 test\n")
+        self.write_input(self.FIXTURE_FILE, "fixture v1\n")
+        self.install_units([
+            self.unit("U1", ["PRE-O-001"], inputs=[self.TEST_FILE, self.FIXTURE_FILE], scope=[self.TEST_FILE]),
+            self.unit("U2", ["PRE-O-002"], inputs=[self.OTHER_FILE])])
+        closed = self.dispatched_close("U1")
+        observation = closed["observation"]
+        self.assertEqual(set(observation), {"checkout_oid", "inputs_sha256", "publication_seq"})
+        self.assertRegex(observation["inputs_sha256"], r"^[0-9a-f]{64}$")
+        test_bytes = (self.root / self.TEST_FILE).read_bytes()
+        # U1's own test file is part of its inputs and U1 stays fresh; an unrelated file does not stale it.
+        self.write_input("docs/p2-unrelated.txt", "unrelated\n")
+        self.dispatched(self.open_unit(), "U2", 1)
+        # A later write to U1's input F (as U2's delta would) reopens U1 as a new occurrence.
+        self.write_input(self.FIXTURE_FILE, "fixture v2 changed by U2\n")
+        self.dispatched(self.open_unit(), "U1", 2)
+        self.assertEqual((self.root / self.TEST_FILE).read_bytes(), test_bytes, "stale must not revert T")
+        self.assertNotIn("integrated_debt", self.path.read_text(encoding="utf-8"),
+                         "stale from another input is not user withdrawal and creates no debt")
+
+    def dispatched_close(self, unit_id):
+        closed = self.surface(self.close_unit(), self.UNIT_FIELD, "PRE unit close")
+        self.assertEqual(closed["unit_id"], unit_id)
+        return closed
+
+    def test_p2_v014_unit_without_declared_inputs_is_stale_after_any_later_write(self):
+        self.install_units([self.unit("U1", ["PRE-O-001"], inputs=None, scope=[self.TEST_FILE]),
+                            self.unit("U2", ["PRE-O-002"], inputs=[self.OTHER_FILE])])
+        self.dispatched_close("U1")
+        self.write_input("docs/p2-any-later-write.txt", "written after the observation\n")
+        self.dispatched(self.open_unit(), "U1", 2)
+
+    def test_p2_v014_recorded_skip_is_not_a_pass_and_the_aggregate_has_one_fresh_result_per_vector(self):
+        self.write_input(self.TEST_FILE, "# unit U1 test\n")
+        self.install_units([self.unit("U1", ["PRE-O-001"], inputs=[self.TEST_FILE], scope=[self.TEST_FILE]),
+                            self.unit("U2", ["PRE-O-002"], required=False)])
+        token = self.open_unit()["cycle_token"]
+        pointer = self.decision()
+        # A required unit can never be skipped.
+        before = self.path.read_bytes()
+        result, _ = self.skip_unit("U1", pointer)
+        self.assertNotEqual(result.returncode, 0, "a required PRE unit must not be skippable")
+        self.assertEqual(self.path.read_bytes(), before)
+        result, output = self.skip_unit("U2", pointer)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        closed = self.close_unit(token)
+        aggregate = self.surface(closed, self.AGGREGATE_FIELD, "PRE aggregate")
+        self.assertEqual(aggregate["vector_ids"], ["PRE-O-001"])
+        self.assertEqual(list(aggregate["results"]), ["PRE-O-001"])
+        self.assertEqual([item["status"] for item in aggregate["results"]["PRE-O-001"]], ["fresh"])
+        self.assertEqual(aggregate["skipped"], [{"unit_id": "U2", "vector_ids": ["PRE-O-002"],
+                                                 "decision_ref": pointer}])
+        self.assertNotIn("PRE-O-002", json.dumps(aggregate["results"]), "a skip is not a pass")
+        self.assertTrue(aggregate["complete"])
+
+    def test_p2_v014_required_unit_without_a_result_keeps_the_aggregate_incomplete(self):
+        self.write_input(self.TEST_FILE, "# unit U1 test\n")
+        self.install_units([self.unit("U1", ["PRE-O-001"], inputs=[self.TEST_FILE], scope=[self.TEST_FILE]),
+                            self.unit("U2", ["PRE-O-002"], inputs=[self.OTHER_FILE])])
+        aggregate = self.surface(self.close_unit(), self.AGGREGATE_FIELD, "PRE aggregate")
+        self.assertEqual(aggregate["vector_ids"], ["PRE-O-001", "PRE-O-002"])
+        self.assertEqual(list(aggregate["results"]), ["PRE-O-001"])
+        self.assertFalse(aggregate["complete"], "U2 is required and has no fresh result")
+
+    def test_p2_v014_zero_obligation_plan_still_records_one_tester_attempt_control(self):
+        self.install_zero_obligations()
+        self.close_unit()
+        record = [json.loads(line) for line in self.metrics.read_text(encoding="utf-8").splitlines()][-1]
+        self.assertTrue(record["zero_obligation"])
+        self.assertEqual(record["outcome"], "delivered")
+
+    def test_p2_v014_zero_obligation_aggregate_is_empty_not_a_delivery(self):
+        self.install_zero_obligations(units=[])
+        aggregate = self.surface(self.close_unit(), self.AGGREGATE_FIELD, "empty PRE aggregate")
+        self.assertEqual((aggregate["vector_ids"], aggregate["results"]), ([], {}))
 
 
 # CR-002 tester-stage reconciliation gate vectors.

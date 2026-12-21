@@ -1,0 +1,27 @@
+# job=unit step=42 name=Test knowledge v6 worktree enforcement
+# run:
+python -m unittest discover -s .agents/tests -p "test_knowledge_worktree.py" -v
+# ---
+test_acceptance_requires_unique_matching_index_and_report (test_knowledge_worktree.OrdinaryIndexTests.test_acceptance_requires_unique_matching_index_and_report) ... ok
+test_vp016_matches_js_identity_rule (test_knowledge_worktree.SameDirectoryParityTests.test_vp016_matches_js_identity_rule) ... ok
+test_p1_v008_integrate_only_checked_snapshot_and_retire_workspace (test_knowledge_worktree.SnapshotIntegrationTests.test_p1_v008_integrate_only_checked_snapshot_and_retire_workspace) ... ok
+test_p1_v008_retire_interrupted_keeps_workspace_bytes_visible (test_knowledge_worktree.SnapshotIntegrationTests.test_p1_v008_retire_interrupted_keeps_workspace_bytes_visible) ... ok
+test_p1_v009_approved_plan_artifact_manifest_covers_exact_declared_artifacts (test_knowledge_worktree.SnapshotIntegrationTests.test_p1_v009_approved_plan_artifact_manifest_covers_exact_declared_artifacts) ... ok
+test_p1_v009_approved_plan_publication_provisions_and_rejects_changed_bytes (test_knowledge_worktree.SnapshotIntegrationTests.test_p1_v009_approved_plan_publication_provisions_and_rejects_changed_bytes) ... ok
+test_p1_v009_autocrlf_clean_checkout_is_not_dirty_but_real_edit_is (test_knowledge_worktree.SnapshotIntegrationTests.test_p1_v009_autocrlf_clean_checkout_is_not_dirty_but_real_edit_is) ... ok
+test_p1_v009_autocrlf_plan_and_worker_bytes_are_exact (test_knowledge_worktree.SnapshotIntegrationTests.test_p1_v009_autocrlf_plan_and_worker_bytes_are_exact) ... ok
+test_p1_v009_drift_and_dirty_target_require_recheck_without_overwrite (test_knowledge_worktree.SnapshotIntegrationTests.test_p1_v009_drift_and_dirty_target_require_recheck_without_overwrite) ... ok
+test_p1_v009_lost_ack_reconciles_once_and_never_clobbers_edits (test_knowledge_worktree.SnapshotIntegrationTests.test_p1_v009_lost_ack_reconciles_once_and_never_clobbers_edits) ... ok
+test_p1_v009_out_of_scope_snapshot_is_wholly_refused (test_knowledge_worktree.SnapshotIntegrationTests.test_p1_v009_out_of_scope_snapshot_is_wholly_refused) ... ok
+test_p1_v009_unrelated_dirty_target_is_preserved_through_provision_and_integrate (test_knowledge_worktree.SnapshotIntegrationTests.test_p1_v009_unrelated_dirty_target_is_preserved_through_provision_and_integrate) ... ok
+test_identity_is_exact_and_stale_state_publish_is_rejected (test_knowledge_worktree.WorktreeLeaseTests.test_identity_is_exact_and_stale_state_publish_is_rejected) ... ok
+test_p1_v005_foreign_live_parent_marker_does_not_fence_another_workflow (test_knowledge_worktree.WorktreeLeaseTests.test_p1_v005_foreign_live_parent_marker_does_not_fence_another_workflow) ... ok
+test_p1_v008_retained_idle_guard_blocks_live_parent_marker_per_workflow (test_knowledge_worktree.WorktreeLeaseTests.test_p1_v008_retained_idle_guard_blocks_live_parent_marker_per_workflow) ... ok
+test_require_parent_idle_is_per_workflow (test_knowledge_worktree.WorktreeLeaseTests.test_require_parent_idle_is_per_workflow) ... ok
+
+----------------------------------------------------------------------
+Ran 16 tests in 17.868s
+
+OK
+
+# exit=0

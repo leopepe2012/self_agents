@@ -644,13 +644,10 @@ def validate_tester_delivery(root,state,raw,*,result=None,event=None):
         refs["manifest"]=artifact_pointer(root,state,"base_spec_test_manifest")
     paths=tester_report_evidence_paths(report,pre=phase=="PRE_IMPLEMENT_TESTING")
     refs["report_evidence"]=[dependency_pointer(root,ref) for ref in sorted(paths)]
-    # New non-protected closes pin the exact output dependencies as well as
-    # the report. An absent pin on an already sealed legacy cycle retains its
-    # original semantics; protected profiles continue to use delivery_revision.
+    # Closes pin the exact output dependencies as well as the report. An
+    # absent pin on an already sealed legacy cycle retains its original semantics.
     if "delivery_dependencies" in block:
-        from workflow_definition import s_profile
-        if (s_profile(state["execution"]["project_knowledge"])
-                or block.get("last_verdict")!="delivered"
+        if (block.get("last_verdict")!="delivered"
                 or not isinstance(block.get("delivered_report"),dict)
                 or block["delivered_report"].get("sha256")!=digest_bytes(raw)
                 or block["delivery_dependencies"]!=refs):
@@ -996,11 +993,9 @@ def dependent_evidence(root,state,payload,phase=None):
     return refs
 
 
-# --- S raw-versus-effective gate (DEC-006) -----------------------------------
+# --- Gate shortfall projection ------------------------------------------------
 # Raw results stay raw. A shortfall is deferrable only when it is a concrete,
-# nonblocking, actually observed gap; the effective gate subtracts verified
-# individual decisions and never manufactures a passing result.
-EFFECTIVE_EVENTS={"TESTING":"tests_passed","CODE_REVIEW":"review_accepted"}
+# nonblocking, actually observed gap; nothing here manufactures a passing result.
 BLOCKING_TEST_CLASSES={"production_code","unknown"}
 BLOCKING_LEVELS={"Critical","High"}
 
@@ -1069,32 +1064,3 @@ def shortfalls(root,workflow,boundary,resolution,payload,*,historical=False):
         # A non-success raw result with no recognizable shortfall is unexplained.
         _shortfall(items,"unexplained_result","unmet_test",True)
     return {"items":items,"actual_execution":actual,"raw_event":raw_event}
-
-
-def effective_gate(root,state,boundary,resolution,payload,*,historical=False,upto_entry=None):
-    """S-only effective event for one closed gate, or None.
-
-    Raw status stays in state; the effective event exists only when every raw
-    shortfall has a freshly re-verified individual decision, a real final run
-    or completed review exists and no blocking item remains.
-    """
-    from workflow_definition import s_profile
-    from advisor_reconciliation_runtime import deferred_debt
-    k=state["execution"]["project_knowledge"]
-    effective=EFFECTIVE_EVENTS.get(boundary["state"])
-    raw=payload.get("proposed_event")
-    if not s_profile(k) or effective is None or raw in (None,effective):
-        return None
-    info=shortfalls(root,state["workflow_id"],boundary,resolution,payload,historical=historical)
-    covered={}
-    for row in deferred_debt(root,state,historical=historical,upto_entry=upto_entry):
-        spec=info["items"].get(row["obligation_id"])
-        if (row["boundary"]==resolution["boundary"] and row["gate"]==boundary["state"]
-                and spec is not None and row["category"] in spec["allowed"]):
-            covered[row["obligation_id"]]=row["key"]
-    remaining=sorted(set(info["items"])-set(covered))
-    if (not info["actual_execution"] or remaining
-            or any(spec["blocking"] for spec in info["items"].values())):
-        return None
-    return {"raw_event":raw,"effective_event":effective,"decisions":[covered[i] for i in sorted(covered)],
-            "remaining":[]}

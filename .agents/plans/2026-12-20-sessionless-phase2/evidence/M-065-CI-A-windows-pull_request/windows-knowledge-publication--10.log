@@ -1,0 +1,22 @@
+# job=windows-knowledge-publication step=10 name=Test Windows workflow case alias
+# run:
+node --test --test-name-pattern="p1-v012: Windows case alias reopens workflow without selection" .agents/tests/test_advisor_reconciliation_f1.mjs
+# ---
+TAP version 13
+# Subtest: p1-v012: Windows case alias reopens workflow without selection
+ok 1 - p1-v012: Windows case alias reopens workflow without selection
+  ---
+  duration_ms: 1228.8098
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1319.9264
+
+# exit=0

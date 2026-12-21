@@ -1,0 +1,246 @@
+diff --git a/.agents/tests/test_knowledge_round2.py b/.agents/tests/test_knowledge_round2.py
+index fb8ce73..eee1538 100644
+--- a/.agents/tests/test_knowledge_round2.py
++++ b/.agents/tests/test_knowledge_round2.py
+@@ -7,6 +7,7 @@ are negative vectors only.
+ from __future__ import annotations
+ 
+ import argparse
++import contextlib
+ import copy
+ import hashlib
+ import json
+@@ -1225,7 +1226,6 @@ class InventoryAuditBoundaryTests(unittest.TestCase):
+         reasons = {row["workflow_id"]: row["reasons"] for row in default["workflows"]}
+         expected = {
+             "wf-nonterminal": "nonterminal",
+-            "wf-deferred": "deferred",
+             "wf-outstanding-boundary": "outstanding_boundary",
+             "wf-expected-review": "expected_review",
+             "wf-dispatch-claim": "dispatch_claim",
+@@ -1245,12 +1245,17 @@ class InventoryAuditBoundaryTests(unittest.TestCase):
+         for workflow, reason in expected.items():
+             with self.subTest(workflow=workflow, reason=reason):
+                 self.assertIn(reason, reasons[workflow], reasons[workflow])
++        self.assertEqual(reasons["wf-deferred"], [],
++                         "Phase 2 behavior missing: a clean DEFERRED workflow is terminal and is not a control")
+         self.assertIn("unmatched_claim", reasons["wf-attempt-controls"], reasons["wf-attempt-controls"])
+         self.assertEqual(len(default["controls"]), 1, default)
+         self.assertEqual(default["controls"][0]["reason"], "nested_support_active")
+         self.assertTrue(default["unsettled"])
+         self.assertTrue(next(row for row in default["workflows"]
+                              if row["workflow_id"] == "wf-completed")["settled"])
++        self.assertTrue(next(row for row in default["workflows"]
++                             if row["workflow_id"] == "wf-deferred")["settled"],
++                        "Phase 2 behavior missing: a clean DEFERRED workflow must be settled")
+ 
+     def test_cr015_inventory_cli_default_and_audit(self):
+         root = self._root()
+@@ -1571,5 +1576,207 @@ class SessionlessSuccessorTests(unittest.TestCase):
+         self.assertEqual(self.ledger(fx)[:len(publications)], publications)
+ 
+ 
++class SessionlessResourceConflictTests(unittest.TestCase):
++    """Phase 2 PRE (VP-012, REQ-007, AC21-24): terminal workflows block only through their remaining
++    resource controls (a clean DEFERRED does not), legacy records are read for envelope and controls only,
++    and a CANCELLED writer fence is released per obligation (host exit + scan or consent; consent never
++    replaces exit; an unrelated settlement never clears the writer)."""
++
++    # Reuse the CR-015 inventory fixture builders and the B03 host helpers unchanged.
++    _root = InventoryAuditBoundaryTests._root
++    _template = InventoryAuditBoundaryTests._template
++    _write_state = InventoryAuditBoundaryTests._write_state
++    decision = SessionlessSuccessorTests.decision
++    state = SessionlessSuccessorTests.state
++    knowledge = SessionlessSuccessorTests.knowledge
++    view = SessionlessSuccessorTests.view
++    request = SessionlessSuccessorTests.request
++    submit = SessionlessSuccessorTests.submit
++    replay = SessionlessSuccessorTests.replay
++    refused = SessionlessSuccessorTests.refused
++
++    UNSUPPORTED = "unsupported_live_control"
++    DESCENDANT_PID = 999001
++
++    def row(self, result, workflow):
++        rows = [item for item in result["workflows"] if item["workflow_id"] == workflow]
++        self.assertEqual(len(rows), 1, f"Phase 2 behavior missing: inventory has no row for {workflow}: {result}")
++        return rows[0]
++
++    def evidence_file(self, root, workflow, name):
++        target = root / f".agents/orchestration/runtime/{workflow}-evidence/{name}"
++        target.parent.mkdir(parents=True, exist_ok=True)
++        target.write_text("{\"marker\":true}\n", encoding="utf-8")
++
++    def legacy(self, root, workflow, phase):
++        """Pre-Phase-2 record: a readable envelope around a payload no validator may be asked to read."""
++        status = {"COMPLETED": "completed", "DEFERRED": "deferred"}.get(phase, "in_progress")
++        self._write_state(root, workflow, {
++            "workflow_definition_version": 5, "current_state": phase, "status": status,
++            "execution": "legacy payload that must never be parsed"})
++
++    # ---- clean terminal does not block; remaining controls and nonterminal do ----
++
++    def test_p2_v012_clean_deferred_is_settled_while_controls_and_nonterminal_still_block(self):
++        root = self._root()
++        self._write_state(root, "wf-deferred-clean", self._template("DEFERRED", "wf_quick_update"),
++                          workflow_name="wf_quick_update")
++        self._write_state(root, "wf-completed-clean", self._template())
++        self._write_state(root, "wf-deferred-locked", self._template("DEFERRED", "wf_quick_update"),
++                          workflow_name="wf_quick_update")
++        (root / ".agents/orchestration/runtime/wf-deferred-locked-core-update.lock").write_text(
++            "{}\n", encoding="utf-8")
++        self._write_state(root, "wf-deferred-writer", self._template("DEFERRED", "wf_quick_update"),
++                          workflow_name="wf_quick_update")
++        self.evidence_file(root, "wf-deferred-writer", "core-delegated-writer-live.json")
++        self._write_state(root, "wf-active", self._template("REQUIREMENT_ANALYSIS"))
++
++        result = runtime.inventory(root)
++        self.assertTrue(result["complete"], result)
++        clean = self.row(result, "wf-deferred-clean")
++        self.assertEqual(clean["reasons"], [],
++                         "Phase 2 behavior missing: clean DEFERRED must not be reported as a control")
++        self.assertTrue(clean["settled"], "Phase 2 behavior missing: clean DEFERRED must be settled")
++        self.assertTrue(self.row(result, "wf-completed-clean")["settled"])
++        for workflow, reason in (("wf-deferred-locked", "publication_lock"),
++                                 ("wf-deferred-writer", "core-delegated-writer-live.json")):
++            with self.subTest(workflow=workflow):
++                found = self.row(result, workflow)
++                self.assertFalse(found["settled"], found)
++                self.assertIn(reason, found["reasons"])
++                self.assertNotIn("deferred", found["reasons"],
++                                 "Phase 2 behavior missing: DEFERRED itself is never a blocking reason")
++        active = self.row(result, "wf-active")
++        self.assertFalse(active["settled"])
++        self.assertIn("nonterminal", active["reasons"])
++        self.assertTrue(result["unsettled"], "the remaining controls and the active workflow still block")
++
++        # Only the clean terminal records: nothing blocks the checkout.
++        only_clean = self._root()
++        self._write_state(only_clean, "wf-deferred-clean", self._template("DEFERRED", "wf_quick_update"),
++                          workflow_name="wf_quick_update")
++        self._write_state(only_clean, "wf-completed-clean", self._template())
++        outcome = runtime.inventory(only_clean)
++        self.assertTrue(outcome["complete"], outcome)
++        self.assertFalse(outcome["unsettled"],
++                         "Phase 2 behavior missing: clean terminal workflows, DEFERRED included, never block")
++
++    # ---- legacy and projected controls ----
++
++    def test_p2_v012_legacy_record_is_read_for_envelope_and_controls_only(self):
++        root = self._root()
++        self.legacy(root, "wf-legacy-completed", "COMPLETED")
++        self.legacy(root, "wf-legacy-deferred", "DEFERRED")
++        self.legacy(root, "wf-legacy-active", "IMPLEMENTATION")
++        self.legacy(root, "wf-legacy-marker", "COMPLETED")
++        self.evidence_file(root, "wf-legacy-marker", "core-parent-live.json")
++        self.legacy(root, "wf-legacy-lock", "COMPLETED")
++        (root / ".agents/orchestration/runtime/wf-legacy-lock-core-update.lock").write_text(
++            "{}\n", encoding="utf-8")
++
++        result = runtime.inventory(root)
++        self.assertTrue(result["complete"],
++                        f"Phase 2 behavior missing: a legacy record is classified from its envelope: {result}")
++        for workflow in ("wf-legacy-completed", "wf-legacy-deferred"):
++            with self.subTest(clean=workflow):
++                found = self.row(result, workflow)
++                self.assertTrue(found["settled"], found)
++                self.assertEqual(found["reasons"], [])
++        active = self.row(result, "wf-legacy-active")
++        self.assertFalse(active["settled"])
++        self.assertIn("nonterminal", active["reasons"])
++        for workflow in ("wf-legacy-marker", "wf-legacy-lock"):
++            with self.subTest(live_control=workflow):
++                found = self.row(result, workflow)
++                self.assertFalse(found["settled"], found)
++                self.assertIn(self.UNSUPPORTED, found["reasons"],
++                              "a live legacy control has unknown scope and conflicts with everything")
++
++    # ---- projected writer fence: separate release obligations ----
++
++    def writer_fenced(self):
++        """Implementer writer started and dirty, host alive, then user cancel: CANCELLED with a writer fence."""
++        fx = _implementer_fixture(self)
++        fx["session"] = _child_session(self)
++        root, workspace, call, child = fx["root"], fx["workspace"], fx["call_id"], fx["child_id"]
++        event = {"tool_call_id": call, "index": 0, "role": "implementer",
++                 "child_id": child, "session_file": str(fx["session"])}
++        _native_event(fx, {"tool_call_id": call, "index": 0, "role": "implementer",
++                           "status": "admitted"}, reservation=fx["reservation"])
++        _native_event(fx, {**event, "status": "started"})
++        (workspace / fx["source"]).parent.mkdir(parents=True, exist_ok=True)
++        (workspace / fx["source"]).write_bytes(b"p2 unsafe writer bytes\n")
++        decision = self.decision(fx, "cancel while the implementer writer may still run")
++        self.submit(fx, "cancel", "cancel", {"user_decision_ref": decision})
++        self.assertEqual(self.state(fx)["current_state"], "CANCELLED")
++        fences = [item for item in self.knowledge(fx).get("fences") or []
++                  if item.get("reason") == "writer_alive_or_unknown"]
++        self.assertEqual(len(fences), 1,
++                         "Phase 2 behavior missing: cancel with a live writer records one writer fence")
++        self.assertIn(fx["source"], json.dumps(fences[0]), "the fence names the writer's resource")
++        fx["fence"] = fences[0]
++        return fx
++
++    @staticmethod
++    def observe(liveness, scan):
++        stack = contextlib.ExitStack()
++        stack.enter_context(patch.object(process, "liveness", return_value=liveness))
++        if scan is not None:
++            stack.enter_context(patch.object(process, "scan_descendants", return_value=scan))
++        return stack
++
++    EXITED = {"status": "exited", "pid_reused": False}
++    CLEAN_SCAN = {"status": "not_detected", "matches": []}
++    UNKNOWN_SCAN = {"status": "unknown", "matches": []}
++
++    def descendant_scan(self):
++        return {"status": "matched", "matches": [
++            {"ProcessId": self.DESCENDANT_PID, "ParentProcessId": os.getppid(), "CreationDate": "2000"}]}
++
++    def release_payload(self, fx, proof):
++        return {"id": fx["fence"]["id"], "proof_ref": proof}
++
++    def fence_row(self, fx):
++        return self.row(runtime.inventory(fx["root"]), fx["workflow"])
++
++    def test_p2_v012_writer_fence_blocks_until_host_exit_and_clean_scan_and_other_proofs_do_not_replace_it(self):
++        fx = self.writer_fenced()
++        blocked = self.fence_row(fx)
++        self.assertFalse(blocked["settled"], "a CANCELLED workflow with an unreleased writer fence still conflicts")
++        self.assertIn(fx["fence"]["id"], json.dumps(blocked), "the fence is reported with its own id")
++        consent = self.decision(fx, f"release the writer fence; accept {self.DESCENDANT_PID}")
++        drift = self.decision(
++            fx, f"accept the current baseline of {fx['source']} sha256 {'0' * 64} as the baseline")
++
++        with self.observe({"status": "alive", "pid_reused": False}, None):
++            self.refused(fx, "release-live-consent", "release-fence", self.release_payload(fx, consent))
++            self.refused(fx, "release-live-drift", "release-fence", self.release_payload(fx, drift))
++        with self.observe(self.EXITED, self.UNKNOWN_SCAN):
++            self.refused(fx, "release-unknown-scan-drift", "release-fence", self.release_payload(fx, drift))
++        with self.observe(self.EXITED, self.descendant_scan()):
++            self.refused(fx, "release-positive-scan-drift", "release-fence", self.release_payload(fx, drift))
++        self.assertFalse(self.fence_row(fx)["settled"], "refused releases must leave the writer fence in force")
++
++        with self.observe(self.EXITED, self.CLEAN_SCAN):
++            released = self.submit(fx, "release-clean", "release-fence", self.release_payload(fx, drift))
++            self.assertEqual(released["status"], "committed", released)
++            self.assertEqual(self.replay(fx, "release-clean", "release-fence",
++                                         self.release_payload(fx, drift)), released)
++        self.assertTrue(self.fence_row(fx)["settled"],
++                        "host exit plus a negative scan releases the writer's resource conflict")
++
++    def test_p2_v012_consent_matching_observed_descendants_releases_only_after_host_exit(self):
++        fx = self.writer_fenced()
++        scan = self.descendant_scan()
++        wrong = self.decision(fx, "release the writer fence; accept descendant 424242")
++        right = self.decision(fx, f"release the writer fence; accept descendant {self.DESCENDANT_PID}")
++        with self.observe(self.EXITED, scan):
++            self.refused(fx, "release-wrong-descendants", "release-fence", self.release_payload(fx, wrong))
++            released = self.submit(fx, "release-consent", "release-fence", self.release_payload(fx, right))
++            self.assertEqual(released["status"], "committed", released)
++        self.assertTrue(self.fence_row(fx)["settled"],
++                        "consent on the observed descendant list after host exit releases the writer")
++
++
+ if __name__ == "__main__":
+     unittest.main()

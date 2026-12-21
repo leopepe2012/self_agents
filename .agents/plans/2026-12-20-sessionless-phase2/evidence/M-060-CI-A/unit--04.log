@@ -1,0 +1,82 @@
+# job=unit step=4 name=Test browser decision probability gate
+# run:
+node --test .omp/extensions/jev/browser-decision-gate.test.mjs
+# ---
+TAP version 13
+# Subtest: strong bounded choice is READY but does not authorize execution
+ok 1 - strong bounded choice is READY but does not authorize execution
+  ---
+  duration_ms: 1.1876
+  type: 'test'
+  ...
+# Subtest: competing candidates require advisor
+ok 2 - competing candidates require advisor
+  ---
+  duration_ms: 0.2233
+  type: 'test'
+  ...
+# Subtest: low presence confidence prevents READY even with high Choice probability
+ok 3 - low presence confidence prevents READY even with high Choice probability
+  ---
+  duration_ms: 0.1309
+  type: 'test'
+  ...
+# Subtest: negative coverage and none choice abstain
+ok 4 - negative coverage and none choice abstain
+  ---
+  duration_ms: 0.1483
+  type: 'test'
+  ...
+# Subtest: one advisory re-choice maximum: uncertainty then abstain
+ok 5 - one advisory re-choice maximum: uncertainty then abstain
+  ---
+  duration_ms: 0.1186
+  type: 'test'
+  ...
+# Subtest: high impact actions abstain regardless of confidence
+ok 6 - high impact actions abstain regardless of confidence
+  ---
+  duration_ms: 0.2067
+  type: 'test'
+  ...
+# Subtest: stale and missing snapshot ages cannot be READY
+ok 7 - stale and missing snapshot ages cannot be READY
+  ---
+  duration_ms: 0.1981
+  type: 'test'
+  ...
+# Subtest: duplicate/invalid candidate IDs rejected
+ok 8 - duplicate/invalid candidate IDs rejected
+  ---
+  duration_ms: 0.1328
+  type: 'test'
+  ...
+# Subtest: malformed choice distributions rejected
+ok 9 - malformed choice distributions rejected
+  ---
+  duration_ms: 0.4571
+  type: 'test'
+  ...
+# Subtest: inconsistent winner and missing presence are rejected
+ok 10 - inconsistent winner and missing presence are rejected
+  ---
+  duration_ms: 0.4183
+  type: 'test'
+  ...
+# Subtest: a tie is not READY
+ok 11 - a tie is not READY
+  ---
+  duration_ms: 0.1958
+  type: 'test'
+  ...
+1..11
+# tests 11
+# suites 0
+# pass 11
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 110.964
+
+# exit=0

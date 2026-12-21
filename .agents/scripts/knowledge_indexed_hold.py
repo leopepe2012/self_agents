@@ -162,8 +162,6 @@ def observation(root,state,request,expected,*,include_snapshot=True,prepared_all
                                   "verify_cessation_and_independent_retirement_before_release"]}
     if boundary["contract"]!=MUTATION:
         value["review_readiness"]=boundary["readiness"]
-    if k.get("contract_profile") is not None:
-        value["contract_profile"]=k["contract_profile"]
     if include_snapshot:
         if boundary["contract"]==MUTATION:
             value["observed_snapshot"],value["snapshot_error"]=capture_snapshot(root,state,boundary,status)

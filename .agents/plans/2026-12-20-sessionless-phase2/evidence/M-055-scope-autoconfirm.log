@@ -1,0 +1,21 @@
+head 7eb94eb313fd140ce7b7351dda2a8abe95b53904
+ .agents/scripts/knowledge-scope-guard.mjs | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+$ node --check
+exit=0
+$ node --test --test-name-pattern=^CR-001: (OMP_SCOPE_AUTO_CONFIRM unset)
+ok 1 - CR-001: direct grants admit implementer, worker, tester verification and mixed read/write through every hook
+ok 2 - CR-001: coordination progress grants are reusable and deny source, runtime and other packages
+ok 3 - CR-001: create_workflow revokes coordination grants, rejects live DIRECT grants and replaces stale revisions
+ok 4 - CR-001: req_analyzer and explorer support dispatch uses real adapters, analysis writes and denies production/runtime
+ok 5 - CR-001: direct scope refuses forged, reused, mismatched, unstarted and post-terminal use across hooks
+ok 6 - CR-001: direct scope capability drift and conflicting workflows are denied between hooks
+ok 7 - CR-001: duplicate workflow IDs across linked roots and incomplete inventory are denied between hooks
+ok 8 - CR-001: grant expiry follows monotonic time despite Date.now rollback or roll-forward and shutdown revokes grants
+not ok 9 - CR-001: managed coordination accepts own single claimed attempt for outstanding boundary and expected review
+not ok 10 - CR-001: managed coordination refuses unmatched boundary, second attempt, lock, stop fence, pending effect and foreign workflow attempt without change
+ok 11 - CR-001: authorize_scope and verify_scope are registered tools and refuse non-main authorization
+# tests 11
+# pass 9
+# fail 2
+exit=1

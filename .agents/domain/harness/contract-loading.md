@@ -3,16 +3,16 @@
 ## Purpose
 
 The workflow validator checks whether the orchestration guide and its contracts point readers to the right
-files. It also reports the raw bytes needed for six cold-read scenarios. It does not select a live workflow,
+files. It also reports the raw bytes needed for five cold-read scenarios. It does not select a live workflow,
 prove anyone read a file, or authorize a dispatch.
 
 ## Business rules and invariants
 
-- `s_validation` counts the guide, RUNTIME and `RUNTIME_APPENDIX_S.md` once each. The S appendix
-  replaces the two retired owners. Load it with RUNTIME before any attempt with an S pin, an explicit
-  S request or a local `.s-rollout.local` control. This includes implicit `default` selection and
-  attempts that stay unprofiled. Validation does not lift the shipped S creation hold.
-
+- `RUNTIME_RECOVERY_CORRECTION.md` is RUNTIME's only required companion. Its name has no `_APPENDIX_`, so the
+  validator registers it explicitly beside RUNTIME and applies the same loading-condition, loading-row,
+  whole-file owner-link and duplicate-text checks. The retired recovery, S, Harness and Legacy appendices and
+  the `s_validation` cold-read scenario are gone; nothing may require or link them, and their absence is not a
+  missing appendix.
 - Register each required appendix under exactly one core. Keep it beside the core, with a single nonempty
   loading condition, one row in the guide's required-reading table and one whole-file link in its owner.
   A citation to a procedure in another contract is not an ownership declaration.
@@ -49,6 +49,10 @@ Other Markdown dialects, provider tokenization, installed runtime consumption an
 are outside this structural check.
 
 ## Change history
+
+- [Replaced the recovery appendix with the explicitly registered recovery and correction owner](../../plans/2026-12-20-sessionless-phase2/).
+
+- [Retired the S, Harness and Legacy appendices and the S cold-read scenario](../../plans/2026-12-20-sessionless-phase2/).
 
 - [Load S guidance for the local trial](../../../.agents/plans/2026-12-17-s-default-local-trial/).
 

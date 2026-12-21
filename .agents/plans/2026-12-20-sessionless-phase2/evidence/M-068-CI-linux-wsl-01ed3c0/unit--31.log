@@ -1,0 +1,31 @@
+# job=unit step=31 name=Test test-execution-plan draft builder
+# run:
+python -m unittest discover -s .agents/tests -p "test_build_test_execution_plan.py" -v
+# ---
+test_approved_markdown_evidence_requirement_projection (test_build_test_execution_plan.BuilderTests.test_approved_markdown_evidence_requirement_projection) ... ok
+test_b4_delta_and_consumer_frontier_are_distinct (test_build_test_execution_plan.BuilderTests.test_b4_delta_and_consumer_frontier_are_distinct) ... ok
+test_b4_explicit_empty_delta_and_prior_completeness (test_build_test_execution_plan.BuilderTests.test_b4_explicit_empty_delta_and_prior_completeness) ... ok
+test_b4_legacy_without_baseline_cannot_exclude (test_build_test_execution_plan.BuilderTests.test_b4_legacy_without_baseline_cannot_exclude) ... ok
+test_b4_malformed_impact_and_trigger_fields_never_exclude (test_build_test_execution_plan.BuilderTests.test_b4_malformed_impact_and_trigger_fields_never_exclude) ... ok
+test_b4_source_bound_symbol_mapping_freshness (test_build_test_execution_plan.BuilderTests.test_b4_source_bound_symbol_mapping_freshness) ... ok
+test_b4_unresolved_symbols_and_unsafe_paths (test_build_test_execution_plan.BuilderTests.test_b4_unresolved_symbols_and_unsafe_paths) ... ok
+test_builder_source_names_no_runner_or_build_tool (test_build_test_execution_plan.BuilderTests.test_builder_source_names_no_runner_or_build_tool) ... ok
+test_output_flag_writes_the_same_bytes_as_stdout (test_build_test_execution_plan.BuilderTests.test_output_flag_writes_the_same_bytes_as_stdout) ... ok
+test_refusals_and_invalid_content_print_an_error_object (test_build_test_execution_plan.BuilderTests.test_refusals_and_invalid_content_print_an_error_object) ... ok
+test_snapshot_glob_refuses_linked_file (test_build_test_execution_plan.BuilderTests.test_snapshot_glob_refuses_linked_file) ... ok
+test_unknown_current_mutation_cannot_use_caller_delta_or_exclude (test_build_test_execution_plan.BuilderTests.test_unknown_current_mutation_cannot_use_caller_delta_or_exclude) ... ok
+test_vp009_deterministic_draft_selects_and_excludes (test_build_test_execution_plan.BuilderTests.test_vp009_deterministic_draft_selects_and_excludes) ... ok
+test_vp010_missing_or_unrecognized_selection_policy_is_selected_conservatively (test_build_test_execution_plan.BuilderTests.test_vp010_missing_or_unrecognized_selection_policy_is_selected_conservatively) ... ok
+test_vp010_unresolved_impact_is_never_excluded (test_build_test_execution_plan.BuilderTests.test_vp010_unresolved_impact_is_never_excluded) ... ok
+test_vp011_missing_profile_file_is_a_gap_not_a_default_runner (test_build_test_execution_plan.BuilderTests.test_vp011_missing_profile_file_is_a_gap_not_a_default_runner) ... ok
+test_vp011_profiles_are_opaque_data (test_build_test_execution_plan.BuilderTests.test_vp011_profiles_are_opaque_data) ... ok
+test_vp011_unbound_ambiguous_and_unknown_profiles_are_gaps (test_build_test_execution_plan.BuilderTests.test_vp011_unbound_ambiguous_and_unknown_profiles_are_gaps) ... ok
+test_vp016_exact_impact_paths (test_build_test_execution_plan.BuilderTests.test_vp016_exact_impact_paths) ... ok
+test_w05d_mandatory_approved_cases_cannot_be_excluded (test_build_test_execution_plan.BuilderTests.test_w05d_mandatory_approved_cases_cannot_be_excluded) ... ok
+
+----------------------------------------------------------------------
+Ran 20 tests in 3.071s
+
+OK
+
+# exit=0

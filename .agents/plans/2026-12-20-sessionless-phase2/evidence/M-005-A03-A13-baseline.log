@@ -1,0 +1,108 @@
+cwd=F:\CodeSource\self_agents-sessionless-p2 head=f51627e tree=48e2143cc71db17746e75c2da7865a8f733f9653
+python=Python 3.12.10 exe=C:\Users\leope\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe
+status:
+ M .agents/plans/2026-12-20-sessionless-phase2/progress.md
+ M .agents/tests/test_knowledge_activation.py
+ M .agents/tests/test_knowledge_bootstrap.py
+ M .agents/tests/test_knowledge_candidate_integration.py
+ M .agents/tests/test_knowledge_core.py
+ M .agents/tests/test_knowledge_default_activation.py
+ M .agents/tests/test_knowledge_recovery.py
+ M .omp/config.yml
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-003-A02-baseline.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-004-A02-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-005-A03-A13-baseline.log
+worktree-diff-sha256(tests)=dc3ff142a9ea8db6e385ea4ada967f170f1047ef1e9e22b1a30ee128da980193
+env PYTHON=python node=v22.22.0
+$ node --test '--test-name-pattern=^p1-v00[247]:|^VP-022' .agents/tests/test_knowledge_core_task_guard.mjs
+TAP version 13
+# Subtest: VP-022 native lifecycle replay preserves terminal evidence
+ok 1 - VP-022 native lifecycle replay preserves terminal evidence
+  ---
+  duration_ms: 112066.2432
+  type: 'test'
+  ...
+# Subtest: p1-v004: adapter interrupted consent confirms, declines, headless and replays
+    # Subtest: Windows real orphaned-child observation
+    ok 1 - Windows real orphaned-child observation
+      ---
+      duration_ms: 6680.8174
+      type: 'test'
+      ...
+    1..1
+ok 2 - p1-v004: adapter interrupted consent confirms, declines, headless and replays
+  ---
+  duration_ms: 34961.4013
+  type: 'test'
+  ...
+# Subtest: p1-v002: wrong role, out-of-scope write and unmarked writer are denied with a remedy
+ok 3 - p1-v002: wrong role, out-of-scope write and unmarked writer are denied with a remedy
+  ---
+  duration_ms: 10.2717
+  type: 'test'
+  ...
+# Subtest: p1-v002: non-main host bridge entrypoints and knowledge_operations imports are denied with a remedy
+ok 4 - p1-v002: non-main host bridge entrypoints and knowledge_operations imports are denied with a remedy
+  ---
+  duration_ms: 7.8908
+  type: 'test'
+  ...
+# Subtest: p1-v004: unknown callbacks and substituted attempts cannot fabricate terminal acceptance
+ok 5 - p1-v004: unknown callbacks and substituted attempts cannot fabricate terminal acceptance
+  ---
+  duration_ms: 11.658
+  type: 'test'
+  ...
+# Subtest: p1-v007: core guard exposes attempt lifecycle without session bind, release or detach authority
+ok 6 - p1-v007: core guard exposes attempt lifecycle without session bind, release or detach authority
+  ---
+  duration_ms: 0.1809
+  type: 'test'
+  ...
+1..6
+# tests 7
+# suites 0
+# pass 7
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 148773.9996
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_tester_stage.py' -k 'ActiveV6OwnershipTests' -v
+test_close_refuses_outstanding_correction_without_mutation (test_tester_stage.ActiveV6OwnershipTests.test_close_refuses_outstanding_correction_without_mutation) ... ok
+test_unenrolled_delivery_cannot_open_or_close (test_tester_stage.ActiveV6OwnershipTests.test_unenrolled_delivery_cannot_open_or_close) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 2.472s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_worktree.py' -k 'test_require_parent_idle_is_per_workflow' -v
+test_require_parent_idle_is_per_workflow (test_knowledge_worktree.WorktreeLeaseTests.test_require_parent_idle_is_per_workflow) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.060s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_tester_stage.py' -k 'TesterStageReconcileGateTests' -v
+test_cr002_close_after_reconcile_snapshot_integrate_succeeds (inventory_cr010_vectors.TesterStageReconcileGateTests.test_cr002_close_after_reconcile_snapshot_integrate_succeeds) ... ERROR
+test_cr002_unreconciled_attempt_refuses_tester_stage_changes_without_mutation (inventory_cr010_vectors.TesterStageReconcileGateTests.test_cr002_unreconciled_attempt_refuses_tester_stage_changes_without_mutation) ... ok
+
+======================================================================
+ERROR: test_cr002_close_after_reconcile_snapshot_integrate_succeeds (inventory_cr010_vectors.TesterStageReconcileGateTests.test_cr002_close_after_reconcile_snapshot_integrate_succeeds)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\inventory_cr010_vectors.py", line 424, in test_cr002_close_after_reconcile_snapshot_integrate_succeeds
+    integration.s_native_build(base, "IMPLEMENTATION")
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_candidate_integration.py", line 5552, in s_native_build
+    with s_writer_enabled():
+         ^^^^^^^^^^^^^^^^
+NameError: name 's_writer_enabled' is not defined
+
+----------------------------------------------------------------------
+Ran 2 tests in 91.167s
+
+FAILED (errors=1)
+exit=1

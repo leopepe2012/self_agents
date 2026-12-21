@@ -1,0 +1,21 @@
+# job=unit step=43 name=Test scoped knowledge diagnostics
+# run:
+python -m unittest discover -s .agents/tests -p "test_audit_knowledge.py" -v
+# ---
+test_audit_requires_scope_and_does_not_inspect_unrelated_rows (test_audit_knowledge.ScopedKnowledgeTests.test_audit_requires_scope_and_does_not_inspect_unrelated_rows) ... ok
+test_budget_reports_omissions_and_rejects_unbounded_scope (test_audit_knowledge.ScopedKnowledgeTests.test_budget_reports_omissions_and_rejects_unbounded_scope) ... ok
+test_document_limits_missing_registry_and_disabled (test_audit_knowledge.ScopedKnowledgeTests.test_document_limits_missing_registry_and_disabled) ... ok
+test_filter_cannot_be_hidden_by_inherited_config (test_audit_knowledge.ScopedKnowledgeTests.test_filter_cannot_be_hidden_by_inherited_config) ... ok
+test_freshness_checks_only_exact_sources (test_audit_knowledge.ScopedKnowledgeTests.test_freshness_checks_only_exact_sources) ... ok
+test_missing_untracked_ignored_and_hidden_index (test_audit_knowledge.ScopedKnowledgeTests.test_missing_untracked_ignored_and_hidden_index) ... ok
+test_no_git_and_shallow_history_are_not_clean (test_audit_knowledge.ScopedKnowledgeTests.test_no_git_and_shallow_history_are_not_clean) ... ok
+test_resolver_optional_freshness_and_reuse_invalidation (test_audit_knowledge.ScopedKnowledgeTests.test_resolver_optional_freshness_and_reuse_invalidation) ... ok
+test_staged_only_change_ignores_inherited_index (test_audit_knowledge.ScopedKnowledgeTests.test_staged_only_change_ignores_inherited_index) ... ok
+test_unmapped_overlap_unregistered_and_incomplete (test_audit_knowledge.ScopedKnowledgeTests.test_unmapped_overlap_unregistered_and_incomplete) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 1.893s
+
+OK
+
+# exit=0

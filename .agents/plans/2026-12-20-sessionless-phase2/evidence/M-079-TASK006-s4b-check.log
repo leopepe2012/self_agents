@@ -1,0 +1,10 @@
+TASK-006 slice 4b check; HEAD 434e06fcbf4b562a76feb84e834cdc68e50fabca + working tree
+compile exit=0
+## test_knowledge_core
+Ran 59 tests in 11.617s
+OK
+## candidate_integration subset
+FAIL: test_p2_v004_grant_attempt_needs_retired_attempts_user_decision_and_applies_once (test_knowledge_candidate_integration.CandidateIntegrationTests.test_p2_v004_grant_attempt_needs_retired_attempts_user_decision_and_applies_once)
+AssertionError: Phase 2 behavior missing: inspect attempts must expose the approval-issued work_id
+Ran 7 tests in 256.173s
+FAILED (failures=1)

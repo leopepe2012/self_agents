@@ -37,6 +37,7 @@ function fixture(t) {
 
 test('review checkpoint binds accepted artifact and refuses missing evidence', t => {
   const f=fixture(t);
+  assert.equal(f.ledger.mode,'checkpoint','the only advisor ledger mode is checkpoint');
   assert.equal(markAcceptedReview(f.root,f.ledger,f.runtime).status,'review_checkpoint_recorded');
   assert.deepEqual(reviewCheckpointIssues(f.root,f.ledger,f.runtime),[]);
   assert.equal(f.ledger.checkpoint.review_cycle,1);
@@ -104,8 +105,10 @@ test('CLI exposes review/check/decide; never certifies clean completion',t=>{
   const args=['--root',f.root,'--workflow-id',f.id];
   const review=run(['review',...args]);
   assert.equal(review.status,'reconciled');
+  assert.notEqual(review.mode,'observe','a workflow without enrollment must not report the retired observe mode');
   const check=run(['check',...args]);
   assert.equal(check.status,'incomplete');
+  assert.notEqual(check.mode,'observe','a workflow without enrollment must not report the retired observe mode');
   assert(check.problems.includes('session_lineage_unverified'));
   const decisionPath=path.join(f.root,'decision.json');
   fs.writeFileSync(decisionPath,JSON.stringify({concern_id:f.ledger.concerns[0].id,status:'resolved',reason:'Test report independently verifies fix',evidence_refs:[{path:f.proofRef}]}));

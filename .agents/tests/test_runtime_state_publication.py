@@ -1096,7 +1096,7 @@ operations._serve_request(root, process.host_identity(os.getppid()),
         self.assertEqual(recovered["status"], "committed")
         pending_view = module.inspect(root, workflow, host=host)
         self.assertIn("pending:" + pending_id, pending_view["blockers"])
-        self.assertEqual(pending_view["allowed_actions"], ["reconcile-snapshot"])
+        self.assertEqual(pending_view["allowed_actions"], ["cancel", "reconcile-snapshot"])
         pending_operation = module.operation(root, pending_id, host=host)
         self.assertEqual(pending_operation["status"], "pending")
         self.assertEqual(pending_operation["result"],
@@ -1129,7 +1129,7 @@ operations._serve_request(root, process.host_identity(os.getppid()),
                 self.assertEqual(business_state_fingerprint(root, state_ref), before)
                 still = module.inspect(root, workflow, host=host)
                 self.assertIn("pending:" + pending_id, still["blockers"])
-                self.assertEqual(still["allowed_actions"], ["reconcile-snapshot"])
+                self.assertEqual(still["allowed_actions"], ["cancel", "reconcile-snapshot"])
 
     def test_p1_v009_public_host_ordinary_publish_commits_planned_bytes_and_claims_first_writer(self):
         import argparse

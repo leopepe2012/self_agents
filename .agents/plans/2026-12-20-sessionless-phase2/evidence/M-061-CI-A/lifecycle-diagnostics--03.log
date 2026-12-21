@@ -1,0 +1,37 @@
+# job=lifecycle-diagnostics step=3 name=Test context observations and strict result diagnostics
+# run:
+PYTHONPATH=.agents/tests python -m unittest -v test_capture_context_observation
+python -m unittest discover -s .agents/tests -p 'test_check_result_contract.py' -k vp -v
+
+# ---
+test_fallback_gate_chronology_matches_native_evidence (test_capture_context_observation.ContextObservationFixtureTests.test_fallback_gate_chronology_matches_native_evidence) ... ok
+test_fixture_omits_message_bodies_and_tool_arguments_other_than_path (test_capture_context_observation.ContextObservationFixtureTests.test_fixture_omits_message_bodies_and_tool_arguments_other_than_path) ... ok
+test_gate_read_path_forms_and_read_only_tool_parity (test_capture_context_observation.ContextObservationProducerTests.test_gate_read_path_forms_and_read_only_tool_parity)
+Generic replacement for the retired correction path-parity check: the selected gate counts however its ... ok
+test_p1_v004_capture_keeps_child_digest_and_refuses_substituted_attempt (test_capture_context_observation.ContextObservationProducerTests.test_p1_v004_capture_keeps_child_digest_and_refuses_substituted_attempt) ... ok
+test_vp036_cli_binds_session_child_owner_and_is_exact_replay (test_capture_context_observation.ContextObservationProducerTests.test_vp036_cli_binds_session_child_owner_and_is_exact_replay) ... ok
+test_vp036_fallback_and_abandoned_branch (test_capture_context_observation.ContextObservationProducerTests.test_vp036_fallback_and_abandoned_branch) ... ok
+test_vp036_gate_order_failed_result_and_model_diagnostics (test_capture_context_observation.ContextObservationProducerTests.test_vp036_gate_order_failed_result_and_model_diagnostics) ... ok
+test_vp037_actual_sanitized_fallback_transcript_and_receipt_rejection (test_capture_context_observation.ContextObservationProducerTests.test_vp037_actual_sanitized_fallback_transcript_and_receipt_rejection) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 3.894s
+
+OK
+test_vp001_transport_independence_and_payload_errors (test_check_result_contract.CheckResultContractTests.test_vp001_transport_independence_and_payload_errors) ... ok
+test_vp002_unregistered_combinations_are_refused_and_registry_is_validated (test_check_result_contract.CheckResultContractTests.test_vp002_unregistered_combinations_are_refused_and_registry_is_validated) ... ok
+test_vp003_direct_and_nested_identity_rules (test_check_result_contract.CheckResultContractTests.test_vp003_direct_and_nested_identity_rules) ... ok
+test_vp004_data_directory_holds_exactly_the_registered_files (test_check_result_contract.CheckResultContractTests.test_vp004_data_directory_holds_exactly_the_registered_files) ... ok
+test_vp004_non_success_results_are_valid_and_status_event_rules (test_check_result_contract.CheckResultContractTests.test_vp004_non_success_results_are_valid_and_status_event_rules) ... ok
+test_vp005_three_outcomes_are_separate (test_check_result_contract.CheckResultContractTests.test_vp005_three_outcomes_are_separate) ... ok
+test_vp006_boundary_evidence_methods_in_a_non_git_workspace (test_check_result_contract.CheckResultContractTests.test_vp006_boundary_evidence_methods_in_a_non_git_workspace) ... ok
+test_vp007_digest_and_delta_rules (test_check_result_contract.CheckResultContractTests.test_vp007_digest_and_delta_rules) ... ok
+test_vp008_receipt_rules_and_gate_performed (test_check_result_contract.CheckResultContractTests.test_vp008_receipt_rules_and_gate_performed) ... ok
+test_vp009_emit_impact_handoff (test_check_result_contract.CheckResultContractTests.test_vp009_emit_impact_handoff) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 6.261s
+
+OK
+
+# exit=0

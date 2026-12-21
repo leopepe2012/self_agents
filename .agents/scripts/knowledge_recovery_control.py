@@ -21,7 +21,7 @@ import knowledge_worktree as worktree
 PREFIX=".agents/orchestration/runtime/"
 OPERATIONS=set(PUBLISH_OPERATIONS) | {
     "bootstrap-publish","transition-publish","ordinary-publish","tester-stage","reconcile-snapshot","native-event",
-    "delegated-writer",
+    "delegated-writer","cancel","release-fence","settle-uncertain-effect",
 }
 
 

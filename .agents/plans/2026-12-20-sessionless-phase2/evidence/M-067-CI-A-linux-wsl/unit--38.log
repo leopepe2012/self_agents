@@ -1,0 +1,28 @@
+# job=unit step=38 name=Test knowledge context resolver
+# run:
+python -m unittest discover -s .agents/tests -p "test_resolve_knowledge_context.py" -v
+# ---
+test_approved_opt_in_intent_resolves_only_actual_docs (test_resolve_knowledge_context.KnowledgeContextTests.test_approved_opt_in_intent_resolves_only_actual_docs) ... ok
+test_current_registry_unavailable_keeps_read_report_without_reuse (test_resolve_knowledge_context.KnowledgeContextTests.test_current_registry_unavailable_keeps_read_report_without_reuse) ... ok
+test_disabled_opt_in_and_invalid_registry (test_resolve_knowledge_context.KnowledgeContextTests.test_disabled_opt_in_and_invalid_registry) ... ok
+test_document_path_lookup_and_unmapped (test_resolve_knowledge_context.KnowledgeContextTests.test_document_path_lookup_and_unmapped) ... ok
+test_exact_paths_overlap_and_explicit_priority (test_resolve_knowledge_context.KnowledgeContextTests.test_exact_paths_overlap_and_explicit_priority) ... ok
+test_mandatory_and_mutable_refs_not_injected (test_resolve_knowledge_context.KnowledgeContextTests.test_mandatory_and_mutable_refs_not_injected) ... ok
+test_missing_incomplete_empty_and_non_utf8_docs (test_resolve_knowledge_context.KnowledgeContextTests.test_missing_incomplete_empty_and_non_utf8_docs) ... ok
+test_missing_registry_and_no_scan (test_resolve_knowledge_context.KnowledgeContextTests.test_missing_registry_and_no_scan) ... ok
+test_optional_freshness_failure_without_git (test_resolve_knowledge_context.KnowledgeContextTests.test_optional_freshness_failure_without_git) ... ok
+test_pinned_policy_cannot_silently_disable (test_resolve_knowledge_context.KnowledgeContextTests.test_pinned_policy_cannot_silently_disable) ... ok
+test_registry_change_invalidates_prior_read (test_resolve_knowledge_context.KnowledgeContextTests.test_registry_change_invalidates_prior_read) ... ok
+test_report_binding_and_changed_doc_invalidates_reuse (test_resolve_knowledge_context.KnowledgeContextTests.test_report_binding_and_changed_doc_invalidates_reuse) ... ok
+test_report_rejects_unselected_refs_and_duplicate_reads (test_resolve_knowledge_context.KnowledgeContextTests.test_report_rejects_unselected_refs_and_duplicate_reads) ... ok
+test_reported_read_reuse_only_same_session_scope_and_hash (test_resolve_knowledge_context.KnowledgeContextTests.test_reported_read_reuse_only_same_session_scope_and_hash) ... ok
+test_requested_freshness_failure_preserves_report_but_defers_reuse (test_resolve_knowledge_context.KnowledgeContextTests.test_requested_freshness_failure_preserves_report_but_defers_reuse) ... ok
+test_role_budget_and_byte_budget (test_resolve_knowledge_context.KnowledgeContextTests.test_role_budget_and_byte_budget) ... ok
+test_unsafe_paths_and_symlink_docs (test_resolve_knowledge_context.KnowledgeContextTests.test_unsafe_paths_and_symlink_docs) ... ok
+
+----------------------------------------------------------------------
+Ran 17 tests in 2.724s
+
+OK
+
+# exit=0

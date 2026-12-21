@@ -1,0 +1,24 @@
+CI-A replay job windows-knowledge-publication event=pull_request; tree d8df22cfe2fcdbc454a8ebd0f2e46cf9e24b2966 clean=0; Python 3.12.10; node v22.22.0; OMP_SCOPE_AUTO_CONFIRM=unset
+jobs=1 event=pull_request workers=1
+[06:36:53] windows-knowledge-publication #2 exit=0 25s Test Windows F05 disposable setup (not installed certification)
+[06:38:59] windows-knowledge-publication #3 exit=1 126s Test Windows shared publication locking
+[06:41:36] windows-knowledge-publication #4 exit=0 157s Test Windows crash recovery
+[06:43:14] windows-knowledge-publication #5 exit=0 98s Test Windows round 2 workflow authority
+[06:43:14] windows-knowledge-publication #6 exit=0 1s Test Windows core worktree lease canaries
+[06:44:44] windows-knowledge-publication #8 exit=0 90s Test Windows native publication canary
+[06:44:46] windows-knowledge-publication #10 exit=0 1s Test Windows workflow case alias
+[06:44:46] windows-knowledge-publication #11 exit=0 1s Test Windows context path parity
+
+## SUMMARY
+exit=0            25s  windows-knowledge-publication #2 Test Windows F05 disposable setup (not installed certification)
+exit=1           126s  windows-knowledge-publication #3 Test Windows shared publication locking
+exit=0           157s  windows-knowledge-publication #4 Test Windows crash recovery
+exit=0            98s  windows-knowledge-publication #5 Test Windows round 2 workflow authority
+exit=0             1s  windows-knowledge-publication #6 Test Windows core worktree lease canaries
+skipped(if)        0s  windows-knowledge-publication #7 Test Windows core worktree lease
+exit=0            90s  windows-knowledge-publication #8 Test Windows native publication canary
+skipped(if)        0s  windows-knowledge-publication #9 Test Windows native core lifecycle receipts
+exit=0             1s  windows-knowledge-publication #10 Test Windows workflow case alias
+exit=0             1s  windows-knowledge-publication #11 Test Windows context path parity
+steps=10 failed=1
+exit=1

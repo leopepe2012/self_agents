@@ -1,0 +1,27 @@
+# job=windows-knowledge-publication step=4 name=Test Windows crash recovery
+# run:
+python -m unittest discover -s .agents/tests -p "test_knowledge_crash_recovery.py" -v
+# ---
+test_delegated_writer_handback_crash_lock_is_registered_and_recovers (test_knowledge_crash_recovery.DelegatedWriterLockRecoveryTests.test_delegated_writer_handback_crash_lock_is_registered_and_recovers) ... ok
+test_delegated_writer_reserve_crash_lock_is_registered_and_recovers (test_knowledge_crash_recovery.DelegatedWriterLockRecoveryTests.test_delegated_writer_reserve_crash_lock_is_registered_and_recovers) ... ok
+test_terminal_lock_accepts_only_server_derived_diagnostic_and_recovers (test_knowledge_crash_recovery.LockRecoveryTests.test_terminal_lock_accepts_only_server_derived_diagnostic_and_recovers) ... ok
+test_approved_artifacts_binds_declared_slots_to_reviewed_package (test_knowledge_crash_recovery.PlanPublicationNegativeTests.test_approved_artifacts_binds_declared_slots_to_reviewed_package) ... ok
+test_case_alias_is_refused_before_git_effect (test_knowledge_crash_recovery.PlanPublicationNegativeTests.test_case_alias_is_refused_before_git_effect) ... ok
+test_changed_reviewed_bytes_are_refused_before_git_effect (test_knowledge_crash_recovery.PlanPublicationNegativeTests.test_changed_reviewed_bytes_are_refused_before_git_effect) ... ok
+test_non_plan_kind_is_refused_before_git_effect (test_knowledge_crash_recovery.PlanPublicationNegativeTests.test_non_plan_kind_is_refused_before_git_effect) ... ok
+test_protected_path_is_refused_before_git_effect (test_knowledge_crash_recovery.PlanPublicationNegativeTests.test_protected_path_is_refused_before_git_effect) ... ok
+test_unassigned_slot_is_refused_before_git_effect (test_knowledge_crash_recovery.PlanPublicationNegativeTests.test_unassigned_slot_is_refused_before_git_effect) ... ok
+test_wrong_package_is_refused_before_git_effect (test_knowledge_crash_recovery.PlanPublicationNegativeTests.test_wrong_package_is_refused_before_git_effect) ... ok
+test_crash_before_plan_ref_transaction_leaves_no_git_effect (test_knowledge_crash_recovery.PlanPublicationRecoveryTests.test_crash_before_plan_ref_transaction_leaves_no_git_effect) ... ok
+test_intervening_target_drift_and_unrelated_request_are_refused (test_knowledge_crash_recovery.PlanPublicationRecoveryTests.test_intervening_target_drift_and_unrelated_request_are_refused) ... ok
+test_plan_ref_crash_is_recoverable_and_reconciles_exact_marker_ref_index (test_knowledge_crash_recovery.PlanPublicationRecoveryTests.test_plan_ref_crash_is_recoverable_and_reconciles_exact_marker_ref_index) ... ok
+test_cr020_host_repairs_writer_and_parent_without_consuming_claim (test_knowledge_crash_recovery.RetainedMarkerRepairTests.test_cr020_host_repairs_writer_and_parent_without_consuming_claim) ... ok
+test_crash_after_snapshot_persistence_before_attempt_cas_reuses_pinned_oid (test_knowledge_crash_recovery.TerminalSettlementCrashTests.test_crash_after_snapshot_persistence_before_attempt_cas_reuses_pinned_oid) ... ok
+test_crash_after_terminal_retention_before_freeze_rejects_only (test_knowledge_crash_recovery.TerminalSettlementCrashTests.test_crash_after_terminal_retention_before_freeze_rejects_only) ... ok
+
+----------------------------------------------------------------------
+Ran 16 tests in 144.323s
+
+OK
+
+# exit=0

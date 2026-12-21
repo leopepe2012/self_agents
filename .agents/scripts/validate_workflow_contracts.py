@@ -31,18 +31,18 @@ RELOAD_RULE_MARKERS = (
     'A contract already read in full in the current orchestrator session and byte-identical since that read satisfies "read before action"',
     "A new session, a resumed workflow, context compaction or truncation, or any doubt that the full text is still loaded requires a full read",
 )
+# Required companion owners per core contract. `*_APPENDIX_*` files are also discovered by pattern
+# so an unregistered appendix fails as an orphan; a registered owner without that infix (the RUNTIME
+# recovery owner) is found only through this registry and gets the same loading/owner/duplicate checks.
 APPENDICES = {
     "PLANNING": (),
-    "RUNTIME": (
-        "RUNTIME_APPENDIX_LEGACY.md",
-        "RUNTIME_APPENDIX_HARNESS.md",
-        "RUNTIME_APPENDIX_S.md",
-        "RUNTIME_APPENDIX_RECOVERY.md",
-    ),
+    "RUNTIME": ("RUNTIME_RECOVERY_CORRECTION.md",),
     "DISPATCH": (),
     "TESTING": ("TESTING_APPENDIX_PRE.md", "TESTING_APPENDIX_SCOPED_UNITTEST.md"),
     "RESULT": (),
 }
+# Retired companion files have no alias; a surviving link to one is reported against its successor.
+RETIRED_APPENDIX_SUCCESSORS = {"RUNTIME_APPENDIX_RECOVERY.md": "RUNTIME_RECOVERY_CORRECTION.md"}
 LOADING_CONDITION_PREFIX = "**Loading condition:**"
 # Shorter lines (headings, fences, list stubs) repeat legitimately between core and appendix.
 APPENDIX_DUPLICATE_MIN_CHARS = 80
@@ -57,13 +57,34 @@ PRE_RESUME_EVENT = "resume_pre_testing"
 PREPARATION_STATE = "PREPARE_CODEBASE"
 PREPARATION_RESUME_EVENT = "resume_codebase_preparation"
 PREPARATION_EVENTS = frozenset({"codebase_prepared", "preparation_blocked", "cancelled"})
-IDLE_CANCEL_STATES = frozenset({"PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","IMPLEMENTATION","TESTING","CODE_REVIEW","REMEDIATION"})
+DELIVERY_WORKFLOWS = frozenset({"wf_feature_development", "wf_bug_resolving", "wf_quick_update"})
+
+# Host cancel (RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action): one user-consented host action from
+# every nonterminal state, recorded as `cancelled -> CANCELLED`; an ordinary transition cannot cancel.
+# Delivery core phases keep `user_cancelled_at_idle_frontier` only as the retained edge identifier that
+# decision drafts and historical replay match; it no longer means an idle-frontier wait.
+HOST_CANCEL_EVENT = "cancelled"
+HOST_CANCEL_TARGET = "CANCELLED"
+HOST_CANCEL_GUARD = "user_cancelled"
+CORE_CANCEL_GUARD = "user_cancelled_at_idle_frontier"
+CORE_CANCEL_STATES = frozenset({"PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","IMPLEMENTATION","TESTING","CODE_REVIEW","REMEDIATION"})
+HOST_CANCEL_LINK = "../contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action"
+HOST_CANCEL_BYPASS_RULE = "a regular `transition-publish` cannot cancel"
+RETIRED_IDLE_CANCEL_RULES = (
+    "Require the recorded idle-frontier cancellation confirmation",
+    "At a proven idle frontier, obtain fresh explicit user cancellation",
+)
 
 
-def idle_cancel_edge(transition):
-    return (transition.source in IDLE_CANCEL_STATES
-            and (transition.event, transition.guard, transition.target)
-            == ("cancelled", "user_cancelled_at_idle_frontier", "CANCELLED"))
+def host_cancel_guard(workflow_name: str, state: str) -> str:
+    if workflow_name in DELIVERY_WORKFLOWS and state in CORE_CANCEL_STATES:
+        return CORE_CANCEL_GUARD
+    return HOST_CANCEL_GUARD
+
+
+def host_cancel_edge(workflow_name: str, transition) -> bool:
+    return ((transition.event, transition.guard, transition.target)
+            == (HOST_CANCEL_EVENT, host_cancel_guard(workflow_name, transition.source), HOST_CANCEL_TARGET))
 
 # Required rows, each (source, event, target, guard fragments), derived from the approved
 # "Transition rows từ PRE" table. Fragments keep the checks tolerant of guard wording order
@@ -353,9 +374,7 @@ def validate_transitions(model: StateModel, workflow_name: str) -> None:
     states = set(model.state_table)
     events_by_state: dict[str, set[str]] = defaultdict(set)
     seen_rows: set[Transition] = set()
-    delivery_workflow = workflow_name in (
-        "wf_feature_development", "wf_bug_resolving", "wf_quick_update"
-    )
+    delivery_workflow = workflow_name in DELIVERY_WORKFLOWS
     declaration = "knowledge_declaration_valid"
     reconciliation = "knowledge_targets_reconciled"
 
@@ -408,15 +427,15 @@ def validate_transitions(model: StateModel, workflow_name: str) -> None:
                 f"{transition.source}/approved must require explicit user approval in the guard",
             )
 
-        idle_cancel = delivery_workflow and idle_cancel_edge(transition)
-        if (delivery_workflow and transition.source in IDLE_CANCEL_STATES
-                and transition.event == "cancelled" and not idle_cancel):
-            fail(path, f"{transition.source}/cancelled requires the exact idle-frontier user cancellation guard and CANCELLED target")
+        host_cancel = host_cancel_edge(workflow_name, transition)
+        if transition.event == HOST_CANCEL_EVENT and not host_cancel:
+            fail(path, f"{transition.source}/{HOST_CANCEL_EVENT} requires the user-consented host cancel guard "
+                       f"{host_cancel_guard(workflow_name, transition.source)!r} and {HOST_CANCEL_TARGET} target")
 
         if source_row and source_row.agent == "implementer":
             allowed_targets = {transition.source, "TESTING", "BLOCKED"}
-            if idle_cancel:
-                allowed_targets.add("CANCELLED")
+            if host_cancel:
+                allowed_targets.add(HOST_CANCEL_TARGET)
             if transition.source == PREPARATION_STATE:
                 allowed_targets.add(PRE_STATE)
             if transition.target not in allowed_targets:
@@ -461,6 +480,9 @@ def validate_transitions(model: StateModel, workflow_name: str) -> None:
         if undeclared:
             fail(path, f"{state}: transition events missing from Allowed events: {undeclared}")
 
+    if delivery_workflow:
+        validate_host_cancel(model, events_by_state)
+
     implementer_states = [
         state for state, row in model.state_table.items() if row.agent == "implementer"
     ]
@@ -487,6 +509,22 @@ def validate_transitions(model: StateModel, workflow_name: str) -> None:
             for transition in model.transitions
         ):
             fail(path, f"{state}: implementer-owned state has no successful route to TESTING")
+
+
+def validate_host_cancel(model: StateModel, events_by_state: dict[str, set[str]]) -> None:
+    """Delivery models expose host cancel from every nonterminal and describe it as a host action."""
+    path = model.path
+    for state, row in model.state_table.items():
+        if not row.terminal and HOST_CANCEL_EVENT not in events_by_state.get(state, set()):
+            fail(path, f"{state}: nonterminal state lacks the user-consented host cancel edge")
+    text = read_text(path)
+    if HOST_CANCEL_LINK not in text:
+        fail(path, f"missing host cancel action link {HOST_CANCEL_LINK}")
+    if HOST_CANCEL_BYPASS_RULE not in " ".join(text.split()).casefold():
+        fail(path, "missing rule that a regular transition-publish cannot cancel")
+    for rule in RETIRED_IDLE_CANCEL_RULES:
+        if rule in text:
+            fail(path, f"retired idle-frontier-only cancellation rule: {rule!r}")
 
 
 def validate_reachability(model: StateModel) -> None:
@@ -531,7 +569,7 @@ def validate_pre_implement_testing(model: StateModel, workflow_name: str) -> Non
         label = f"{transition.source}/{transition.event}"
 
         if (transition.source == PRE_STATE and transition.event not in PRE_EVENTS
-                and not (workflow_name != "wf_code_review" and idle_cancel_edge(transition))):
+                and not host_cancel_edge(workflow_name, transition)):
             if transition.event == "tests_passed":
                 fail(path, f"{label}: tests_passed may only be emitted from final TESTING, never from {PRE_STATE}")
             else:
@@ -855,6 +893,8 @@ def validate_appendices(orchestrator_text: str) -> None:
     cores = {family: directory / f"{family}_CONTRACT.md" for family in APPENDICES}
     required = {name for names in APPENDICES.values() for name in names}
     discovered = {p.name for p in directory.glob("*_APPENDIX_*.md") if p.is_file()}
+    discovered |= {name for name in required if (directory / name).is_file()}
+    registered = {name: family for family, names in APPENDICES.items() for name in names}
     documents = {ORCHESTRATOR_PATH: orchestrator_text}
     for path in (*cores.values(), *(directory / name for name in sorted(discovered))):
         if path.is_file():
@@ -875,7 +915,7 @@ def validate_appendices(orchestrator_text: str) -> None:
 
     for name in sorted(required | discovered):
         path = directory / name
-        family = name.split("_APPENDIX_", 1)[0]
+        family = registered.get(name) or name.split("_APPENDIX_", 1)[0]
         if name not in discovered:
             fail(path, "missing required file")
             continue
@@ -963,7 +1003,8 @@ def validate_contract_links(documents: dict[Path, str], required: set[str]) -> N
                     if len(matches) == 1:
                         name = matches[0]
                 if name not in required and "_APPENDIX_" in name:
-                    name = next(iter(get_close_matches(name, sorted(required), n=1)), name)
+                    name = RETIRED_APPENDIX_SUCCESSORS.get(name) or next(
+                        iter(get_close_matches(name, sorted(required), n=1)), name)
             if name in required or source.name in required:
                 owner = directory / name if name in required else source
                 message = f"stale appendix {problem}"
@@ -988,7 +1029,6 @@ def report_contract_costs() -> None:
         ("pre", 344766, (*delivery, directory / "TESTING_APPENDIX_PRE.md")),
         ("testing", 351053, (*delivery, directory / "TEST_SCOPE_SELECTOR.md")),
         ("review", 261867, (guide, runtime, result, directory / "ADVISOR_RECONCILIATION.md")),
-        ("s_validation", 213200, (guide, runtime, directory / "RUNTIME_APPENDIX_S.md")),
     )
     warnings = []
     sizes = {}

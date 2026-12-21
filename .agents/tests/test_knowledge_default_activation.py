@@ -31,6 +31,19 @@ def _host_publish(root, ref, expected, action, request):
 
 
 class DefaultActivationTests(unittest.TestCase):
+    def assert_unprofiled_v6_contract(self):
+        """PRE-O-001 / VP-001: delivery v6 is unprofiled; legacy profile registration/reader is gone; A ceiling kept."""
+        import inspect
+        import workflow_definition as wd
+        import knowledge_bootstrap as kb
+        for name in ("S_CONTRACT_PROFILE","HARNESS_CONTRACT_PROFILE","S_PROFILE_WRITER_ENABLED",
+                     "HARNESS_ENROLLMENT_ENABLED","s_profile","harness_profile","fresh_core_profile"):
+            with self.subTest(legacy_profile_symbol=name):
+                self.assertFalse(hasattr(wd,name),name+" must be retired from workflow_definition")
+        with self.subTest(legacy_profile_registration="fragment"):
+            self.assertNotIn("profile",inspect.signature(kb.fragment).parameters)
+        integration.assert_a_slot_ceiling(self)
+
     def template(self,root,name):
         raw=(root/".agents/orchestration"/name/"state-model.md").read_text(encoding="utf-8")
         state=json.loads(re.search(r"## Runtime state template[\s\S]*?\x60\x60\x60json\n([\s\S]*?)\n\x60\x60\x60",raw)[1])
@@ -59,41 +72,21 @@ class DefaultActivationTests(unittest.TestCase):
         ws.write(ref,raw.decode("utf-8"))
         return sha256(raw)
 
-    def test_staged_release_boundary_and_profile_reader_compatibility(self):
+    def test_staged_release_boundary_and_definition_kinds(self):
         # Current staged-release checkpoint, not installed OMP certification.
-        # Historical readers must remain independent of enrollment switches.
+        # Profile pins, writer switches and the profile reader are retired (REQ-001):
+        # only the generic v6 definition, phase and lifecycle classification remains.
         import workflow_definition as wd
         self.assertEqual(wd.DELIVERY,frozenset(("wf_feature_development","wf_bug_resolving","wf_quick_update")))
         self.assertEqual(wd.CURRENT_DEFINITION_VERSION,6)
-        self.assertFalse(wd.S_PROFILE_WRITER_ENABLED)
-        self.assertIsNone(wd.fresh_core_profile())
-        for profile in (None,wd.S_CONTRACT_PROFILE,wd.HARNESS_CONTRACT_PROFILE):
-            with self.subTest(profile=profile):
-                k=fragment(None)
-                if profile is not None:
-                    k["contract_profile"]=profile
-                before=copy.deepcopy(k)
-                self.assertEqual(wd.core_contract_profile(k),profile)
-                self.assertEqual(wd.harness_profile(k),profile==wd.HARNESS_CONTRACT_PROFILE)
-                self.assertEqual(wd.s_profile(k),profile==wd.S_CONTRACT_PROFILE)
-                self.assertEqual(wd.plan_check_contract(k),"knowledge-plan-check/v2")
-                self.assertTrue(wd.profile_history_required(k))
-                state={"workflow_definition_version":6,"workflow_name":"wf_feature_development",
-                       "current_state":"COMPLETED","execution":{"project_knowledge":k}}
-                self.assertEqual(wd.phase_kind(state,"core-history"),"core")
-                with self.assertRaisesRegex(ValueError,"Historical state is read-only"):
-                    wd.phase_kind(state,"core-commit")
-                if profile==wd.S_CONTRACT_PROFILE:
-                    # The held S writer must not freeze or enable a previously pinned instance.
-                    with self.assertRaisesRegex(ValueError,"writer remains staged"):
-                        wd.phase_kind({**state,"current_state":"TESTING"},"core-commit")
-                elif profile==wd.HARNESS_CONTRACT_PROFILE:
-                    # Enrollment off must not freeze a previously pinned instance.
-                    self.assertFalse(wd.HARNESS_ENROLLMENT_ENABLED)
-                    self.assertEqual(wd.phase_kind({**state,"current_state":"TESTING"},"core-commit"),"core")
-                self.assertEqual(k,before)
-        with self.assertRaisesRegex(ValueError,"Unsupported explicit core contract profile"):
-            wd.core_contract_profile({"contract_profile":"knowledge-core/unknown"})
+        k=fragment(None)
+        before=copy.deepcopy(k)
+        state={"workflow_definition_version":6,"workflow_name":"wf_feature_development",
+               "current_state":"COMPLETED","execution":{"project_knowledge":k}}
+        self.assertEqual(wd.phase_kind(state,"core-history"),"core")
+        with self.assertRaisesRegex(ValueError,"Historical state is read-only"):
+            wd.phase_kind(state,"core-commit")
+        self.assertEqual(k,before)
         self.assertEqual(wd.lifecycle_kind({"workflow_definition_version":6,
             "workflow_name":"wf_code_review","execution":{}}),"excluded")
         self.assertIsNotNone(wd.definition_error({"workflow_definition_version":5},False))
@@ -169,6 +162,26 @@ class DefaultActivationTests(unittest.TestCase):
                 self.assertIn("canonical state reference",refused.stdout)
                 self.cli(root,"validate_runtime_state.py","--state",ref,"--candidate-v6")
 
+    def b_cancel_surface(self,root,workflow,revision,name,payload,*,refused):
+        """PRE-O-022 / VP-010,VP-018: B `cancel(user_decision_ref)` through the existing host `submit` path.
+
+        Returns the host result when admitted. An unsupported action is missing Phase 2 behavior, not a refusal."""
+        operations=integration._knowledge_operations
+        ref=RUNTIME+workflow+".json"
+        before=(root/ref).read_bytes()
+        try:
+            response=integration._submit_request(root,workflow,revision,f"{workflow}:p2-{name}","cancel",payload)
+        except operations.OperationError as error:
+            if error.code=="invalid_request" and "supported action" in str(error):
+                self.fail("Phase 2 behavior missing: 'cancel' is not a supported submit action")
+            if not refused:
+                self.fail(f"cancel {name} must be admitted, refused with {error.code}: {error}")
+            self.assertEqual((root/ref).read_bytes(),before,f"refused cancel {name} must not mutate state")
+            return None
+        if refused:
+            self.fail(f"cancel {name} must be refused")
+        return response
+
     def test_active_early_cancellation_has_real_transition_lineage(self):
         ws=self.workspace()
         root=ws.root
@@ -186,14 +199,31 @@ class DefaultActivationTests(unittest.TestCase):
                   "evidence":[state["execution"]["project_knowledge"]["policy"]]}
         decision_ref=folder+"cancel.json"
         pointer={"ref":decision_ref,"sha256":self.save(ws,decision_ref,decision)}
-        _host_publish(root,ref,expected,"transition-publish",
-                      {"event":"cancelled","target":"CANCELLED","decision":pointer})
+        # Ordinary transition cannot be used to reach CANCELLED: only the user-authorized `cancel` can.
+        bypass=None
+        try:
+            bypass=_host_publish(root,ref,expected,"transition-publish",
+                                 {"event":"cancelled","target":"CANCELLED","decision":pointer})
+        except integration._knowledge_operations.OperationError:
+            pass
+        self.assertIsNone(bypass,"Phase 2 behavior missing: ordinary transition-publish must not reach CANCELLED")
+        self.assertEqual(sha256((root/ref).read_bytes()),expected,"refused bypass must not mutate state")
+        # `cancel` without a retained user decision is refused and leaves the state untouched.
+        self.b_cancel_surface(root,workflow,expected,"cancel-no-consent",
+                              {"user_decision_ref":{"ref":folder+"missing-decision.md","sha256":"0"*64}},refused=True)
+        self.b_cancel_surface(root,workflow,expected,"cancel-forged-consent",{"user_decision_ref":pointer},refused=True)
+        consent=integration._host_request(root,"put-evidence",{
+            "workflow_id":workflow,"name_hint":"p2-user-cancel-decision.md",
+            "content_text":"User decision: cancel this workflow.\n"})["result"]
+        self.b_cancel_surface(root,workflow,expected,"cancel",{"user_decision_ref":consent},refused=False)
         terminal=json.loads((root/ref).read_text(encoding="utf-8"))
+        self.assertEqual(terminal["current_state"],"CANCELLED")
+        self.assertIn(consent["sha256"],json.dumps(terminal),"cancellation lineage must carry the user decision")
         integration.remove_git_dir(root/".git")  # Windows Git objects are read-only
         self.cli(root,"validate_runtime_state.py","--state",ref)
         self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","verify")
         terminal["history"]=[]
-        terminal["execution"]["project_knowledge"].pop("transition_provenance")
+        terminal["execution"]["project_knowledge"].pop("transition_provenance",None)
         self.save(ws,ref,terminal)
         refused=self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","verify",ok=False)
         self.assertIn("complete ordinary transition chain",refused.stdout)
@@ -238,88 +268,11 @@ class DefaultActivationTests(unittest.TestCase):
         self.save(ws,ref,legacy)
         self.cli(root,"validate_runtime_state.py","--state",ref)
 
-    def test_v5_pilot_and_native_terminal_shape_without_git(self):
-        ws=self.workspace()
-        root=ws.root
-        name="wf_feature_development"
-        state=self.template(root,name)
-        workflow=state["workflow_id"]
-        ref=RUNTIME+workflow+".json"
-        raw_policy={"contract":"v2","policy_mode":"auto","policy_origin":"v2_default",
-                    "initial_registry_status":"missing","initial_registry_digest":None}
-        policy_ref=RUNTIME+workflow+"-evidence/pilot-policy.json"
-        policy={"ref":policy_ref,"sha256":self.save(ws,policy_ref,raw_policy)}
-        state["workflow_definition_version"]=5
-        state["metadata"]["additional_context"]["notes"]=["project_knowledge=v2_pilot; approval_ref=old-user-approval"]
-        state["execution"]["project_knowledge"]={"mode":"knowledge-v2-pilot","adoption_ref":"old-user-approval",
-            "policy":policy,"plan_check":None,"intent":None,"results":[],"review":None,"completion":None}
-        agent,approval_required,_=model(root,name)[0]["CANCELLED"]
-        state.update(current_state="CANCELLED",active_agent=agent,status="cancelled")
-        state["approval"]["required"]=approval_required
-        integration.remove_git_dir(root/".git")
-        self.save(ws,ref,state)
-        self.cli(root,"validate_runtime_state.py","--state",ref)
-        self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","verify")
-        native=RUNTIME+workflow+"-evidence/knowledge-native.json"
-        self.save(ws,native,{"contract":"knowledge-native/v1","workflow_id":workflow,"entries":[]})
-        state["execution"]["project_knowledge"]["native_guard"]=native
-        self.save(ws,ref,state)
-        self.cli(root,"validate_runtime_state.py","--state",ref)
-        self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","verify")
-        self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","result",ok=False)
-        state.update(current_state="IMPLEMENTATION",status="running",active_agent="implementer")
-        self.save(ws,ref,state)
-        self.cli(root,"knowledge_runtime.py","--state",ref,"--phase","native-enrollment-check",ok=False)
-        from knowledge_delivery import runtime_epoch
-        from check_knowledge_targets import CheckError
-        with self.assertRaisesRegex(CheckError,"resume is blocked"):
-            runtime_epoch(root,ref,workflow)
 
     def test_active_feature_with_preparation(self):
+        self.assert_unprofiled_v6_contract()
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,preparation=True,active_v6=True)
 
-    def test_s_profile_rejects_indexed_review_report_mismatch(self):
-        integration.CandidateIntegrationTests.run_s_stages(self,reject_artifact="review")
-
-    def test_s_profile_explicit_rejected_review(self):
-        integration.CandidateIntegrationTests.run_s_stages(self,reject_review=True)
-
-    def test_s_profile_protected_index_lifecycle(self):
-        integration.CandidateIntegrationTests.run_s_stages(self)
-
-    def test_s_protected_tester_delivery_lifecycle(self):
-        integration.CandidateIntegrationTests.run_s_stages(self,tester_facade=True)
-
-    def test_s_explicit_planning_trace_protected_lifecycle(self):
-        integration.CandidateIntegrationTests.run_s_stages(self,planning_trace=True)
-
-    def test_s_protected_preparation_and_remediation_normalized_lifecycle(self):
-        integration.CandidateIntegrationTests.run_s_stages(self,preparation=True,remediation="production")
-
-    def test_s_profile_rejects_wrong_tester_projection(self):
-        integration.CandidateIntegrationTests.run_s_stages(self,reject_artifact="projection")
-
-    def test_s_profile_rejects_indexed_artifact_mismatch(self):
-        integration.CandidateIntegrationTests.run_s_stages(self,reject_artifact=True)
-
-    def test_s_profile_rejects_indexed_dependency_mismatch(self):
-        integration.CandidateIntegrationTests.run_s_stages(self,reject_artifact="dependency")
-
-    def test_s_profile_sealed_interruption_and_recovery(self):
-        integration.CandidateIntegrationTests.run_s_stages(self,sealed_host_probe=True)
-
-    def test_s_signed_infrastructure_retry_replacement_and_historical_replay(self):
-        # Signed infrastructure absence on a genuinely claimed S mutation; no B3 writer flag or v1 grant is involved.
-        integration.CandidateIntegrationTests.run_s_stages(self,preparation=True,s_infrastructure=True)
-
-    def test_s_profile_no_start_disposition(self):
-        integration.CandidateIntegrationTests.run_s_stages(self,recovery_cancel=True)
-
-    def test_s_profile_rejects_invalid_context_evidence(self):
-        integration.CandidateIntegrationTests.run_s_stages(self,reject_mutation="context")
-
-    def test_s_profile_rejected_mutation_requires_reconciliation(self):
-        integration.CandidateIntegrationTests.run_s_stages(self,reject_mutation=True)
 
     def test_w05a2b3_default_normalized_lifecycle(self):
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,active_v6=True,
@@ -342,9 +295,11 @@ class DefaultActivationTests(unittest.TestCase):
             closure_unindexed="default",legacy_tester_seal=True)
 
     def test_active_bug(self):
+        self.assert_unprofiled_v6_contract()
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,workflow_name="wf_bug_resolving",active_v6=True)
 
     def test_active_quick(self):
+        self.assert_unprofiled_v6_contract()
         integration.CandidateIntegrationTests.run_stages(self,lifecycle=True,workflow_name="wf_quick_update",active_v6=True,capture="no-capture")
 
     def test_active_greenfield_capture(self):

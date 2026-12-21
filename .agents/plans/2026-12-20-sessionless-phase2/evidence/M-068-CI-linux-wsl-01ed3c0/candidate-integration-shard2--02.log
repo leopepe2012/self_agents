@@ -1,0 +1,285 @@
+# job=candidate-integration-shard2 step=2 name=Run candidate-integration shard 2 of 3
+# run:
+python .agents/scripts/unittest_shard.py --pattern test_knowledge_candidate_integration.py --shard 2 --of 3
+# ---
+test_bind_takeover_s_idle_writer_claim_shapes_refuse_without_mutation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_bind_takeover_s_idle_writer_claim_shapes_refuse_without_mutation) ... ok
+test_candidate_blocked_implementation_resume (test_knowledge_candidate_integration.CandidateIntegrationTests.test_candidate_blocked_implementation_resume) ... ok
+test_candidate_review_findings_and_test_only_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_candidate_review_findings_and_test_only_remediation) ... ok
+test_direct_revision_control_exception_is_content_only (test_knowledge_candidate_integration.CandidateIntegrationTests.test_direct_revision_control_exception_is_content_only) ... ok
+test_kgf_followup_historical_missing_intent_provenance_rejects (test_knowledge_candidate_integration.CandidateIntegrationTests.test_kgf_followup_historical_missing_intent_provenance_rejects)
+VP-001 AC-001: absent boundary provenance rejects before schedule replay. ... ok
+test_publisher_s2_fresh_return_and_late_fences (test_knowledge_candidate_integration.CandidateIntegrationTests.test_publisher_s2_fresh_return_and_late_fences) ... ok
+test_publisher_s2_verified_failure_is_not_success (test_knowledge_candidate_integration.CandidateIntegrationTests.test_publisher_s2_verified_failure_is_not_success) ... ok
+test_rr1_vp001_cr001_classification_causal_proof_is_resolved_on_publication_and_retained_replay (test_knowledge_candidate_integration.CandidateIntegrationTests.test_rr1_vp001_cr001_classification_causal_proof_is_resolved_on_publication_and_retained_replay)
+Only distinct, resolvable, digest-true causal proof separates roots; retained replay re-reads it. ... ok
+test_rr1_vp005_cr005_failed_post_debt_needs_exact_ordered_state_and_report_parity (test_knowledge_candidate_integration.CandidateIntegrationTests.test_rr1_vp005_cr005_failed_post_debt_needs_exact_ordered_state_and_report_parity)
+Real S lifecycle: a failed POST with two shortfalls, two recorded defers, review, completion and replay. ... ok
+test_rr1_vp009_replacement_leg_targeted_dispatch_no_start_is_replaced_by_one_n_without_a_new_correction (test_knowledge_candidate_integration.CandidateIntegrationTests.test_rr1_vp009_replacement_leg_targeted_dispatch_no_start_is_replaced_by_one_n_without_a_new_correction)
+Dispatch level: a vetoed targeted corrective dispatch keeps D, total, slot C and root round; its N adds one total only. ... ok
+test_s3b_gap1_logical_writer_failed_post_repair_and_same_entry_tester_retry (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_gap1_logical_writer_failed_post_repair_and_same_entry_tester_retry)
+VP-003 / VP-004 / VP-007: accepted logical writer, real failed tester, qualified same-slot retry, repair entry, review, replay. ... ok
+test_s3b_gap_vp002_unit_correction_child_publication_grant_and_second_stop (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_gap_vp002_unit_correction_child_publication_grant_and_second_stop)
+VP-002 / REQ-002,003,010: a real correction child on unit B's own slot, through the real Git/CLI lifecycle. ... ok
+test_s3b_pre_o004_shared_opt_in_repair_plan_is_admitted_for_s (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_pre_o004_shared_opt_in_repair_plan_is_admitted_for_s)
+PRE-O-004 / REQ-003,006,007,008,010: the A -> B shared path with an opted-in B repair is a supported S plan. ... ok
+test_s3b_vp002_targeted_first_unit_attempt_is_charged_once_and_workflow_limit_stops (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_vp002_targeted_first_unit_attempt_is_charged_once_and_workflow_limit_stops)
+VP-002 / REQ-002,003,010: a targeted first B attempt is a correction (not free), never charges A's slot, ... ok
+test_slice3_closed_record_verification_refuses_corrupted_s_child_linkage (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_closed_record_verification_refuses_corrupted_s_child_linkage)
+VP-010/012: retained S lineage is verified by the closed-record reader; a corrupted child linkage is refused. ... ok
+test_slice3_review_prepare_admits_exactly_deferred_failed_post_and_retains_raw_failure (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_review_prepare_admits_exactly_deferred_failed_post_and_retains_raw_failure)
+VP-007/008: an exactly deferred eligible shortfall of a failed POST is an effective gate for review. ... ok
+test_slice3_vp005_vp006_reopened_stop_report_matches_admission_and_offers_only_valid_options (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_vp005_vp006_reopened_stop_report_matches_admission_and_offers_only_valid_options)
+VP-005/006: the reopened assessment, admission and status agree on one stop; no automatic action. ... ok
+test_slice3_vp008_review_admission_needs_actual_execution_every_shortfall_and_no_blocking_item (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_vp008_review_admission_needs_actual_execution_every_shortfall_and_no_blocking_item)
+VP-008: only a fully deferred, nonblocking, actually executed failed final gate reaches review. ... ok
+test_slice3_vp009_structural_authority_or_approval_defects_are_refused_uncharged (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_vp009_structural_authority_or_approval_defects_are_refused_uncharged)
+VP-009: a replacement that is not admissible (rights change without approval) costs nothing. ... ok
+test_slice3_vp011_review_accounting_uses_cycles_with_default_three_and_a_lower_cap (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_vp011_review_accounting_uses_cycles_with_default_three_and_a_lower_cap)
+VP-011: genuine reviews are counted as cycles; the fourth default cycle and a lower cap are refused. ... ok
+test_vp002_vp004_harness_real_exhausted_admission_and_blocked (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp002_vp004_harness_real_exhausted_admission_and_blocked) ... 
+  test_vp002_vp004_harness_real_exhausted_admission_and_blocked (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp002_vp004_harness_real_exhausted_admission_and_blocked) (stage='PRE_IMPLEMENT_TESTING') ... FAIL
+  test_vp002_vp004_harness_real_exhausted_admission_and_blocked (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp002_vp004_harness_real_exhausted_admission_and_blocked) (stage='IMPLEMENTATION') ... FAIL
+  test_vp002_vp004_harness_real_exhausted_admission_and_blocked (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp002_vp004_harness_real_exhausted_admission_and_blocked) (stage='TESTING') ... FAIL
+  test_vp002_vp004_harness_real_exhausted_admission_and_blocked (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp002_vp004_harness_real_exhausted_admission_and_blocked) (stage='TESTING') ... FAIL
+test_vp002_vp004_harness_real_exhausted_admission_and_blocked (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp002_vp004_harness_real_exhausted_admission_and_blocked) ... ERROR
+test_vp015_unprofiled_index_refusal_preserves_state (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp015_unprofiled_index_refusal_preserves_state) ... ok
+test_vp033_harness_indexed_uncorrectable_retains_index_and_blocks (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp033_harness_indexed_uncorrectable_retains_index_and_blocks) ... ok
+test_w01a_default_v6_accepted_implementation_refusal_can_stop (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w01a_default_v6_accepted_implementation_refusal_can_stop) ... ok
+test_w01a_operational_block_after_accepted_return_resume_and_complete (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w01a_operational_block_after_accepted_return_resume_and_complete) ... ok
+test_w01b_claimed_completed_stop_reconciles_without_new_execution (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w01b_claimed_completed_stop_reconciles_without_new_execution) ... ok
+test_w02_default_plan_check_requires_pinned_schedule_before_pre (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w02_default_plan_check_requires_pinned_schedule_before_pre) ... ok
+test_w04_unsupported_shared_staged_plan_rejected_before_approval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04_unsupported_shared_staged_plan_rejected_before_approval) ... ok
+test_w04c_ordered_handover_failed_successor_retry (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04c_ordered_handover_failed_successor_retry) ... ok
+test_w05a2b3_harness_normalized_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w05a2b3_harness_normalized_lifecycle) ... ok
+test_w06_independent_unit_prepare_and_arm_exclusion (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_independent_unit_prepare_and_arm_exclusion) ... ok
+test_w06_migrated_logical_post_repair_dependency_revalidation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_logical_post_repair_dependency_revalidation) ... 
+  test_w06_migrated_logical_post_repair_dependency_revalidation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_logical_post_repair_dependency_revalidation) (workflow='wf_feature_development', shared=False) ... ERROR
+  test_w06_migrated_logical_post_repair_dependency_revalidation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_logical_post_repair_dependency_revalidation) (workflow='wf_feature_development', shared=True) ... ERROR
+test_w06_same_side_logical_handover_and_aggregate_replay (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_same_side_logical_handover_and_aggregate_replay) ... ok
+test_w06_staged_post_repair_dependency_revalidation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_staged_post_repair_dependency_revalidation) ... ok
+test_w06_traced_post_unit_remediation_preserves_completed_ownership (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_post_unit_remediation_preserves_completed_ownership) ... 
+  test_w06_traced_post_unit_remediation_preserves_completed_ownership (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_post_unit_remediation_preserves_completed_ownership) (stage='CODE_REVIEW') ... ERROR
+  test_w06_traced_post_unit_remediation_preserves_completed_ownership (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_post_unit_remediation_preserves_completed_ownership) (stage='REMEDIATION') ... FAIL
+  test_w06_traced_post_unit_remediation_preserves_completed_ownership (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_post_unit_remediation_preserves_completed_ownership) (stage='TESTING') ... FAIL
+  test_w06_traced_post_unit_remediation_preserves_completed_ownership (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_post_unit_remediation_preserves_completed_ownership) (stage='CODE_REVIEW') ... FAIL
+test_w06_traced_post_unit_remediation_preserves_completed_ownership (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_post_unit_remediation_preserves_completed_ownership) ... FAIL
+test_p1_v007_interruption_rejects_live_or_unknown_host_without_state_change (test_knowledge_candidate_integration.SessionlessCandidateBaselineTests.test_p1_v007_interruption_rejects_live_or_unknown_host_without_state_change) ... ok
+
+======================================================================
+ERROR: test_vp002_vp004_harness_real_exhausted_admission_and_blocked (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp002_vp004_harness_real_exhausted_admission_and_blocked)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 3749, in test_vp002_vp004_harness_real_exhausted_admission_and_blocked
+    self.run_stages(lifecycle=True, active_v6=True, capture="greenfield",
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 9934, in run_stages
+    self.assertEqual(len(persisted["execution"]["project_knowledge"]["boundary_history"]),expected_count)
+                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+KeyError: 'boundary_history'
+
+======================================================================
+ERROR: test_w06_migrated_logical_post_repair_dependency_revalidation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_logical_post_repair_dependency_revalidation) (workflow='wf_feature_development', shared=False)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 1911, in exercise_disabled_intent
+    publish_transition(root,state_ref,sha256(before),{"candidate":save(
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 79, in publish_transition
+    return _RAW_PUBLISH_TRANSITION(root, ref, expected, request, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 707, in publish
+    return _publish(root,ref,expected,request,update=update)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/runtime_state_publication.py", line 65, in observed
+    return fn(root,*args,**kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 763, in _publish
+    expected = publish_approval(root, updated, expected, result)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_operations.py", line 228, in publish_approval
+    manifest = approved_artifacts(state, plan)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_operations.py", line 193, in approved_artifacts
+    raise OperationError("plan_artifact_changed", "Implementation plan differs from the approved plan check")
+knowledge_operations.OperationError: Implementation plan differs from the approved plan check
+
+======================================================================
+ERROR: test_w06_migrated_logical_post_repair_dependency_revalidation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_logical_post_repair_dependency_revalidation) (workflow='wf_feature_development', shared=True)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 1911, in exercise_disabled_intent
+    publish_transition(root,state_ref,sha256(before),{"candidate":save(
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 79, in publish_transition
+    return _RAW_PUBLISH_TRANSITION(root, ref, expected, request, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 707, in publish
+    return _publish(root,ref,expected,request,update=update)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/runtime_state_publication.py", line 65, in observed
+    return fn(root,*args,**kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 763, in _publish
+    expected = publish_approval(root, updated, expected, result)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_operations.py", line 228, in publish_approval
+    manifest = approved_artifacts(state, plan)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_operations.py", line 193, in approved_artifacts
+    raise OperationError("plan_artifact_changed", "Implementation plan differs from the approved plan check")
+knowledge_operations.OperationError: Implementation plan differs from the approved plan check
+
+======================================================================
+ERROR: test_w06_traced_post_unit_remediation_preserves_completed_ownership (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_post_unit_remediation_preserves_completed_ownership) (stage='CODE_REVIEW')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 9730, in run_stages
+    rebind(expanded=True)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6484, in rebind
+    ordinary_update(approved,"checked-remediation-approval")
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6623, in ordinary_update
+    publish_transition(root,state_ref,before["sha256"],{"candidate":save(folder+label+".json",candidate)},update=True)
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 79, in publish_transition
+    return _RAW_PUBLISH_TRANSITION(root, ref, expected, request, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 707, in publish
+    return _publish(root,ref,expected,request,update=update)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/runtime_state_publication.py", line 65, in observed
+    return fn(root,*args,**kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 747, in _publish
+    updated = ordinary_update(root,state,request) if update else proposal(root,state,request,audit=audit)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 590, in ordinary_update
+    reject("Ordinary update cannot change runtime identity, state, status, or history")
+  File "/home/chiendao1808/p2ci/.agents/scripts/knowledge_transition.py", line 25, in reject
+    raise CheckError("candidate_transition_invalid", message)
+check_knowledge_targets.CheckError: Ordinary update cannot change runtime identity, state, status, or history
+
+======================================================================
+FAIL: test_vp002_vp004_harness_real_exhausted_admission_and_blocked (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp002_vp004_harness_real_exhausted_admission_and_blocked) (stage='PRE_IMPLEMENT_TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 7104, in run_stages
+    self.assertEqual(len(added),4,added)
+AssertionError: 6 != 4 : {'decision-3.json', 'pre_implement_testing-1-1-before-open-refusal.json', 'core-transition-provenance-3c8c697ef0e45403fefe95c841610011a3e123c84600028a99041a79a0af7d23.json', 'core-operation-state-b2d8f822ff7c0f25db15b090026d448dedff803e0b0b23090ae3b4e312f314b6.json', 'core-operation-ad76de8d039866b7df9ffda683ea10bf1d06c21ebec2d837f1fc32315f8b8dc5.json', 'pre_implement_testing-1-1-before-open-observation.json'}
+
+======================================================================
+FAIL: test_vp002_vp004_harness_real_exhausted_admission_and_blocked (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp002_vp004_harness_real_exhausted_admission_and_blocked) (stage='IMPLEMENTATION')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'BLOCKED' != 'IMPLEMENTATION'
+- BLOCKED
++ IMPLEMENTATION
+
+
+======================================================================
+FAIL: test_vp002_vp004_harness_real_exhausted_admission_and_blocked (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp002_vp004_harness_real_exhausted_admission_and_blocked) (stage='TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'BLOCKED' != 'TESTING'
+- BLOCKED
++ TESTING
+
+
+======================================================================
+FAIL: test_vp002_vp004_harness_real_exhausted_admission_and_blocked (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp002_vp004_harness_real_exhausted_admission_and_blocked) (stage='TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'BLOCKED' != 'TESTING'
+- BLOCKED
++ TESTING
+
+
+======================================================================
+FAIL: test_w06_traced_post_unit_remediation_preserves_completed_ownership (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_post_unit_remediation_preserves_completed_ownership) (stage='REMEDIATION')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'REMEDIATION_APPROVAL' != 'REMEDIATION'
+- REMEDIATION_APPROVAL
++ REMEDIATION
+
+
+======================================================================
+FAIL: test_w06_traced_post_unit_remediation_preserves_completed_ownership (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_post_unit_remediation_preserves_completed_ownership) (stage='TESTING')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'REMEDIATION_APPROVAL' != 'TESTING'
+- REMEDIATION_APPROVAL
++ TESTING
+
+
+======================================================================
+FAIL: test_w06_traced_post_unit_remediation_preserves_completed_ownership (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_post_unit_remediation_preserves_completed_ownership) (stage='CODE_REVIEW')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 6996, in run_stages
+    self.assertEqual(persisted["current_state"],stage)
+AssertionError: 'REMEDIATION_APPROVAL' != 'CODE_REVIEW'
+- REMEDIATION_APPROVAL
++ CODE_REVIEW
+
+
+======================================================================
+FAIL: test_w06_traced_post_unit_remediation_preserves_completed_ownership (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_post_unit_remediation_preserves_completed_ownership)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 715, in test_w06_traced_post_unit_remediation_preserves_completed_ownership
+    self.run_stages(lifecycle=True,active_v6=True,remediation="production",
+  File "/home/chiendao1808/p2ci/.agents/tests/test_knowledge_candidate_integration.py", line 9934, in run_stages
+    self.assertEqual(len(persisted["execution"]["project_knowledge"]["boundary_history"]),expected_count)
+AssertionError: 4 != 7
+
+Slowest test durations
+----------------------------------------------------------------------
+55.973s    test_s3b_gap1_logical_writer_failed_post_repair_and_same_entry_tester_retry (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_gap1_logical_writer_failed_post_repair_and_same_entry_tester_retry)
+22.776s    test_w06_staged_post_repair_dependency_revalidation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_staged_post_repair_dependency_revalidation)
+22.168s    test_rr1_vp005_cr005_failed_post_debt_needs_exact_ordered_state_and_report_parity (test_knowledge_candidate_integration.CandidateIntegrationTests.test_rr1_vp005_cr005_failed_post_debt_needs_exact_ordered_state_and_report_parity)
+19.417s    test_s3b_gap_vp002_unit_correction_child_publication_grant_and_second_stop (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_gap_vp002_unit_correction_child_publication_grant_and_second_stop)
+16.225s    test_w06_same_side_logical_handover_and_aggregate_replay (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_same_side_logical_handover_and_aggregate_replay)
+11.908s    test_w05a2b3_harness_normalized_lifecycle (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w05a2b3_harness_normalized_lifecycle)
+9.668s     test_bind_takeover_s_idle_writer_claim_shapes_refuse_without_mutation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_bind_takeover_s_idle_writer_claim_shapes_refuse_without_mutation)
+8.481s     test_publisher_s2_fresh_return_and_late_fences (test_knowledge_candidate_integration.CandidateIntegrationTests.test_publisher_s2_fresh_return_and_late_fences)
+8.243s     test_w06_traced_post_unit_remediation_preserves_completed_ownership (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_traced_post_unit_remediation_preserves_completed_ownership)
+8.195s     test_candidate_review_findings_and_test_only_remediation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_candidate_review_findings_and_test_only_remediation)
+7.086s     test_candidate_blocked_implementation_resume (test_knowledge_candidate_integration.CandidateIntegrationTests.test_candidate_blocked_implementation_resume)
+6.773s     test_rr1_vp001_cr001_classification_causal_proof_is_resolved_on_publication_and_retained_replay (test_knowledge_candidate_integration.CandidateIntegrationTests.test_rr1_vp001_cr001_classification_causal_proof_is_resolved_on_publication_and_retained_replay)
+6.226s     test_p1_v007_interruption_rejects_live_or_unknown_host_without_state_change (test_knowledge_candidate_integration.SessionlessCandidateBaselineTests.test_p1_v007_interruption_rejects_live_or_unknown_host_without_state_change)
+6.129s     test_w01a_operational_block_after_accepted_return_resume_and_complete (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w01a_operational_block_after_accepted_return_resume_and_complete)
+5.446s     test_w06_independent_unit_prepare_and_arm_exclusion (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_independent_unit_prepare_and_arm_exclusion)
+5.153s     test_w04c_ordered_handover_failed_successor_retry (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04c_ordered_handover_failed_successor_retry)
+5.115s     test_rr1_vp009_replacement_leg_targeted_dispatch_no_start_is_replaced_by_one_n_without_a_new_correction (test_knowledge_candidate_integration.CandidateIntegrationTests.test_rr1_vp009_replacement_leg_targeted_dispatch_no_start_is_replaced_by_one_n_without_a_new_correction)
+4.723s     test_w06_migrated_logical_post_repair_dependency_revalidation (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w06_migrated_logical_post_repair_dependency_revalidation)
+3.559s     test_vp033_harness_indexed_uncorrectable_retains_index_and_blocks (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp033_harness_indexed_uncorrectable_retains_index_and_blocks)
+3.132s     test_w01a_default_v6_accepted_implementation_refusal_can_stop (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w01a_default_v6_accepted_implementation_refusal_can_stop)
+3.043s     test_publisher_s2_verified_failure_is_not_success (test_knowledge_candidate_integration.CandidateIntegrationTests.test_publisher_s2_verified_failure_is_not_success)
+2.996s     test_w01b_claimed_completed_stop_reconciles_without_new_execution (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w01b_claimed_completed_stop_reconciles_without_new_execution)
+1.133s     test_vp015_unprofiled_index_refusal_preserves_state (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp015_unprofiled_index_refusal_preserves_state)
+0.950s     test_vp002_vp004_harness_real_exhausted_admission_and_blocked (test_knowledge_candidate_integration.CandidateIntegrationTests.test_vp002_vp004_harness_real_exhausted_admission_and_blocked)
+0.740s     test_slice3_vp011_review_accounting_uses_cycles_with_default_three_and_a_lower_cap (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_vp011_review_accounting_uses_cycles_with_default_three_and_a_lower_cap)
+0.595s     test_slice3_vp008_review_admission_needs_actual_execution_every_shortfall_and_no_blocking_item (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_vp008_review_admission_needs_actual_execution_every_shortfall_and_no_blocking_item)
+0.542s     test_w02_default_plan_check_requires_pinned_schedule_before_pre (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w02_default_plan_check_requires_pinned_schedule_before_pre)
+0.395s     test_w04_unsupported_shared_staged_plan_rejected_before_approval (test_knowledge_candidate_integration.CandidateIntegrationTests.test_w04_unsupported_shared_staged_plan_rejected_before_approval)
+0.158s     test_slice3_review_prepare_admits_exactly_deferred_failed_post_and_retains_raw_failure (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_review_prepare_admits_exactly_deferred_failed_post_and_retains_raw_failure)
+0.144s     test_slice3_vp005_vp006_reopened_stop_report_matches_admission_and_offers_only_valid_options (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_vp005_vp006_reopened_stop_report_matches_admission_and_offers_only_valid_options)
+0.113s     test_slice3_vp009_structural_authority_or_approval_defects_are_refused_uncharged (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_vp009_structural_authority_or_approval_defects_are_refused_uncharged)
+0.042s     test_slice3_closed_record_verification_refuses_corrupted_s_child_linkage (test_knowledge_candidate_integration.CandidateIntegrationTests.test_slice3_closed_record_verification_refuses_corrupted_s_child_linkage)
+0.040s     test_s3b_pre_o004_shared_opt_in_repair_plan_is_admitted_for_s (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_pre_o004_shared_opt_in_repair_plan_is_admitted_for_s)
+0.038s     test_s3b_vp002_targeted_first_unit_attempt_is_charged_once_and_workflow_limit_stops (test_knowledge_candidate_integration.CandidateIntegrationTests.test_s3b_vp002_targeted_first_unit_attempt_is_charged_once_and_workflow_limit_stops)
+0.001s     test_kgf_followup_historical_missing_intent_provenance_rejects (test_knowledge_candidate_integration.CandidateIntegrationTests.test_kgf_followup_historical_missing_intent_provenance_rejects)
+0.000s     test_direct_revision_control_exception_is_content_only (test_knowledge_candidate_integration.CandidateIntegrationTests.test_direct_revision_control_exception_is_content_only)
+
+----------------------------------------------------------------------
+Ran 36 tests in 247.412s
+
+FAILED (failures=8, errors=4)
+
+# exit=1

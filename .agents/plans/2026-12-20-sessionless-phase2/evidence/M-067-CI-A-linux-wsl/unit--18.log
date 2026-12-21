@@ -1,0 +1,31 @@
+# job=unit step=18 name=Test PRE partition advisory policy
+# run:
+python -m unittest discover -s .agents/tests -p "test_pre_partition_policy.py" -v
+# ---
+test_approved_obligations_are_never_removed (test_pre_partition_policy.PrePartitionPolicyTests.test_approved_obligations_are_never_removed) ... ok
+test_incomplete_structural_evidence_falls_back (test_pre_partition_policy.PrePartitionPolicyTests.test_incomplete_structural_evidence_falls_back) ... ok
+test_insufficient_context_cannot_be_refuted (test_pre_partition_policy.PrePartitionPolicyTests.test_insufficient_context_cannot_be_refuted) ... ok
+test_invalid_revision_type_falls_back (test_pre_partition_policy.PrePartitionPolicyTests.test_invalid_revision_type_falls_back) ... ok
+test_judge_unresolved_concern_requires_sequential (test_pre_partition_policy.PrePartitionPolicyTests.test_judge_unresolved_concern_requires_sequential) ... ok
+test_malformed_input_types_fall_back (test_pre_partition_policy.PrePartitionPolicyTests.test_malformed_input_types_fall_back) ... ok
+test_malformed_partial_jev_falls_back_to_deterministic (test_pre_partition_policy.PrePartitionPolicyTests.test_malformed_partial_jev_falls_back_to_deterministic) ... ok
+test_missing_plan_fingerprint_fails_closed (test_pre_partition_policy.PrePartitionPolicyTests.test_missing_plan_fingerprint_fails_closed) ... ok
+test_no_proposal_legacy_still_sequential (test_pre_partition_policy.PrePartitionPolicyTests.test_no_proposal_legacy_still_sequential) ... ok
+test_normal_candidate (test_pre_partition_policy.PrePartitionPolicyTests.test_normal_candidate) ... ok
+test_positive_model_does_not_clear_verified_conflict (test_pre_partition_policy.PrePartitionPolicyTests.test_positive_model_does_not_clear_verified_conflict) ... ok
+test_refuted_concern_is_traceable_advisory (test_pre_partition_policy.PrePartitionPolicyTests.test_refuted_concern_is_traceable_advisory) ... ok
+test_requirement_only_uses_obligation_question (test_pre_partition_policy.PrePartitionPolicyTests.test_requirement_only_uses_obligation_question) ... ok
+test_revision_two_cannot_keep_adjusting (test_pre_partition_policy.PrePartitionPolicyTests.test_revision_two_cannot_keep_adjusting) ... ok
+test_same_vp_is_atomic_across_mappings (test_pre_partition_policy.PrePartitionPolicyTests.test_same_vp_is_atomic_across_mappings) ... ok
+test_shared_mutable_check_overrides_positive_model (test_pre_partition_policy.PrePartitionPolicyTests.test_shared_mutable_check_overrides_positive_model) ... ok
+test_stale_judge_cannot_authorize (test_pre_partition_policy.PrePartitionPolicyTests.test_stale_judge_cannot_authorize) ... ok
+test_unavailable_jev_does_not_block_candidate (test_pre_partition_policy.PrePartitionPolicyTests.test_unavailable_jev_does_not_block_candidate) ... ok
+test_unknown_structural_relationship_falls_back (test_pre_partition_policy.PrePartitionPolicyTests.test_unknown_structural_relationship_falls_back) ... ok
+test_verified_dependency_moves_whole_obligation (test_pre_partition_policy.PrePartitionPolicyTests.test_verified_dependency_moves_whole_obligation) ... ok
+
+----------------------------------------------------------------------
+Ran 20 tests in 0.029s
+
+OK
+
+# exit=0

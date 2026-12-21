@@ -1,0 +1,19 @@
+diff --git a/.agents/tests/test_knowledge_crash_recovery.py b/.agents/tests/test_knowledge_crash_recovery.py
+index ad06d8b..d3b5764 100644
+--- a/.agents/tests/test_knowledge_crash_recovery.py
++++ b/.agents/tests/test_knowledge_crash_recovery.py
+@@ -1741,6 +1741,14 @@ class SessionlessGitCrashWindowTests(unittest.TestCase):
+             with self.subTest(window=window, kind=kind):
+                 ctx = _b11_integrate_crash(self, window)
+                 root, frozen, allowed = ctx["root"], ctx["frozen"], ctx["allowed_path"]
++                if window == "after_cas":
++                    # The checkout is synced only by _settle, so the integrated path is still absent: the user
++                    # drift is a user-created file at that path, in a directory that may not exist yet.
++                    self.assertIsNone(ctx["target_before"],
++                                      "precondition: the integrated path does not exist before the checkout sync")
++                    self.assertFalse(ctx["target_path"].exists(),
++                                     "precondition: the checkout has not been synced after the crashed CAS")
++                    ctx["target_path"].parent.mkdir(parents=True, exist_ok=True)
+                 ctx["target_path"].write_bytes(drift_bytes)
+                 if kind == "index":
+                     _git(root, "add", "--", allowed)

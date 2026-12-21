@@ -1,0 +1,35 @@
+# job=lifecycle-diagnostics step=4 name=Test report and path diagnostics
+# run:
+python -m unittest discover -s .agents/tests -p 'test_knowledge_activation.py' -k vp -v
+python -m unittest discover -s .agents/tests -p 'test_pre_report_diagnostics.py' -k vp -v
+python -m unittest discover -s .agents/tests -p 'test_build_test_execution_plan.py' -k vp016 -v
+
+# ---
+test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts (test_knowledge_activation.ActivationTests.test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts)
+VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result ... ok
+test_vp017_failure_file_refs_are_exact (test_knowledge_activation.ActivationTests.test_vp017_failure_file_refs_are_exact) ... ok
+test_vp008_amended_schedule_prepares_arms_claims_and_commits_added_pre_retry (test_knowledge_activation.DefaultV6AmendedScheduleTests.test_vp008_amended_schedule_prepares_arms_claims_and_commits_added_pre_retry)
+VP-008: a verified amendment admits and settles the added PRE ID with approval unchanged. ... ok
+test_vp002_pre_observation_evidence_refs_must_be_existing_regular_workspace_files (test_knowledge_activation.DefaultV6PreReportDeliveryTests.test_vp002_pre_observation_evidence_refs_must_be_existing_regular_workspace_files)
+VP-002: an observation ref that is absent, absolute, a directory or carries a `:12` line ... ok
+test_vp002_pre_report_with_flow_mapping_observation_row_is_refused_and_state_unchanged (test_knowledge_activation.DefaultV6PreReportDeliveryTests.test_vp002_pre_report_with_flow_mapping_observation_row_is_refused_and_state_unchanged)
+VP-002: a flow-mapping observation row is not canonical PRE grammar; delivery is refused and ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 8.723s
+
+OK
+test_vp014_missing_not_executed_reason_names_the_field (test_pre_report_diagnostics.PreReportDiagnosticsTests.test_vp014_missing_not_executed_reason_names_the_field) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.247s
+
+OK
+test_vp016_exact_impact_paths (test_build_test_execution_plan.BuilderTests.test_vp016_exact_impact_paths) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.975s
+
+OK
+
+# exit=0

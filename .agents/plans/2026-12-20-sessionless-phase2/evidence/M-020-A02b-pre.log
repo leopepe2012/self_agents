@@ -1,0 +1,378 @@
+cwd=F:\CodeSource\self_agents-sessionless-p2 head=03d899a tree=6ba5076b787edaaaa4640e5f65e26f472de84937
+python=Python 3.12.10 exe=C:\Users\leope\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\python.exe
+status:
+ M .agents/plans/2026-12-20-sessionless-phase2/progress.md
+ M .agents/tests/inventory_cr010_vectors.py
+ M .agents/tests/test_advisor_reconciliation.mjs
+ M .agents/tests/test_advisor_reconciliation_batch_b.mjs
+ M .agents/tests/test_advisor_reconciliation_batch_c.mjs
+ M .agents/tests/test_advisor_reconciliation_f1.mjs
+ M .agents/tests/test_advisor_reconciliation_f2.mjs
+ M .agents/tests/test_advisor_reconciliation_f3.mjs
+ M .agents/tests/test_advisor_reconciliation_html.mjs
+ M .agents/tests/test_advisor_reconciliation_report.mjs
+ M .agents/tests/test_advisor_reconciliation_runtime.py
+ M .agents/tests/test_advisor_reconciliation_stage2.mjs
+ M .agents/tests/test_advisor_reconciliation_stage3.mjs
+ M .agents/tests/test_advisor_review_lifecycle.mjs
+ M .agents/tests/test_capture_context_observation.py
+ M .agents/tests/test_contract_validators.py
+ M .agents/tests/test_knowledge_activation.py
+ M .agents/tests/test_knowledge_bootstrap.py
+ M .agents/tests/test_knowledge_candidate_integration.py
+ M .agents/tests/test_knowledge_candidate_routing.py
+ M .agents/tests/test_knowledge_core.py
+ M .agents/tests/test_knowledge_core_task_guard.mjs
+ M .agents/tests/test_knowledge_default_activation.py
+ M .agents/tests/test_knowledge_delivery.py
+ M .agents/tests/test_knowledge_recovery.py
+ M .agents/tests/test_knowledge_runtime.py
+ M .agents/tests/test_knowledge_worktree.py
+ M .agents/tests/test_runtime_state_schema.py
+ M .agents/tests/test_tester_stage.py
+ M .omp/config.yml
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-014-A07-baseline.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-015-A07-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-016-A08-A09-baseline.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-017-A08-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-018-A09-pre.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-019-A12-baseline.log
+?? .agents/plans/2026-12-20-sessionless-phase2/evidence/M-020-A02b-pre.log
+worktree-diff-sha256(tests)=c3aa445aea9044894910dfcc3041e065f80a979a4fcc3d9c510ebcebe573375f
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_recovery.py' -k 'p1_v007' -v
+test_p1_v007_blocked_refusal_resumes_without_charging_and_refusal_persists (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_blocked_refusal_resumes_without_charging_and_refusal_persists) ... ok
+test_p1_v007_pending_pre_refusal_publishes_blocked (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_pending_pre_refusal_publishes_blocked) ... ok
+test_p1_v007_publication_refuses_changed_evidence_and_retains_state (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_publication_refuses_changed_evidence_and_retains_state) ... ok
+test_p1_v007_refusal_evidence_cannot_publish_tests_passed_or_mix_recovery_resolution (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_refusal_evidence_cannot_publish_tests_passed_or_mix_recovery_resolution) ... ok
+test_p1_v007_stale_and_altered_publication_lock_not_excluded (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_stale_and_altered_publication_lock_not_excluded) ... ok
+test_p1_v007_state_and_evidence_uncertainty_matrix (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_state_and_evidence_uncertainty_matrix) ... ok
+test_p1_v007_uncertainty_precedes_refusal_and_own_lock_is_excluded (test_knowledge_recovery.DefaultV6AdmissionRefusalTests.test_p1_v007_uncertainty_precedes_refusal_and_own_lock_is_excluded) ... ok
+test_p1_v007_partial_diagnostic_binds_exact_boundary_claim_lifecycle_and_changed_paths (test_knowledge_recovery.RecoveryTests.test_p1_v007_partial_diagnostic_binds_exact_boundary_claim_lifecycle_and_changed_paths)
+VP-002: a recorded partial mutation authorizes only its own retained delta, never a substitute. ... ok
+test_p1_v007_cleanup_pending_replacement_arm_and_claim_clean_before_admission (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v007_cleanup_pending_replacement_arm_and_claim_clean_before_admission) ... FAIL
+test_p1_v007_cleanup_pending_replay_removes_exact_markers_and_inspect_stays_readonly (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v007_cleanup_pending_replay_removes_exact_markers_and_inspect_stays_readonly) ... C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\tempfile.py:940: ResourceWarning: Implicitly cleaning up <TemporaryDirectory 'C:\\Users\\leope\\AppData\\Local\\Temp\\tmpt5111qod'>
+  _warnings.warn(warn_message, ResourceWarning)
+FAIL
+test_p1_v007_interrupted_retires_only_its_attempt_and_replacement_keeps_late_callback_original (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v007_interrupted_retires_only_its_attempt_and_replacement_keeps_late_callback_original) ... C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\tempfile.py:940: ResourceWarning: Implicitly cleaning up <TemporaryDirectory 'C:\\Users\\leope\\AppData\\Local\\Temp\\tmplz6e38dy'>
+  _warnings.warn(warn_message, ResourceWarning)
+FAIL
+
+======================================================================
+FAIL: test_p1_v007_cleanup_pending_replacement_arm_and_claim_clean_before_admission (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v007_cleanup_pending_replacement_arm_and_claim_clean_before_admission)
+----------------------------------------------------------------------
+check_knowledge_targets.CheckError: Invalid immutable workflow evidence pointer
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 507, in test_p1_v007_cleanup_pending_replacement_arm_and_claim_clean_before_admission
+    fx = self._faulted_interrupted_attempt(module)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 406, in _faulted_interrupted_attempt
+    root, workflow, state_ref = armed_operations_fixture(self)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_runtime_state_publication.py", line 142, in armed_operations_fixture
+    captures = core_lifecycle_captures()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_candidate_integration.py", line 5528, in core_lifecycle_captures
+    CandidateIntegrationTests.run_stages(shell, lifecycle=True, active_v6=True,
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_candidate_integration.py", line 5253, in run_stages
+    with self.assertRaisesRegex(CheckError,"Tester evidence differs|Delivery report/dependencies/workspace"):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: "Tester evidence differs|Delivery report/dependencies/workspace" does not match "Invalid immutable workflow evidence pointer"
+
+======================================================================
+FAIL: test_p1_v007_cleanup_pending_replay_removes_exact_markers_and_inspect_stays_readonly (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v007_cleanup_pending_replay_removes_exact_markers_and_inspect_stays_readonly)
+----------------------------------------------------------------------
+check_knowledge_targets.CheckError: Invalid immutable workflow evidence pointer
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 485, in test_p1_v007_cleanup_pending_replay_removes_exact_markers_and_inspect_stays_readonly
+    fx = self._faulted_interrupted_attempt(module)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 406, in _faulted_interrupted_attempt
+    root, workflow, state_ref = armed_operations_fixture(self)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_runtime_state_publication.py", line 142, in armed_operations_fixture
+    captures = core_lifecycle_captures()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_candidate_integration.py", line 5528, in core_lifecycle_captures
+    CandidateIntegrationTests.run_stages(shell, lifecycle=True, active_v6=True,
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_candidate_integration.py", line 5253, in run_stages
+    with self.assertRaisesRegex(CheckError,"Tester evidence differs|Delivery report/dependencies/workspace"):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: "Tester evidence differs|Delivery report/dependencies/workspace" does not match "Invalid immutable workflow evidence pointer"
+
+======================================================================
+FAIL: test_p1_v007_interrupted_retires_only_its_attempt_and_replacement_keeps_late_callback_original (test_knowledge_recovery.SessionlessAttemptLifecycleTests.test_p1_v007_interrupted_retires_only_its_attempt_and_replacement_keeps_late_callback_original)
+----------------------------------------------------------------------
+check_knowledge_targets.CheckError: Invalid immutable workflow evidence pointer
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_recovery.py", line 840, in test_p1_v007_interrupted_retires_only_its_attempt_and_replacement_keeps_late_callback_original
+    root, workflow, state_ref = armed_operations_fixture(self)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_runtime_state_publication.py", line 142, in armed_operations_fixture
+    captures = core_lifecycle_captures()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_candidate_integration.py", line 5528, in core_lifecycle_captures
+    CandidateIntegrationTests.run_stages(shell, lifecycle=True, active_v6=True,
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_candidate_integration.py", line 5253, in run_stages
+    with self.assertRaisesRegex(CheckError,"Tester evidence differs|Delivery report/dependencies/workspace"):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: "Tester evidence differs|Delivery report/dependencies/workspace" does not match "Invalid immutable workflow evidence pointer"
+
+----------------------------------------------------------------------
+Ran 11 tests in 124.818s
+
+FAILED (failures=3)
+exit=1
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_recovery.py' -k 'committed_lease' -v
+test_outstanding_blocks_committed_lease_recovery (test_knowledge_recovery.RecoveryTests.test_outstanding_blocks_committed_lease_recovery) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_core.py' -k 'p1_v011' -v
+test_p1_v011_completion_requires_current_review_evidence_without_release (test_knowledge_core.CoreBoundaryTests.test_p1_v011_completion_requires_current_review_evidence_without_release) ... ok
+test_p1_v011_completion_requires_pre_and_final_testing_gates (test_knowledge_core.CoreBoundaryTests.test_p1_v011_completion_requires_pre_and_final_testing_gates) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.019s
+
+OK
+exit=0
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_activation.py' -k 'vp' -v
+test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts (test_knowledge_activation.ActivationTests.test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts)
+VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result ... 
+  test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts (test_knowledge_activation.ActivationTests.test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts) (removed='redeliver')
+VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result ... FAIL
+  test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts (test_knowledge_activation.ActivationTests.test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts) (removed='index-result')
+VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result ... FAIL
+  test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts (test_knowledge_activation.ActivationTests.test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts) (removed='correction-arm')
+VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result ... FAIL
+  test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts (test_knowledge_activation.ActivationTests.test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts) (removed='correction-claim')
+VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result ... FAIL
+  test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts (test_knowledge_activation.ActivationTests.test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts) (removed='correction-commit')
+VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result ... FAIL
+  test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts (test_knowledge_activation.ActivationTests.test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts) (removed='uncorrectable')
+VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result ... FAIL
+test_vp017_failure_file_refs_are_exact (test_knowledge_activation.ActivationTests.test_vp017_failure_file_refs_are_exact) ... ok
+test_vp008_amended_schedule_prepares_arms_claims_and_commits_added_pre_retry (test_knowledge_activation.DefaultV6AmendedScheduleTests.test_vp008_amended_schedule_prepares_arms_claims_and_commits_added_pre_retry)
+VP-008: a verified amendment admits and settles the added PRE ID with approval unchanged. ... ERROR
+
+======================================================================
+ERROR: test_vp008_amended_schedule_prepares_arms_claims_and_commits_added_pre_retry (test_knowledge_activation.DefaultV6AmendedScheduleTests.test_vp008_amended_schedule_prepares_arms_claims_and_commits_added_pre_retry)
+VP-008: a verified amendment admits and settles the added PRE ID with approval unchanged.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_activation.py", line 896, in test_vp008_amended_schedule_prepares_arms_claims_and_commits_added_pre_retry
+    published = publish_update(self.root, STATE_REF, digest_bytes((self.root / STATE_REF).read_bytes()),
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_activation.py", line 19, in publish_update
+    return activation.publish_update(root, state_ref, expected, operation, request)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_activation.py", line 747, in publish_update
+    result = _publish_update(root,state_ref,expected_sha,operation,request)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\runtime_state_publication.py", line 65, in observed
+    return fn(root,*args,**kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_activation.py", line 841, in _publish_update
+    proposal = operations[operation](root, state, request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_staging_schedule.py", line 819, in proposal
+    reject("Amendment must bind current intent, operation and exact frontier")
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\scripts\knowledge_staging_schedule.py", line 17, in reject
+    raise CheckError("staging_amendment_invalid",message)
+check_knowledge_targets.CheckError: Amendment must bind current intent, operation and exact frontier
+
+======================================================================
+FAIL: test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts (test_knowledge_activation.ActivationTests.test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts) (removed='redeliver')
+VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_activation.py", line 226, in test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts
+    self.assertNotIn(removed, PUBLISH_OPERATIONS)
+AssertionError: 'redeliver' unexpectedly found in ('amend-staging-schedule', 'correction-arm', 'correction-claim', 'correction-commit', 'uncorrectable', 'extend-retry-budget', 'record-correction-decision', 'replace-decision', 'index-result', 'finalize-return', 'record-indexed-hold', 'record-finalization-hold', 'request-stop', 'redeliver', 'reject-return', 'bind', 'arm', 'commit', 'review-arm', 'review-commit', 'no-start', 'interrupted', 'record-partial', 'recover-parent', 'recover-writer', 'recover-lease', 'recover-lock', 'recover-orphan-arm', 'claim', 'complete')
+
+======================================================================
+FAIL: test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts (test_knowledge_activation.ActivationTests.test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts) (removed='index-result')
+VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_activation.py", line 226, in test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts
+    self.assertNotIn(removed, PUBLISH_OPERATIONS)
+AssertionError: 'index-result' unexpectedly found in ('amend-staging-schedule', 'correction-arm', 'correction-claim', 'correction-commit', 'uncorrectable', 'extend-retry-budget', 'record-correction-decision', 'replace-decision', 'index-result', 'finalize-return', 'record-indexed-hold', 'record-finalization-hold', 'request-stop', 'redeliver', 'reject-return', 'bind', 'arm', 'commit', 'review-arm', 'review-commit', 'no-start', 'interrupted', 'record-partial', 'recover-parent', 'recover-writer', 'recover-lease', 'recover-lock', 'recover-orphan-arm', 'claim', 'complete')
+
+======================================================================
+FAIL: test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts (test_knowledge_activation.ActivationTests.test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts) (removed='correction-arm')
+VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_activation.py", line 226, in test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts
+    self.assertNotIn(removed, PUBLISH_OPERATIONS)
+AssertionError: 'correction-arm' unexpectedly found in ('amend-staging-schedule', 'correction-arm', 'correction-claim', 'correction-commit', 'uncorrectable', 'extend-retry-budget', 'record-correction-decision', 'replace-decision', 'index-result', 'finalize-return', 'record-indexed-hold', 'record-finalization-hold', 'request-stop', 'redeliver', 'reject-return', 'bind', 'arm', 'commit', 'review-arm', 'review-commit', 'no-start', 'interrupted', 'record-partial', 'recover-parent', 'recover-writer', 'recover-lease', 'recover-lock', 'recover-orphan-arm', 'claim', 'complete')
+
+======================================================================
+FAIL: test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts (test_knowledge_activation.ActivationTests.test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts) (removed='correction-claim')
+VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_activation.py", line 226, in test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts
+    self.assertNotIn(removed, PUBLISH_OPERATIONS)
+AssertionError: 'correction-claim' unexpectedly found in ('amend-staging-schedule', 'correction-arm', 'correction-claim', 'correction-commit', 'uncorrectable', 'extend-retry-budget', 'record-correction-decision', 'replace-decision', 'index-result', 'finalize-return', 'record-indexed-hold', 'record-finalization-hold', 'request-stop', 'redeliver', 'reject-return', 'bind', 'arm', 'commit', 'review-arm', 'review-commit', 'no-start', 'interrupted', 'record-partial', 'recover-parent', 'recover-writer', 'recover-lease', 'recover-lock', 'recover-orphan-arm', 'claim', 'complete')
+
+======================================================================
+FAIL: test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts (test_knowledge_activation.ActivationTests.test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts) (removed='correction-commit')
+VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_activation.py", line 226, in test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts
+    self.assertNotIn(removed, PUBLISH_OPERATIONS)
+AssertionError: 'correction-commit' unexpectedly found in ('amend-staging-schedule', 'correction-arm', 'correction-claim', 'correction-commit', 'uncorrectable', 'extend-retry-budget', 'record-correction-decision', 'replace-decision', 'index-result', 'finalize-return', 'record-indexed-hold', 'record-finalization-hold', 'request-stop', 'redeliver', 'reject-return', 'bind', 'arm', 'commit', 'review-arm', 'review-commit', 'no-start', 'interrupted', 'record-partial', 'recover-parent', 'recover-writer', 'recover-lease', 'recover-lock', 'recover-orphan-arm', 'claim', 'complete')
+
+======================================================================
+FAIL: test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts (test_knowledge_activation.ActivationTests.test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts) (removed='uncorrectable')
+VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_activation.py", line 226, in test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts
+    self.assertNotIn(removed, PUBLISH_OPERATIONS)
+AssertionError: 'uncorrectable' unexpectedly found in ('amend-staging-schedule', 'correction-arm', 'correction-claim', 'correction-commit', 'uncorrectable', 'extend-retry-budget', 'record-correction-decision', 'replace-decision', 'index-result', 'finalize-return', 'record-indexed-hold', 'record-finalization-hold', 'request-stop', 'redeliver', 'reject-return', 'bind', 'arm', 'commit', 'review-arm', 'review-commit', 'no-start', 'interrupted', 'record-partial', 'recover-parent', 'recover-writer', 'recover-lease', 'recover-lock', 'recover-orphan-arm', 'claim', 'complete')
+
+----------------------------------------------------------------------
+Ran 3 tests in 2.003s
+
+FAILED (failures=6, errors=1)
+exit=1
+$ python -m unittest discover -s .agents/tests -p 'test_knowledge_core.py' -k 'vp002' -v
+test_vp002_case_evidence_refs_must_be_existing_regular_workspace_files (test_knowledge_core.CoreBoundaryTests.test_vp002_case_evidence_refs_must_be_existing_regular_workspace_files)
+VP-002 (strict pinned evidence retained from the retired correction suite): a final report ... ok
+test_vp002_dispatch_schedule_order_and_writer_role_do_not_depend_on_a_profile (test_knowledge_core.CoreBoundaryTests.test_vp002_dispatch_schedule_order_and_writer_role_do_not_depend_on_a_profile)
+VP-002 (generic part of the retired Harness admission suite): approved schedule order, the ... ok
+test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent)
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6. ... 
+  test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (core_symbol='s_post_retry_eligible')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6. ... FAIL
+  test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (core_symbol='s_retry_authority')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6. ... FAIL
+  test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (core_symbol='s_deferred_gate')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6. ... FAIL
+  test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (module='knowledge_retry_policy')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6. ... FAIL
+  test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (module='knowledge_retry_extension')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6. ... FAIL
+  test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (module='knowledge_correction_lineage')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6. ... FAIL
+  test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (module='knowledge_return_correction')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6. ... FAIL
+  test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (module='knowledge_infrastructure_evidence')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6. ... FAIL
+  test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (module='knowledge_owner_recovery')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6. ... FAIL
+test_vp002_retry_predecessor_rejects_substituted_attempt_role_and_state (test_knowledge_core.CoreBoundaryTests.test_vp002_retry_predecessor_rejects_substituted_attempt_role_and_state)
+VP-002 (generic part of the retired Harness admission suite): the retry ordinal and its ... ok
+test_vp002_arm_mismatch_reports_only_sorted_top_level_keys (test_knowledge_core.DefaultV6AdmissionTests.test_vp002_arm_mismatch_reports_only_sorted_top_level_keys)
+VP-002/VP-014: the arm refusal names the differing keys, never their values. ... ok
+test_vp002_claim_rechecks_armed_allocation_after_drift_and_arm_keeps_slot_and_cycle (test_knowledge_core.DefaultV6AdmissionTests.test_vp002_claim_rechecks_armed_allocation_after_drift_and_arm_keeps_slot_and_cycle)
+VP-002 (generic part of the retired Harness admission suite): an armed boundary keeps the ... ok
+test_vp002_retry_needs_a_reserved_earlier_id_unless_a_qualified_post_retry (test_knowledge_core.DefaultV6AdmissionTests.test_vp002_retry_needs_a_reserved_earlier_id_unless_a_qualified_post_retry)
+VP-002 (generic part of the retired Harness admission suite): without the qualified POST ... ok
+test_vp002_scheduled_pending_refusal_precedes_baseline_capture_and_arm_retains_state (test_knowledge_core.DefaultV6AdmissionTests.test_vp002_scheduled_pending_refusal_precedes_baseline_capture_and_arm_retains_state)
+VP-002/VP-007: the universal scheduled-pending guard precedes baseline capture, in prepare and arm. ... ok
+test_vp002_unprofiled_shared_lane_admits_exactly_two_owners (test_knowledge_core.W04ExecutionUnitProjectionTests.test_vp002_unprofiled_shared_lane_admits_exactly_two_owners)
+VP-002 (generic part of the retired S chain suite): with no profile a shared path has two ... ok
+
+======================================================================
+FAIL: test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (core_symbol='s_post_retry_eligible')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_core.py", line 250, in test_vp002_retired_profile_retry_and_correction_surface_is_absent
+    self.assertFalse(hasattr(core, name), name + " must be retired from knowledge_core")
+AssertionError: True is not false : s_post_retry_eligible must be retired from knowledge_core
+
+======================================================================
+FAIL: test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (core_symbol='s_retry_authority')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_core.py", line 250, in test_vp002_retired_profile_retry_and_correction_surface_is_absent
+    self.assertFalse(hasattr(core, name), name + " must be retired from knowledge_core")
+AssertionError: True is not false : s_retry_authority must be retired from knowledge_core
+
+======================================================================
+FAIL: test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (core_symbol='s_deferred_gate')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_core.py", line 250, in test_vp002_retired_profile_retry_and_correction_surface_is_absent
+    self.assertFalse(hasattr(core, name), name + " must be retired from knowledge_core")
+AssertionError: True is not false : s_deferred_gate must be retired from knowledge_core
+
+======================================================================
+FAIL: test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (module='knowledge_retry_policy')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_core.py", line 255, in test_vp002_retired_profile_retry_and_correction_surface_is_absent
+    self.assertIsNone(importlib.util.find_spec(module), module + " must be deleted")
+AssertionError: ModuleSpec(name='knowledge_retry_policy', loader=<_frozen_importlib_external.SourceFileLoader object at 0x000001FA55976300>, origin='F:\\CodeSource\\self_agents-sessionless-p2\\.agents\\scripts\\knowledge_retry_policy.py') is not None : knowledge_retry_policy must be deleted
+
+======================================================================
+FAIL: test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (module='knowledge_retry_extension')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_core.py", line 255, in test_vp002_retired_profile_retry_and_correction_surface_is_absent
+    self.assertIsNone(importlib.util.find_spec(module), module + " must be deleted")
+AssertionError: ModuleSpec(name='knowledge_retry_extension', loader=<_frozen_importlib_external.SourceFileLoader object at 0x000001FA559764E0>, origin='F:\\CodeSource\\self_agents-sessionless-p2\\.agents\\scripts\\knowledge_retry_extension.py') is not None : knowledge_retry_extension must be deleted
+
+======================================================================
+FAIL: test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (module='knowledge_correction_lineage')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_core.py", line 255, in test_vp002_retired_profile_retry_and_correction_surface_is_absent
+    self.assertIsNone(importlib.util.find_spec(module), module + " must be deleted")
+AssertionError: ModuleSpec(name='knowledge_correction_lineage', loader=<_frozen_importlib_external.SourceFileLoader object at 0x000001FA55976870>, origin='F:\\CodeSource\\self_agents-sessionless-p2\\.agents\\scripts\\knowledge_correction_lineage.py') is not None : knowledge_correction_lineage must be deleted
+
+======================================================================
+FAIL: test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (module='knowledge_return_correction')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_core.py", line 255, in test_vp002_retired_profile_retry_and_correction_surface_is_absent
+    self.assertIsNone(importlib.util.find_spec(module), module + " must be deleted")
+AssertionError: ModuleSpec(name='knowledge_return_correction', loader=<_frozen_importlib_external.SourceFileLoader object at 0x000001FA55976930>, origin='F:\\CodeSource\\self_agents-sessionless-p2\\.agents\\scripts\\knowledge_return_correction.py') is not None : knowledge_return_correction must be deleted
+
+======================================================================
+FAIL: test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (module='knowledge_infrastructure_evidence')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_core.py", line 255, in test_vp002_retired_profile_retry_and_correction_surface_is_absent
+    self.assertIsNone(importlib.util.find_spec(module), module + " must be deleted")
+AssertionError: ModuleSpec(name='knowledge_infrastructure_evidence', loader=<_frozen_importlib_external.SourceFileLoader object at 0x000001FA55976A20>, origin='F:\\CodeSource\\self_agents-sessionless-p2\\.agents\\scripts\\knowledge_infrastructure_evidence.py') is not None : knowledge_infrastructure_evidence must be deleted
+
+======================================================================
+FAIL: test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent) (module='knowledge_owner_recovery')
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\CodeSource\self_agents-sessionless-p2\.agents\tests\test_knowledge_core.py", line 255, in test_vp002_retired_profile_retry_and_correction_surface_is_absent
+    self.assertIsNone(importlib.util.find_spec(module), module + " must be deleted")
+AssertionError: ModuleSpec(name='knowledge_owner_recovery', loader=<_frozen_importlib_external.SourceFileLoader object at 0x000001FA55976AE0>, origin='F:\\CodeSource\\self_agents-sessionless-p2\\.agents\\scripts\\knowledge_owner_recovery.py') is not None : knowledge_owner_recovery must be deleted
+
+----------------------------------------------------------------------
+Ran 9 tests in 9.694s
+
+FAILED (failures=9)
+exit=1

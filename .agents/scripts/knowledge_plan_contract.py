@@ -165,10 +165,9 @@ def revision_projection(root,workflow,ref,raw,path,*,historical=False):
 def successful_case_ids(root,state,before_cases,before_mapping,*,entry_limit=None):
     """Only indexed, resolved successful case observations protect a VP case."""
     from knowledge_core import closed,pointer
-    from knowledge_artifact_history import verify as retained
+    from knowledge_artifact_history import verify as retained, rejected_return
     from knowledge_stage_evidence import pre_projection,yaml_scalar,yaml_ids
     from check_knowledge_targets import strict_json
-    from knowledge_return_rejection import is_rejected
     workflow=state["workflow_id"]
     k=state["execution"]["project_knowledge"]
     protected=set()
@@ -179,15 +178,13 @@ def successful_case_ids(root,state,before_cases,before_mapping,*,entry_limit=Non
         if entry_limit is not None and boundary.get("entry_sequence",0)>=entry_limit:
             continue
         if (boundary.get("role")!="tester" or resolution.get("outcome") not in ("accepted","failed")
-                or is_rejected(resolution) or not resolution.get("receipt")):
+                or rejected_return(resolution) or not resolution.get("receipt")):
             continue
-        from workflow_definition import s_profile
-        if not s_profile(k):
-            indexed=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs",[])
-            if not any(isinstance(row,dict) and row.get("dispatch_id")==boundary["dispatch_id"]
-                       and row.get("result_ref")==resolution["return"]["ref"]
-                       and row.get("acceptance_ref")==resolution["acceptance"]["ref"] for row in indexed):
-                continue
+        indexed=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs",[])
+        if not any(isinstance(row,dict) and row.get("dispatch_id")==boundary["dispatch_id"]
+                   and row.get("result_ref")==resolution["return"]["ref"]
+                   and row.get("acceptance_ref")==resolution["acceptance"]["ref"] for row in indexed):
+            continue
         acceptance=pointer(root,workflow,retained_evidence_pointer(resolution["acceptance"],retained_inputs),historical=True)
         if (acceptance.get("schema",{}).get("outcome")!="valid"
                 or acceptance.get("dispatch_boundary",{}).get("outcome")!="verified"):

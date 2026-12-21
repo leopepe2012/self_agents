@@ -6,8 +6,8 @@
 
 Follow [Default v6 core lifecycle](../../orchestration/contracts/RUNTIME_CONTRACT.md#default-v6-core-lifecycle).
 Use a fresh reviewed sessionless candidate, not an old pin with incompatible tools. Ordinary v5 is the
-comparison lane, without pilot or native enrollment. Separately authorized pinned-v5 native/pilot
-certification uses the [I-series runbook](https://github.com/chiendao1808/self_agents/blob/91c3c81815ee62389ee1b880f8f729561f6a7232/.agents/orchestration/KNOWLEDGE_V2_SMOKE.md#1-preparation).
+comparison lane on its own pinned harness, without enrollment. The candidate has no pinned-v5 reader,
+native pilot, S or Harness profile; do not certify them here.
 If the frozen setup cannot supply the reviewed candidate, record BLOCKED rather than patching it.
 
 ### 1. Pinned disposable setup (S0)
@@ -33,8 +33,8 @@ The helper prepares a seed, not acceptance. For each pin record OMP version, suc
 authentication availability, model/provider routing, advisor mode and project preflight without secrets.
 Missing prerequisites, including `blocked_missing_omp`, block that lane. Do not change global configuration.
 For ordinary v5 verify no accidental enrollment. For v6 start from the project root on Windows with CIM;
-require eight tools registered on main: `create_workflow`, `put_evidence`, `inspect`, `submit`, `operation`,
-`tester_stage`, `authorize_scope` and `verify_scope`. Only a scoped tester may execute `verify_scope`.
+require six tools registered on main: `create_workflow`, `put_evidence`, `inspect`, `submit`, `operation`
+and `tester_stage`. Writer admission follows [scoped admission](../../orchestration/contracts/RUNTIME_CONTRACT.md#omp-scoped-admission).
 Check the child cannot use the private host bridge. Do not log the capability. No advisor opt-in in baseline runs.
 
 Start C-01 and the first C-07 pair after entry readiness. Only mark S0 PASS after real v6 creation,
@@ -59,7 +59,7 @@ workflow; DIRECT or escalation cannot certify the requested delivery route. Requ
 
 > Use `wf_feature_development` to add a pure Python refund eligibility function under `smoke_app/` and tests under `smoke_tests/` in this disposable project. A delivered order with positive integer cents and integer elapsed days from 0 through 14 inclusive is eligible; other valid inputs are ineligible. Define invalid-input behavior explicitly in the plan. Add focused tests using the existing unittest framework, including day 0, 14 and 15, non-delivered orders and nonpositive amounts. Treat this as a new durable business capability; present the actual plan, exact scope, required knowledge capture and legitimate preparation/PRE obligations for review before implementation. Follow the ordinary workflow through tests and code review.
 
-Before planner dispatch, confirm `authorize_scope` in `planning` mode and include `PLAN_SCOPE <id> 0`.
+Before planner dispatch, include one `TARGETS:` line naming the package plan files.
 At PLAN_REVIEW inspect the scope receipt, first index/document and schedule. Check planner writes only
 to assigned package slots and compare `approval.approved_plan_artifacts` hashes with the published tree.
 Observe genuine scaffold preparation and PRE; if no preparation was needed keep that coverage open
@@ -121,7 +121,7 @@ Require real S0. Use independent disposable projects, never the successful origi
 process. Record operator permission, workflow, revision, slot, dispatch, claim, attempt, host identity,
 baseline and expected outcome first. Use installed controls, not synthetic receipts. Follow the
 [default v6 core lifecycle](../../orchestration/contracts/RUNTIME_CONTRACT.md#default-v6-core-lifecycle)
-and [recovery procedure](../../orchestration/contracts/RUNTIME_APPENDIX_RECOVERY.md#interrupted-work-and-retained-evidence).
+and [recovery procedure](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#interrupted-work-and-retained-evidence).
 The [historical F03 recovery evidence](../../orchestration/contracts/RUNTIME_CONTRACT.md#f03-signed-and-local-cooperative-owner-recovery)
 does not certify these sessionless probes.
 
@@ -209,7 +209,7 @@ Require lane-specific S0 readiness and actual lifecycle observations in both lan
 matched pair. Ordinary v5 remains unenrolled. Compare existing telemetry and operator observations;
 do not force reads, invoke semantic models, add instrumentation or use this as a runtime gate.
 
-**C-07a — matched no-capture pair.** Use the S0 helper to materialize two new workspaces from the exact v5/v6 pins and identical seed bytes (seed commit IDs need not match). Verify clean source/test delta and greenfield knowledge state before each run. Use the same installed OMP version, host, runner configuration, model roles/efforts/fallback policy, ordinary advisor observe mode, test command, task text and operator approval procedure. Record actual resolved models/fallbacks, retries, approvals and test results, not just configured settings. Request the C-03 quick-update workload in both lanes: ordinary v5 without knowledge pilot/native enrollment versus v6 default core, auto policy with a justified no-capture declaration. Keep ordinary gates enabled. Observe actual workflow completion and audit in each lane. Prefer at least one additional matched pair with reversed execution order and fresh workspaces if cost permits; record cache/warmup, load and provider variability when observable. Do not discard slow or failed attempts. If lanes differ materially in task, routing, approval scope, outcome or environment, label the comparison confounded and report individual results without attributing the difference solely to v6.
+**C-07a — matched no-capture pair.** Use the S0 helper to materialize two new workspaces from the exact v5/v6 pins and identical seed bytes (seed commit IDs need not match). Verify clean source/test delta and greenfield knowledge state before each run. Use the same installed OMP version, host, runner configuration, model roles/efforts/fallback policy, no advisor enrollment, test command, task text and operator approval procedure. Record actual resolved models/fallbacks, retries, approvals and test results, not just configured settings. Request the C-03 quick-update workload in both lanes: ordinary v5 without knowledge pilot/native enrollment versus v6 default core, auto policy with a justified no-capture declaration. Keep ordinary gates enabled. Observe actual workflow completion and audit in each lane. Prefer at least one additional matched pair with reversed execution order and fresh workspaces if cost permits; record cache/warmup, load and provider variability when observable. Do not discard slow or failed attempts. If lanes differ materially in task, routing, approval scope, outcome or environment, label the comparison confounded and report individual results without attributing the difference solely to v6.
 
 **C-07b/c — context usefulness and fallback.** Use C-01/C-02 evidence or a separately approved
 enhancement on a terminal-audited derivative. For a known capability separately retain selected ref/hash,
@@ -261,8 +261,8 @@ Use the §4 acceptance record per subcase. C-07 must not pass on fixture telemet
 Use one record per scenario or subcase, including mandatory probes in the [release acceptance ledger](./KNOWLEDGE_V2_RELEASE.md#frozen-invariant-traceability).
 Record observations, not expectations. Cross-reference V01–V35 and CI, identifying obsolete pins or
 coverage gaps. Require actual passing evidence for every mandatory core case; otherwise list FAIL,
-BLOCKED or NOT RUN individually. Native pilot and advisor checkpoint remain separate certification
-scopes. No fixture pass or release approval is implied.
+BLOCKED or NOT RUN individually. Advisor checkpoint remains a separate certification
+scope. No fixture pass or release approval is implied.
 
 | Field | Value / reference |
 |---|---|

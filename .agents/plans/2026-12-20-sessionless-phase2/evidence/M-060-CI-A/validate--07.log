@@ -1,0 +1,471 @@
+# job=validate step=7 name=Test active core and native lifecycle guard
+# run:
+python -m unittest discover -s .agents/tests -p "test_knowledge_core.py" -v
+node --test .agents/tests/test_knowledge_core_task_guard.mjs
+node --test .agents/tests/test_knowledge_scope_autoconfirm.mjs
+
+# ---
+test_example_rows_do_not_become_live_roles_or_edges (test_knowledge_core.CanonicalStateModelTests.test_example_rows_do_not_become_live_roles_or_edges) ... ok
+test_four_models_match_runtime_and_contract_readers (test_knowledge_core.CanonicalStateModelTests.test_four_models_match_runtime_and_contract_readers) ... ok
+test_duplicate_dispatch_rejected (test_knowledge_core.CoreBoundaryTests.test_duplicate_dispatch_rejected) ... ok
+test_history_cannot_drop_accepted_result (test_knowledge_core.CoreBoundaryTests.test_history_cannot_drop_accepted_result) ... ok
+test_invalid_pointer_rejected (test_knowledge_core.CoreBoundaryTests.test_invalid_pointer_rejected) ... ok
+test_no_dispatch_cannot_complete (test_knowledge_core.CoreBoundaryTests.test_no_dispatch_cannot_complete) ... ok
+test_outstanding_blocks_new_dispatch (test_knowledge_core.CoreBoundaryTests.test_outstanding_blocks_new_dispatch) ... ok
+test_p1_v011_completion_requires_current_review_evidence_without_release (test_knowledge_core.CoreBoundaryTests.test_p1_v011_completion_requires_current_review_evidence_without_release) ... ok
+test_p1_v011_completion_requires_pre_and_final_testing_gates (test_knowledge_core.CoreBoundaryTests.test_p1_v011_completion_requires_pre_and_final_testing_gates) ... ok
+test_reconciliation_comparison_excludes_only_unobserved_drift (test_knowledge_core.CoreBoundaryTests.test_reconciliation_comparison_excludes_only_unobserved_drift) ... ok
+test_result_without_boundary_rejected (test_knowledge_core.CoreBoundaryTests.test_result_without_boundary_rejected) ... ok
+test_vp002_case_evidence_refs_must_be_existing_regular_workspace_files (test_knowledge_core.CoreBoundaryTests.test_vp002_case_evidence_refs_must_be_existing_regular_workspace_files)
+VP-002 (strict pinned evidence retained from the retired correction suite): a final report ... ok
+test_vp002_dispatch_schedule_order_and_writer_role_do_not_depend_on_a_profile (test_knowledge_core.CoreBoundaryTests.test_vp002_dispatch_schedule_order_and_writer_role_do_not_depend_on_a_profile)
+VP-002 (generic part of the retired Harness admission suite): approved schedule order, the ... ok
+test_vp002_retired_profile_retry_and_correction_surface_is_absent (test_knowledge_core.CoreBoundaryTests.test_vp002_retired_profile_retry_and_correction_surface_is_absent)
+VP-002 / REQ-001: S and Harness retry authority and the correction/retry modules are not part of v6. ... ok
+test_vp002_retry_predecessor_rejects_substituted_attempt_role_and_state (test_knowledge_core.CoreBoundaryTests.test_vp002_retry_predecessor_rejects_substituted_attempt_role_and_state)
+VP-002 (generic part of the retired Harness admission suite): the retry ordinal and its ... ok
+test_vp002_arm_mismatch_reports_only_sorted_top_level_keys (test_knowledge_core.DefaultV6AdmissionTests.test_vp002_arm_mismatch_reports_only_sorted_top_level_keys)
+VP-002/VP-014: the arm refusal names the differing keys, never their values. ... ok
+test_vp002_claim_rechecks_armed_allocation_after_drift_and_arm_keeps_slot_and_cycle (test_knowledge_core.DefaultV6AdmissionTests.test_vp002_claim_rechecks_armed_allocation_after_drift_and_arm_keeps_slot_and_cycle)
+VP-002 (generic part of the retired Harness admission suite): an armed boundary keeps the ... ok
+test_vp002_retry_needs_a_reserved_earlier_id_unless_a_qualified_post_retry (test_knowledge_core.DefaultV6AdmissionTests.test_vp002_retry_needs_a_reserved_earlier_id_unless_a_qualified_post_retry)
+VP-002 (generic part of the retired Harness admission suite): without the qualified POST ... ok
+test_vp002_scheduled_pending_refusal_precedes_baseline_capture_and_arm_retains_state (test_knowledge_core.DefaultV6AdmissionTests.test_vp002_scheduled_pending_refusal_precedes_baseline_capture_and_arm_retains_state)
+VP-002/VP-007: the universal scheduled-pending guard precedes baseline capture, in prepare and arm. ... ok
+test_w00_git_delta_distinguishes_ignored_and_tracked_evidence (test_knowledge_core.Incident20261208CharacterizationTests.test_w00_git_delta_distinguishes_ignored_and_tracked_evidence) ... ok
+test_w00_operational_blocker_is_compared_to_agent_event (test_knowledge_core.Incident20261208CharacterizationTests.test_w00_operational_blocker_is_compared_to_agent_event) ... ok
+test_w00_second_successful_unit_is_treated_as_retry (test_knowledge_core.Incident20261208CharacterizationTests.test_w00_second_successful_unit_is_treated_as_retry) ... ok
+test_w01a_core_cancellation_edges_are_user_only (test_knowledge_core.Incident20261208CharacterizationTests.test_w01a_core_cancellation_edges_are_user_only) ... ok
+test_w02_capture_and_finalization_classifier_membership_parity (test_knowledge_core.Incident20261208CharacterizationTests.test_w02_capture_and_finalization_classifier_membership_parity)
+RT-05/06 partial: ignored is not write authority or invisible delivery. ... ok
+test_w02_pending_reservation_matches_stage_and_result_deferral (test_knowledge_core.Incident20261208CharacterizationTests.test_w02_pending_reservation_matches_stage_and_result_deferral) ... ok
+test_w02_plan_reservation_requires_pre_for_targets_or_registry_changes (test_knowledge_core.Incident20261208CharacterizationTests.test_w02_plan_reservation_requires_pre_for_targets_or_registry_changes) ... ok
+test_w02_revision_reservation_uses_unconsumed_ordered_capacity (test_knowledge_core.Incident20261208CharacterizationTests.test_w02_revision_reservation_uses_unconsumed_ordered_capacity) ... ok
+test_w02_stage_artifact_projection_cannot_repoint_inputs_or_other_outputs (test_knowledge_core.Incident20261208CharacterizationTests.test_w02_stage_artifact_projection_cannot_repoint_inputs_or_other_outputs) ... ok
+test_w02_writer_must_cover_all_actual_pending_paths (test_knowledge_core.Incident20261208CharacterizationTests.test_w02_writer_must_cover_all_actual_pending_paths) ... ok
+test_approved_declaration_parser_is_standalone_and_confers_no_runtime_reuse (test_knowledge_core.LogicalArtifactBindingTests.test_approved_declaration_parser_is_standalone_and_confers_no_runtime_reuse) ... ok
+test_current_cycle_absent_output_missing_input_and_instance_isolation (test_knowledge_core.LogicalArtifactBindingTests.test_current_cycle_absent_output_missing_input_and_instance_isolation) ... ok
+test_explicit_reference_requires_exact_retained_identity (test_knowledge_core.LogicalArtifactBindingTests.test_explicit_reference_requires_exact_retained_identity) ... ok
+test_typed_slot_mode_and_shape (test_knowledge_core.LogicalArtifactBindingTests.test_typed_slot_mode_and_shape) ... ok
+test_w05a2a_prepared_v1_replay_preserves_original_encoding (test_knowledge_core.NormalizedFinalizationCompatibilityTests.test_w05a2a_prepared_v1_replay_preserves_original_encoding) ... ok
+test_w05a2b3_nonprotected_only_omission_or_reference_changes_journal (test_knowledge_core.NormalizedFinalizationCompatibilityTests.test_w05a2b3_nonprotected_only_omission_or_reference_changes_journal) ... ok
+test_w05b_preparation_approved_shape_and_compile_consistency (test_knowledge_core.NormalizedFinalizationCompatibilityTests.test_w05b_preparation_approved_shape_and_compile_consistency) ... ok
+test_w01b_indexed_prepared_and_partial_are_never_resolution (test_knowledge_core.OutstandingStopAssessmentTests.test_w01b_indexed_prepared_and_partial_are_never_resolution) ... ok
+test_w01b_nonterminal_native_overrides_index_journal_and_partial (test_knowledge_core.OutstandingStopAssessmentTests.test_w01b_nonterminal_native_overrides_index_journal_and_partial) ... ok
+test_w01b_stop_routing_never_grants_release_or_successor (test_knowledge_core.OutstandingStopAssessmentTests.test_w01b_stop_routing_never_grants_release_or_successor) ... ok
+test_vp002_unprofiled_shared_lane_admits_exactly_two_owners (test_knowledge_core.W04ExecutionUnitProjectionTests.test_vp002_unprofiled_shared_lane_admits_exactly_two_owners)
+VP-002 (generic part of the retired S chain suite): with no profile a shared path has two ... ok
+test_w04_unsupported_revalidation_and_allocated_revision_admission (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04_unsupported_revalidation_and_allocated_revision_admission) ... ok
+test_w04a_invalid_declaration_fails_closed (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04a_invalid_declaration_fails_closed) ... ok
+test_w04a_projection_is_deterministic_and_legacy_absent (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04a_projection_is_deterministic_and_legacy_absent) ... ok
+test_w04a_review_and_retained_source_identity (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04a_review_and_retained_source_identity) ... ok
+test_w04b_dependency_revalidation_requires_prior_approved_snapshot (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04b_dependency_revalidation_requires_prior_approved_snapshot) ... ok
+test_w04b_post_failure_entry_carries_only_current_dependency_receipts (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04b_post_failure_entry_carries_only_current_dependency_receipts) ... ok
+test_w04b_slot_v2_independent_attempts_and_intent_stability (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04b_slot_v2_independent_attempts_and_intent_stability) ... ok
+test_w04c_explicit_handover_and_accountable_task_groups (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04c_explicit_handover_and_accountable_task_groups) ... ok
+test_w04c_handover_requires_pinned_regular_file_baseline (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04c_handover_requires_pinned_regular_file_baseline) ... ok
+test_w04c_reuse_only_paths_are_global_read_only (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04c_reuse_only_paths_are_global_read_only) ... ok
+test_w04d_debt_checkpoint_retains_failed_writer_and_rejects_rollback (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04d_debt_checkpoint_retains_failed_writer_and_rejects_rollback) ... ok
+test_w04d_logical_frontier_uses_unit_not_physical_attempt (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04d_logical_frontier_uses_unit_not_physical_attempt) ... ok
+test_w04d_logical_schedule_candidate_feasibility_and_legacy_reader (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04d_logical_schedule_candidate_feasibility_and_legacy_reader) ... ok
+test_w04d_low_level_reconciliation_keeps_activation_hold (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04d_low_level_reconciliation_keeps_activation_hold) ... ok
+test_w04d_writer_frontier_requires_mandatory_earlier_dependency_closure (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w04d_writer_frontier_requires_mandatory_earlier_dependency_closure) ... ok
+test_w06_migrated_repair_eligibility_is_not_generic_cross_intent_authority (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w06_migrated_repair_eligibility_is_not_generic_cross_intent_authority) ... ok
+test_w06_partial_unit_attempts_preserve_consumed_budget (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w06_partial_unit_attempts_preserve_consumed_budget) ... ok
+test_w06_repeated_migration_prefix_refuses_reorder_or_allocation (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w06_repeated_migration_prefix_refuses_reorder_or_allocation) ... ok
+test_w06_rt17_accepted_unit_requires_compile_and_no_blocking_gap (test_knowledge_core.W04ExecutionUnitProjectionTests.test_w06_rt17_accepted_unit_requires_compile_and_no_blocking_gap)
+RT17: an accepted receipt alone cannot satisfy the unit gate. ... ok
+
+----------------------------------------------------------------------
+Ran 59 tests in 8.811s
+
+OK
+TAP version 13
+# Subtest: VP-022 native lifecycle replay preserves terminal evidence
+ok 1 - VP-022 native lifecycle replay preserves terminal evidence
+  ---
+  duration_ms: 86262.7761
+  type: 'test'
+  ...
+# Subtest: W01b durable stop fence refuses task claim and protected direct writes
+ok 2 - W01b durable stop fence refuses task claim and protected direct writes
+  ---
+  duration_ms: 3407.9441
+  type: 'test'
+  ...
+# Subtest: p1-v004: adapter interrupted consent confirms, declines, headless and replays
+    # Subtest: Windows real orphaned-child observation
+    ok 1 - Windows real orphaned-child observation
+      ---
+      duration_ms: 6503.9331
+      type: 'test'
+      ...
+    1..1
+ok 3 - p1-v004: adapter interrupted consent confirms, declines, headless and replays
+  ---
+  duration_ms: 33356.9965
+  type: 'test'
+  ...
+# Subtest: VP-022 veto: synchronous admission veto after durable claim records positive no-start evidence
+ok 4 - VP-022 veto: synchronous admission veto after durable claim records positive no-start evidence
+  ---
+  duration_ms: 7727.4851
+  type: 'test'
+  ...
+# Subtest: VP-022 veto raw host: a veto needs the exact reservation and a retained veto refuses admission, start and a second veto unchanged
+ok 5 - VP-022 veto raw host: a veto needs the exact reservation and a retained veto refuses admission, start and a second veto unchanged
+  ---
+  duration_ms: 9510.9434
+  type: 'test'
+  ...
+# Subtest: VP-022 invalid identity: raw host admission refuses every substituted identity and state without change or authority
+ok 6 - VP-022 invalid identity: raw host admission refuses every substituted identity and state without change or authority
+  ---
+  duration_ms: 18280.6968
+  type: 'test'
+  ...
+# Subtest: VP-022 stale lock: held publication guard refuses native start without fallback; released start, writer receipt and terminal link exactly
+ok 7 - VP-022 stale lock: held publication guard refuses native start without fallback; released start, writer receipt and terminal link exactly
+  ---
+  duration_ms: 12542.5787
+  type: 'test'
+  ...
+# Subtest: p1-v001: another main session inspects and continues workflow by ID without binding tools or touching unrelated work
+ok 8 - p1-v001: another main session inspects and continues workflow by ID without binding tools or touching unrelated work
+  ---
+  duration_ms: 2795.8023
+  type: 'test'
+  ...
+# Subtest: p1-v002: wrong role, out-of-scope write and unmarked writer are denied with a remedy
+ok 9 - p1-v002: wrong role, out-of-scope write and unmarked writer are denied with a remedy
+  ---
+  duration_ms: 9.8912
+  type: 'test'
+  ...
+# Subtest: p1-v002: non-main host bridge entrypoints and knowledge_operations imports are denied with a remedy
+ok 10 - p1-v002: non-main host bridge entrypoints and knowledge_operations imports are denied with a remedy
+  ---
+  duration_ms: 10.6488
+  type: 'test'
+  ...
+# Subtest: p1-v004: unknown callbacks and substituted attempts cannot fabricate terminal acceptance
+ok 11 - p1-v004: unknown callbacks and substituted attempts cannot fabricate terminal acceptance
+  ---
+  duration_ms: 14.5589
+  type: 'test'
+  ...
+# Subtest: VP-022 pilot retired: the registered gate exposes no native pilot arm tool and keeps the generic host operations
+ok 12 - VP-022 pilot retired: the registered gate exposes no native pilot arm tool and keeps the generic host operations
+  ---
+  duration_ms: 2336.9194
+  type: 'test'
+  ...
+# Subtest: p1-v004: a substituted parent marker survives the terminal callback unchanged and writes no terminal record
+ok 13 - p1-v004: a substituted parent marker survives the terminal callback unchanged and writes no terminal record
+  ---
+  duration_ms: 24248.748
+  type: 'test'
+  ...
+# Subtest: p1-v007: core guard exposes attempt lifecycle without session bind, release or detach authority
+ok 14 - p1-v007: core guard exposes attempt lifecycle without session bind, release or detach authority
+  ---
+  duration_ms: 0.5707
+  type: 'test'
+  ...
+# Subtest: p1-v011: completion audit retains terminal checks without session release authority
+ok 15 - p1-v011: completion audit retains terminal checks without session release authority
+  ---
+  duration_ms: 11.254
+  type: 'test'
+  ...
+# Subtest: wrong role in TESTING is diagnosed before tester-open precondition
+ok 16 - wrong role in TESTING is diagnosed before tester-open precondition
+  ---
+  duration_ms: 80627.542
+  type: 'test'
+  ...
+# Subtest: missing marker, wrong role or mixed task fail closed for the bound workflow
+ok 17 - missing marker, wrong role or mixed task fail closed for the bound workflow
+  ---
+  duration_ms: 5222.7897
+  type: 'test'
+  ...
+# Subtest: missing arm and marker cannot bypass bound candidate; wrong marker digest is refused
+ok 18 - missing arm and marker cannot bypass bound candidate; wrong marker digest is refused
+  ---
+  duration_ms: 5244.1472
+  type: 'test'
+  ...
+# Subtest: claim publication failure remains blocked
+ok 19 - claim publication failure remains blocked
+  ---
+  duration_ms: 3894.368
+  type: 'test'
+  ...
+# Subtest: core task consumes one claim independent of advisor ledger
+ok 20 - core task consumes one claim independent of advisor ledger
+  ---
+  duration_ms: 6135.1143
+  type: 'test'
+  ...
+# Subtest: operator recovery command and records are agent-refused but compile-only call is not
+ok 21 - operator recovery command and records are agent-refused but compile-only call is not
+  ---
+  duration_ms: 3176.9121
+  type: 'test'
+  ...
+# Subtest: F04 bound runtime artifacts require exact claimed dispatch allocation
+ok 22 - F04 bound runtime artifacts require exact claimed dispatch allocation
+  ---
+  duration_ms: 2261.6925
+  type: 'test'
+  ...
+# Subtest: VP-022 mismatched identity: conflicting lifecycle events preserve native records
+ok 23 - VP-022 mismatched identity: conflicting lifecycle events preserve native records
+  ---
+  duration_ms: 10696.7416
+  type: 'test'
+  ...
+# Subtest: VP-022 nested: native started parent permits scoped nested delegation and records a delegated-writer receipt
+ok 24 - VP-022 nested: native started parent permits scoped nested delegation and records a delegated-writer receipt
+  ---
+  duration_ms: 10630.5348
+  type: 'test'
+  ...
+# Subtest: VP-022 nested: ordinary implementer nested task and spawn remain admitted for none and support artifacts
+ok 25 - VP-022 nested: ordinary implementer nested task and spawn remain admitted for none and support artifacts
+  ---
+  duration_ms: 7494.7232
+  type: 'test'
+  ...
+# Subtest: VP-022 tester allocation PRE_IMPLEMENT_TESTING: ordinary native lifecycle grants only its phase allocation
+ok 26 - VP-022 tester allocation PRE_IMPLEMENT_TESTING: ordinary native lifecycle grants only its phase allocation
+  ---
+  duration_ms: 81744.9638
+  type: 'test'
+  ...
+# Subtest: VP-022 tester allocation TESTING: ordinary native lifecycle grants only its phase allocation
+ok 27 - VP-022 tester allocation TESTING: ordinary native lifecycle grants only its phase allocation
+  ---
+  duration_ms: 7417.3412
+  type: 'test'
+  ...
+# Subtest: VP-022 tester allocation: a tester start creates no parent marker and a fabricated marker refuses terminal cleanup unchanged
+ok 28 - VP-022 tester allocation: a tester start creates no parent marker and a fabricated marker refuses terminal cleanup unchanged
+  ---
+  duration_ms: 9927.0827
+  type: 'test'
+  ...
+# Subtest: VP-022 tester allocation: rejects repinned malformed and expanded allocations
+ok 29 - VP-022 tester allocation: rejects repinned malformed and expanded allocations
+  ---
+  duration_ms: 12033.9107
+  type: 'test'
+  ...
+# Subtest: VP-022 tester allocation: Python producer and historical reader replay exact v1 and v2 pins
+ok 30 - VP-022 tester allocation: Python producer and historical reader replay exact v1 and v2 pins
+  ---
+  duration_ms: 270.7879
+  type: 'test'
+  ...
+# Subtest: VP-022 tester cycle PRE_IMPLEMENT_TESTING: tokenless unprofiled v1 tester refuses claim before durable publication
+ok 31 - VP-022 tester cycle PRE_IMPLEMENT_TESTING: tokenless unprofiled v1 tester refuses claim before durable publication
+  ---
+  duration_ms: 75639.6322
+  type: 'test'
+  ...
+# Subtest: VP-022 tester cycle TESTING: tokenless unprofiled v1 tester refuses claim before durable publication
+ok 32 - VP-022 tester cycle TESTING: tokenless unprofiled v1 tester refuses claim before durable publication
+  ---
+  duration_ms: 78491.5405
+  type: 'test'
+  ...
+# Subtest: CR-001: direct grants admit implementer, worker, tester verification and mixed read/write through every hook
+ok 33 - CR-001: direct grants admit implementer, worker, tester verification and mixed read/write through every hook
+  ---
+  duration_ms: 7442.2626
+  type: 'test'
+  ...
+# Subtest: CR-001: coordination progress grants are reusable and deny source, runtime and other packages
+ok 34 - CR-001: coordination progress grants are reusable and deny source, runtime and other packages
+  ---
+  duration_ms: 1763.0125
+  type: 'test'
+  ...
+# Subtest: CR-001: create_workflow revokes coordination grants, rejects live DIRECT grants and replaces stale revisions
+ok 35 - CR-001: create_workflow revokes coordination grants, rejects live DIRECT grants and replaces stale revisions
+  ---
+  duration_ms: 5159.9368
+  type: 'test'
+  ...
+# Subtest: CR-001: req_analyzer and explorer support dispatch uses real adapters, analysis writes and denies production/runtime
+ok 36 - CR-001: req_analyzer and explorer support dispatch uses real adapters, analysis writes and denies production/runtime
+  ---
+  duration_ms: 994.2706
+  type: 'test'
+  ...
+# Subtest: CR-001: direct scope refuses forged, reused, mismatched, unstarted and post-terminal use across hooks
+ok 37 - CR-001: direct scope refuses forged, reused, mismatched, unstarted and post-terminal use across hooks
+  ---
+  duration_ms: 10370.8374
+  type: 'test'
+  ...
+# Subtest: CR-001: direct scope capability drift and conflicting workflows are denied between hooks
+ok 38 - CR-001: direct scope capability drift and conflicting workflows are denied between hooks
+  ---
+  duration_ms: 16862.3585
+  type: 'test'
+  ...
+# Subtest: CR-001: duplicate workflow IDs across linked roots and incomplete inventory are denied between hooks
+ok 39 - CR-001: duplicate workflow IDs across linked roots and incomplete inventory are denied between hooks
+  ---
+  duration_ms: 5308.6112
+  type: 'test'
+  ...
+# Subtest: CR-001: grant expiry follows monotonic time despite Date.now rollback or roll-forward and shutdown revokes grants
+ok 40 - CR-001: grant expiry follows monotonic time despite Date.now rollback or roll-forward and shutdown revokes grants
+  ---
+  duration_ms: 4711.7542
+  type: 'test'
+  ...
+# Subtest: CR-003: planner PLAN_SCOPE admits assigned slots and denies sibling, unassigned, progress, protected, alias and mixed edits without change
+ok 41 - CR-003: planner PLAN_SCOPE admits assigned slots and denies sibling, unassigned, progress, protected, alias and mixed edits without change
+  ---
+  duration_ms: 4556.9368
+  type: 'test'
+  ...
+# Subtest: CR-001: managed coordination accepts own single claimed attempt for outstanding boundary and expected review
+ok 42 - CR-001: managed coordination accepts own single claimed attempt for outstanding boundary and expected review
+  ---
+  duration_ms: 86920.7131
+  type: 'test'
+  ...
+# Subtest: CR-001: managed coordination refuses unmatched boundary, second attempt, lock, stop fence, pending effect and foreign workflow attempt without change
+ok 43 - CR-001: managed coordination refuses unmatched boundary, second attempt, lock, stop fence, pending effect and foreign workflow attempt without change
+  ---
+  duration_ms: 10469.7142
+  type: 'test'
+  ...
+# Subtest: CR-001: authorize_scope and verify_scope are registered tools and refuse non-main authorization
+ok 44 - CR-001: authorize_scope and verify_scope are registered tools and refuse non-main authorization
+  ---
+  duration_ms: 1.3173
+  type: 'test'
+  ...
+# Subtest: CR-012: explorer support writes cannot modify the host-owned sibling delegation record
+ok 45 - CR-012: explorer support writes cannot modify the host-owned sibling delegation record
+  ---
+  duration_ms: 1074.0477
+  type: 'test'
+  ...
+# Subtest: CR-014: failed task results without a lifecycle terminal revoke started children and unblock create_workflow
+ok 46 - CR-014: failed task results without a lifecycle terminal revoke started children and unblock create_workflow
+  ---
+  duration_ms: 6195.2878
+  type: 'test'
+  ...
+# Subtest: CR-014: per-item failure keeps successful siblings and whole-task failure revokes the batch
+ok 47 - CR-014: per-item failure keeps successful siblings and whole-task failure revokes the batch
+  ---
+  duration_ms: 4258.7086
+  type: 'test'
+  ...
+# Subtest: CR-015: stalled, oversized and unavailable inventory and git subprocesses deny within the bound
+ok 48 - CR-015: stalled, oversized and unavailable inventory and git subprocesses deny within the bound
+  ---
+  duration_ms: 6319.696
+  type: 'test'
+  ...
+# Subtest: CR-015: scoped reads do not start inventory or mutation scans
+ok 49 - CR-015: scoped reads do not start inventory or mutation scans
+  ---
+  duration_ms: 2159.3404
+  type: 'test'
+  ...
+# Subtest: CR-015: verify_scope revalidates live controls between hook admission and execution
+ok 50 - CR-015: verify_scope revalidates live controls between hook admission and execution
+  ---
+  duration_ms: 2243.2073
+  type: 'test'
+  ...
+# Subtest: CR-012: active standalone nested support blocks planning, coordination and DIRECT grants until finished
+ok 51 - CR-012: active standalone nested support blocks planning, coordination and DIRECT grants until finished
+  ---
+  duration_ms: 6711.1462
+  type: 'test'
+  ...
+# Subtest: CR-012: inventory without an array controls field denies DIRECT, planning and coordination
+ok 52 - CR-012: inventory without an array controls field denies DIRECT, planning and coordination
+  ---
+  duration_ms: 1274.129
+  type: 'test'
+  ...
+1..52
+# tests 53
+# suites 0
+# pass 53
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 796638.9007
+TAP version 13
+# Subtest: flag=1 skips confirm, issues a grant and notifies the exact target once
+ok 1 - flag=1 skips confirm, issues a grant and notifies the exact target once
+  ---
+  duration_ms: 530.3078
+  type: 'test'
+  ...
+# Subtest: flag=1 grants without hasUI or ui at all
+ok 2 - flag=1 grants without hasUI or ui at all
+  ---
+  duration_ms: 484.9452
+  type: 'test'
+  ...
+# Subtest: flag=1 grant survives a throwing or rejecting notify
+ok 3 - flag=1 grant survives a throwing or rejecting notify
+  ---
+  duration_ms: 834.9528
+  type: 'test'
+  ...
+# Subtest: flag=1 still rejects an already-aborted signal and issues no grant
+ok 4 - flag=1 still rejects an already-aborted signal and issues no grant
+  ---
+  duration_ms: 644.1297
+  type: 'test'
+  ...
+# Subtest: flag=1 still requires the main agent
+ok 5 - flag=1 still requires the main agent
+  ---
+  duration_ms: 159.6904
+  type: 'test'
+  ...
+# Subtest: flag=1 still requires cwd to equal the checkout root
+ok 6 - flag=1 still requires cwd to equal the checkout root
+  ---
+  duration_ms: 157.3523
+  type: 'test'
+  ...
+# Subtest: flag unset keeps the confirm dialog and a false answer rejects
+ok 7 - flag unset keeps the confirm dialog and a false answer rejects
+  ---
+  duration_ms: 315.2007
+  type: 'test'
+  ...
+# Subtest: flag "true" keeps the confirm dialog and a false answer rejects
+ok 8 - flag "true" keeps the confirm dialog and a false answer rejects
+  ---
+  duration_ms: 307.9069
+  type: 'test'
+  ...
+1..8
+# tests 8
+# suites 0
+# pass 8
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 3523.6034
+
+# exit=0

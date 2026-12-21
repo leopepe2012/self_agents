@@ -1,0 +1,26 @@
+dry-run tree d8df22cfe2fcdbc454a8ebd0f2e46cf9e24b2966
+B01 .agents/tests/test_knowledge_candidate_integration.py pre-ok applied post-ok
+B01 .agents/tests/test_knowledge_core.py pre-ok applied post-ok
+B02 .agents/tests/test_knowledge_recovery.py pre-ok applied post-ok
+B01b .agents/tests/test_knowledge_candidate_integration.py pre-ok applied post-ok
+B01b .agents/tests/test_knowledge_core.py pre-ok applied post-ok
+B02b .agents/tests/test_knowledge_recovery.py pre-ok applied post-ok
+B03 .agents/tests/test_knowledge_round2.py pre-ok applied post-ok
+B04 .agents/tests/test_knowledge_crash_recovery.py pre-ok applied post-ok
+B04b .agents/tests/test_knowledge_crash_recovery.py pre-ok applied post-ok
+B05 .agents/tests/test_knowledge_round2.py pre-ok applied post-ok
+B06 .agents/tests/test_tester_stage.py PRE-DEV applied POST-DEV
+B07 .agents/tests/test_knowledge_core_task_guard.mjs pre-ok applied post-ok
+B07 .omp/extensions/enforce-agent-boundaries.test.mjs pre-ok applied post-ok
+B09 .agents/tests/test_knowledge_recovery.py pre-ok applied post-ok
+B09 .agents/tests/test_knowledge_core.py pre-ok applied post-ok
+B10 .agents/tests/test_contract_validators.py pre-ok applied post-ok
+B10 .agents/tests/test_knowledge_default_activation.py pre-ok applied post-ok
+B11 .agents/tests/test_knowledge_crash_recovery.py pre-ok applied post-ok
+B07b .omp/extensions/enforce-agent-boundaries.test.mjs pre-ok applied post-ok
+B06b .agents/tests/test_tester_stage.py PRE-DEV applied POST-DEV
+B12 .agents/tests/test_knowledge_round2.py pre-ok applied post-ok
+B08 .agents/tests/test_knowledge_core_task_guard.mjs pre-ok applied post-ok
+B08 .omp/extensions/enforce-agent-boundaries.test.mjs pre-ok applied post-ok
+B11b .agents/tests/test_knowledge_crash_recovery.py pre-ok applied post-ok
+B06c .agents/tests/test_tester_stage.py PRE-DEV applied POST-DEV

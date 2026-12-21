@@ -1,0 +1,14 @@
+preimage 912b232e1edd935f2a8cbbb7510f80743491153ac7e7227951f0269af58b5fa1 blob(HEAD) .agents/tests/test_harness_admission.py
+preimage 69b43d78ab544301ef6fc986f301ebb91fa9edee158e39cb848428c919deb8d8 working .agents/tests/test_harness_admission.py
+unchanged vs HEAD: .agents/tests/test_harness_admission.py
+preimage 7643f642541fe30776ff4761943d60d35017b3c74860d3b3053ebf07ee5f3b7e blob(HEAD) .agents/tests/test_knowledge_native_enrollment.py
+preimage 4c467ec763be5140fc860756108f37b084eb03b508260982b00110ca0c0ed61a working .agents/tests/test_knowledge_native_enrollment.py
+unchanged vs HEAD: .agents/tests/test_knowledge_native_enrollment.py
+preimage ba524cba6767eeac27b439a9455c1285a03b24a088b0e8ef08ef80b942629439 blob(HEAD) .agents/tests/test_knowledge_native_guard.mjs
+preimage ed2e21b89d317664590bcea20376af475767a9ca955005f523748b2fde9cb930 working .agents/tests/test_knowledge_native_guard.mjs
+unchanged vs HEAD: .agents/tests/test_knowledge_native_guard.mjs
+$ git rm -q -- .agents/tests/test_harness_admission.py .agents/tests/test_knowledge_native_enrollment.py .agents/tests/test_knowledge_native_guard.mjs
+exit=0
+D  .agents/tests/test_harness_admission.py
+D  .agents/tests/test_knowledge_native_enrollment.py
+D  .agents/tests/test_knowledge_native_guard.mjs

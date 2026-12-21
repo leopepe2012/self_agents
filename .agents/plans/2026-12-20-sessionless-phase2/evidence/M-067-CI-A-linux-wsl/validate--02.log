@@ -1,0 +1,55 @@
+# job=validate step=2 name=Validate active v6 contracts and templates
+# run:
+python .agents/scripts/validate_agent_contracts.py
+python .agents/scripts/validate_workflow_contracts.py
+python .agents/scripts/validate_test_scope_selector.py
+python .agents/scripts/validate_runtime_state.py
+python .agents/scripts/audit_runtime_compatibility.py
+python .agents/scripts/check_result_contract.py --validate-registry --root .
+
+# ---
+Agent contract validation passed: 9 canonical roles are aligned across Claude, Codex, and OMP.
+Workflow contract validation passed: 4 workflows have consistent state models, transitions, approvals, and runtime templates.
+cold_read_bytes {"path":"selection","members":[".agents/orchestration/ORCHESTRATOR.md",".agents/orchestration/contracts/PLANNING_CONTRACT.md"],"total":57168,"baseline":64839,"delta":"-7671"}
+cold_read_bytes {"path":"fresh_v6","members":[".agents/orchestration/ORCHESTRATOR.md",".agents/orchestration/contracts/PLANNING_CONTRACT.md",".agents/orchestration/contracts/RUNTIME_CONTRACT.md",".agents/orchestration/contracts/DISPATCH_CONTRACT.md"],"total":213874,"baseline":302221,"delta":"-88347"}
+cold_read_bytes {"path":"pre","members":[".agents/orchestration/ORCHESTRATOR.md",".agents/orchestration/contracts/RUNTIME_CONTRACT.md",".agents/orchestration/contracts/DISPATCH_CONTRACT.md",".agents/orchestration/contracts/TESTING_CONTRACT.md",".agents/orchestration/contracts/RESULT_CONTRACT.md",".agents/orchestration/contracts/TESTING_APPENDIX_PRE.md"],"total":246758,"baseline":344766,"delta":"-98008"}
+cold_read_bytes {"path":"testing","members":[".agents/orchestration/ORCHESTRATOR.md",".agents/orchestration/contracts/RUNTIME_CONTRACT.md",".agents/orchestration/contracts/DISPATCH_CONTRACT.md",".agents/orchestration/contracts/TESTING_CONTRACT.md",".agents/orchestration/contracts/RESULT_CONTRACT.md",".agents/orchestration/contracts/TEST_SCOPE_SELECTOR.md"],"total":251683,"baseline":351053,"delta":"-99370"}
+cold_read_bytes {"path":"review","members":[".agents/orchestration/ORCHESTRATOR.md",".agents/orchestration/contracts/RUNTIME_CONTRACT.md",".agents/orchestration/contracts/RESULT_CONTRACT.md",".agents/orchestration/contracts/ADVISOR_RECONCILIATION.md"],"total":167472,"baseline":261867,"delta":"-94395"}
+Test-scope selector contract validation passed: selector policy, agent handoffs, workflow references, rollout policy, Jev batch wiring, and scoped execution evidence are consistent.
+Runtime-state validation passed: 4 workflow schemas/templates are consistent.
+[PASS] shared/manifest: compatibility manifest schema_version=1
+[PASS] shared/manifest: runtime catalog covers Claude, Codex, and OMP
+[PASS] shared/freshness: runtime capability sources reviewed 83 days ago
+[PASS] claude/hook_wiring: PreToolUse wires boundary and recursion guards
+[PASS] claude/bootstrap_wiring: bootstrap delivery=not_verified; registration=False
+[PASS] claude/hook_contract: agent_type identity
+[PASS] claude/hook_contract: PreToolUse deny output
+[PASS] claude/hook_contract: decision deny
+[PASS] claude/hook_contract: testable evaluate export
+[PASS] claude/child_preflight: spawned-agent gate preflight remains explicit
+[PASS] codex/sandbox_profiles: code_reviewer: read-only
+[PASS] codex/sandbox_profiles: explorer: workspace-write
+[PASS] codex/sandbox_profiles: implementer: workspace-write
+[PASS] codex/sandbox_profiles: planner: workspace-write
+[PASS] codex/sandbox_profiles: req_analyzer: workspace-write
+[PASS] codex/sandbox_profiles: tester: workspace-write
+[PASS] codex/sandbox_profiles: thinker: read-only
+[PASS] codex/sandbox_profiles: uiux_designer: read-only
+[PASS] codex/child_preflight: spawned-agent gate preflight remains explicit
+[PASS] codex/bootstrap_wiring: bootstrap delivery=not_verified; registration=False
+[PASS] omp/bootstrap_wiring: bootstrap delivery=verified; registration=True
+[PASS] omp/project_config: project extension and recursion/agent controls are wired
+[PASS] omp/extension_contract: default-exported extension factory
+[PASS] omp/extension_contract: pre-exec tool_call interception
+[PASS] omp/extension_contract: resolved agent identity
+[PASS] omp/extension_contract: blocking return
+[PASS] omp/child_preflight: child gate preflight remains explicit
+Runtime compatibility audit: PASSED (0 failures, 0 warnings).
+{
+  "registry": {
+    "outcome": "consistent",
+    "errors": []
+  }
+}
+
+# exit=0

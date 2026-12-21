@@ -1,0 +1,409 @@
+diff --git a/.agents/tests/test_knowledge_crash_recovery.py b/.agents/tests/test_knowledge_crash_recovery.py
+index fca9ff0..ad06d8b 100644
+--- a/.agents/tests/test_knowledge_crash_recovery.py
++++ b/.agents/tests/test_knowledge_crash_recovery.py
+@@ -1539,5 +1539,404 @@ class SessionlessCancelRaceTests(unittest.TestCase):
+         self.assertNotIn("pending:" + operation_id, view["blockers"])
+ 
+ 
++# --- Pinned Phase 2 B surface for VP-011 (design 5.3, 6.2b, 6.6, 7). Adjust the names and shapes here only. ---
++# inspect projection keys: "debt" [{receipt_ref, snapshot_oid}], "fences" [{id, resource, reason}],
++# "checkout_drift" [{path, expected_hash, observed_hash}]. Host actions: "successor", "settle-uncertain-effect".
++def _b11_refs(root):
++    """Publication-relevant refs: targets and markers; attempt branches may be retired by cancel."""
++    listing = _git(root, "for-each-ref", "--format=%(refname) %(objectname)")
++    return "\n".join(line for line in listing.splitlines() if "knowledge-attempt/" not in line)
++
++
++def _b11_view_key(case, ctx, key):
++    view = operations.inspect(ctx["root"], ctx["workflow"], host=ctx["host"])
++    if key not in view:
++        case.fail(f"Phase 2 behavior missing: inspect exposes no '{key}' projection")
++    return view[key]
++
++
++def _b11_rendered(ctx):
++    return json.dumps(operations.inspect(ctx["root"], ctx["workflow"], host=ctx["host"]),
++                      sort_keys=True, default=str)
++
++
++def _b11_decision(ctx, text):
++    return _b_decision(ctx["root"], ctx["workflow"], text)
++
++
++def _b11_accepted(case, ctx, name, action, payload, *, revision=None):
++    try:
++        return _submit(ctx["root"], ctx["workflow"], revision or _b_revision(ctx),
++                       f"{ctx['workflow']}:p2-v011-{name}", action, payload)
++    except (operations.OperationError, CheckError) as error:
++        case.fail(f"Phase 2 behavior missing: '{action}' refused with "
++                  f"{getattr(error, 'code', None)}: {error}")
++
++
++def _b11_refused(case, ctx, name, action, payload):
++    before = repository_snapshot(ctx["root"], ctx["state_ref"])
++    with case.assertRaises((operations.OperationError, CheckError)) as caught:
++        _submit(ctx["root"], ctx["workflow"], _b_revision(ctx),
++                f"{ctx['workflow']}:p2-v011-{name}", action, payload)
++    if "supported action" in str(caught.exception):
++        case.fail(f"Phase 2 behavior missing: '{action}' is not a host action: {caught.exception}")
++    case.assertEqual(repository_snapshot(ctx["root"], ctx["state_ref"]), before,
++                     f"{name}: a refused action must not mutate state, Git or the worktree")
++
++
++def _b11_replay_stable(case, ctx, name, action, payload, revision):
++    before = repository_snapshot(ctx["root"], ctx["state_ref"])
++    replay = _submit(ctx["root"], ctx["workflow"], revision,
++                     f"{ctx['workflow']}:p2-v011-{name}", action, payload)
++    case.assertEqual(replay["status"], "committed", f"{name}: replay returns the recorded receipt")
++    case.assertEqual(repository_snapshot(ctx["root"], ctx["state_ref"]), before,
++                     f"{name}: replay must not add a second effect")
++
++
++def _b11_publisher_exited():
++    """The recorded publisher host is gone (exact PID and start time) and nothing descends from it."""
++    import contextlib
++    import knowledge_process as process
++    stack = contextlib.ExitStack()
++    stack.enter_context(patch.object(process, "liveness", return_value={"status": "exited", "pid_reused": False}))
++    stack.enter_context(patch.object(process, "scan_descendants",
++                                     return_value={"status": "not_detected", "matches": []}))
++    return stack
++
++
++def _b11_corrupt_marker(root, marker, parent_oid):
++    tree = _git(root, "rev-parse", parent_oid + "^{tree}")
++    other = _git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
++                 "commit-tree", tree, "-p", parent_oid, "-m", "marker no longer matches the reservation")
++    _git(root, "update-ref", marker, other)
++    return other
++
++
++def _b11_retained_snapshot(case):
++    """Real terminal attempt whose snapshot persisted but whose attempt CAS never ran (as test_crash_after_snapshot)."""
++    ctx = _terminal_attempt_fixture(case)
++    root, workflow, attempt_id = ctx["root"], ctx["workflow"], ctx["attempt_id"]
++    with patch.object(operations, "_commit", side_effect=CrashInjected("before attempt settlement CAS")):
++        with case.assertRaises(CrashInjected):
++            _native(root, workflow, attempt_id, ctx["event"])
++    writer_state = _writer_snapshot_state(root, attempt_id)
++    frozen = json.loads(writer_state.read_text(encoding="utf-8"))["snapshot"]
++    ctx.update(frozen=frozen, marker="refs/knowledge-integrations/" + writer_state.stem)
++    case.assertEqual(_git(root, "rev-parse", frozen["target_ref"]), frozen["base_oid"],
++                     "precondition: the target ref has not moved before reconcile")
++    case.assertEqual(_git_code(root, "rev-parse", "--verify", "--quiet", ctx["marker"]), 1,
++                     "precondition: no integration marker exists before reconcile")
++    ctx["payload"] = {"attempt_id": attempt_id, "oid": frozen["oid"],
++                      "expected_old_oid": frozen["base_oid"], "decision": "integrate"}
++    return ctx
++
++
++def _b11_integrate_crash(case, window):
++    """Crash the real integrate publication at before_cas | after_cas | after_sync (checkout synced, state CAS lost)."""
++    ctx = _b11_retained_snapshot(case)
++    root, workflow, frozen = ctx["root"], ctx["workflow"], ctx["frozen"]
++    operation_id = f"{workflow}:p2-v011-integrate-{window}"
++    fired = []
++    real_git, real_settle = snapshot._git, snapshot._settle
++
++    def crashing_git(git_root, *args, **kwargs):
++        if window != "after_sync" and not fired and args[:1] == ("update-ref",) \
++                and "--stdin" in args and kwargs.get("data"):
++            fired.append(window)
++            if window == "before_cas":
++                raise CrashInjected("before the Git CAS")
++            real_git(git_root, *args, **kwargs)
++            raise CrashInjected("after the Git CAS, before checkout sync")
++        return real_git(git_root, *args, **kwargs)
++
++    def crashing_settle(*args, **kwargs):
++        real_settle(*args, **kwargs)
++        if window == "after_sync":
++            fired.append(window)
++            raise CrashInjected("after checkout sync, before the state CAS")
++
++    view = operations.inspect(root, workflow, host=ctx["host"])
++    with patch.object(snapshot, "_git", crashing_git), patch.object(snapshot, "_settle", crashing_settle):
++        with case.assertRaises(CrashInjected):
++            _submit(root, workflow, view["revision"], operation_id, "reconcile-snapshot", ctx["payload"])
++    case.assertEqual(fired, [window], "precondition: the crash fired at the named window")
++    target = _git(root, "rev-parse", frozen["target_ref"])
++    if window == "before_cas":
++        case.assertEqual(target, frozen["base_oid"], "precondition: before the CAS the ref has not moved")
++        case.assertEqual(_git_code(root, "rev-parse", "--verify", "--quiet", ctx["marker"]), 1,
++                         "precondition: before the CAS there is no marker")
++    else:
++        case.assertEqual(target, frozen["oid"], "precondition: the CAS moved the target ref")
++        case.assertEqual(_git(root, "rev-parse", ctx["marker"]), frozen["oid"],
++                         "precondition: the marker transaction recorded the OID")
++        expected = b"terminal implementation\n" if window == "after_sync" else ctx["target_before"]
++        case.assertEqual(_path_bytes(ctx["target_path"]), expected,
++                         "precondition: checkout is synced only in the after_sync window")
++    pending = operations.operation(root, operation_id, host=ctx["host"])
++    case.assertEqual(pending["status"], "pending", "precondition: the reservation is journaled and pending")
++    head = _b_state(ctx)["operation_head"]
++    record = json.loads((root / head["ref"]).read_bytes())
++    case.assertEqual(record["status"], "pending", "precondition: the state head is the pending reservation")
++    case.assertEqual(record["request"]["operation_id"], operation_id)
++    ctx.update(operation_id=operation_id, reservation=head)
++    return ctx
++
++
++class SessionlessGitCrashWindowTests(unittest.TestCase):
++    """Phase 2 PRE (VP-011, REQ-006/007): a host crash around a Git publication is settled from marker and ref
++    proof by cancel. Proven absent cancels the reservation; proven effect is recorded once with its actual OID
++    (integrate debt, revert settlement, plan committed without approval); changed checkout bytes survive with
++    checkout_drift and a fence; an unprovable effect is never cancelled and needs settle-uncertain-effect. The
++    Git effect is never run a second time."""
++
++    def test_p2_v011_integrate_crash_before_ref_cas_cancels_reservation_without_git_effect(self):
++        ctx = _b11_integrate_crash(self, "before_cas")
++        root, workflow = ctx["root"], ctx["workflow"]
++        refs, delivery = _b11_refs(root), _b_delivery_refs(root, ctx["state_ref"])
++        revision = _b_revision(ctx)
++        result = _b_cancel(self, ctx, "integrate-before-cas", revision=revision)
++        self.assertEqual(result["status"], "committed")
++        self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
++        self.assertEqual(_b11_refs(root), refs, "a proven-absent reservation is cancelled, Git never runs")
++        self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery)
++        self.assertEqual(_git(root, "rev-parse", ctx["frozen"]["target_ref"]), ctx["frozen"]["base_oid"])
++        self.assertEqual(_git_code(root, "rev-parse", "--verify", "--quiet", ctx["marker"]), 1)
++        self.assertNotIn("pending:" + ctx["operation_id"],
++                         operations.inspect(root, workflow, host=ctx["host"])["blockers"])
++        self.assertNotEqual(_b_attempt_record(ctx, ctx["attempt_id"])["status"], "integrated")
++        before = repository_snapshot(root, ctx["state_ref"])
++        replay = _submit(root, workflow, revision, f"{workflow}:p2-v010-integrate-before-cas", "cancel",
++                         _b_cancel_payload(ctx))
++        self.assertEqual(replay["status"], "committed")
++        self.assertEqual(repository_snapshot(root, ctx["state_ref"]), before)
++
++    def test_p2_v011_integrate_crash_after_checkout_sync_records_actual_oid_once_as_debt(self):
++        ctx = _b11_integrate_crash(self, "after_sync")
++        root, workflow, frozen = ctx["root"], ctx["workflow"], ctx["frozen"]
++        refs, delivery = _b11_refs(root), _b_delivery_refs(root, ctx["state_ref"])
++        revision = _b_revision(ctx)
++        result = _b_cancel(self, ctx, "integrate-after-sync", revision=revision)
++        self.assertEqual(result["status"], "committed")
++        self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
++        self.assertEqual(_b11_refs(root), refs, "the actual effect is recorded; no second Git effect")
++        self.assertEqual(_git(root, "rev-parse", frozen["target_ref"]), frozen["oid"])
++        self.assertEqual(_git(root, "rev-parse", ctx["marker"]), frozen["oid"])
++        self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery)
++        self.assertEqual(_path_bytes(ctx["target_path"]), b"terminal implementation\n")
++        debt = _b11_view_key(self, ctx, "debt")
++        self.assertEqual([entry["snapshot_oid"] for entry in debt], [frozen["oid"]],
++                         "the integrate effect is recorded exactly once as debt of an undelivered receipt")
++        self.assertNotIn("pending:" + ctx["operation_id"],
++                         operations.inspect(root, workflow, host=ctx["host"])["blockers"])
++        before = repository_snapshot(root, ctx["state_ref"])
++        replay = _submit(root, workflow, revision, f"{workflow}:p2-v010-integrate-after-sync", "cancel",
++                         _b_cancel_payload(ctx))
++        self.assertEqual(replay["status"], "committed")
++        self.assertEqual(repository_snapshot(root, ctx["state_ref"]), before)
++        self.assertEqual(len(_b11_view_key(self, ctx, "debt")), 1)
++
++    def test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift(self):
++        drift_bytes = b"user edit after the host crash\n"
++        for window, kind in (("after_sync", "worktree"), ("after_sync", "index"), ("after_cas", "worktree")):
++            with self.subTest(window=window, kind=kind):
++                ctx = _b11_integrate_crash(self, window)
++                root, frozen, allowed = ctx["root"], ctx["frozen"], ctx["allowed_path"]
++                ctx["target_path"].write_bytes(drift_bytes)
++                if kind == "index":
++                    _git(root, "add", "--", allowed)
++                refs, delivery = _b11_refs(root), _b_delivery_refs(root, ctx["state_ref"])
++                result = _b_cancel(self, ctx, f"integrate-drift-{window}-{kind}")
++                self.assertEqual(result["status"], "committed")
++                self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
++                self.assertEqual(_b11_refs(root), refs, "drift never causes a second Git effect")
++                self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery)
++                self.assertEqual(ctx["target_path"].read_bytes(), drift_bytes, "drifted bytes are never overwritten")
++                if kind == "index":
++                    self.assertEqual(_git_bytes(root, "show", ":" + allowed), drift_bytes)
++                self.assertIn(allowed, [item["path"] for item in _b11_view_key(self, ctx, "checkout_drift")])
++                self.assertTrue(
++                    any(item.get("reason") == "checkout_drift" and item.get("resource") == allowed
++                        for item in _b11_view_key(self, ctx, "fences")),
++                    "the drifted path must be fenced with cause checkout_drift")
++                self.assertEqual([entry["snapshot_oid"] for entry in _b11_view_key(self, ctx, "debt")],
++                                 [frozen["oid"]], "the actual effect is recorded once")
++
++    def test_p2_v011_plan_crash_after_ref_cas_records_effect_once_without_approval_or_second_effect(self):
++        fx = _plan_review_fixture(self)
++        root, workflow = fx["root"], fx["workflow"]
++        candidate, operation_id, _, _ = PlanPublicationRecoveryTests._crash_after_ref_transaction(self, fx)
++        intent = operations.operation(root, operation_id, host=fx["host"])["result"]["plan_publication"]
++        published = _git(root, "rev-parse", fx["target_ref"])
++        self.assertEqual(published, intent["oid"], "precondition: the plan ref transaction ran")
++        refs, delivery = _b11_refs(root), _b_delivery_refs(root, fx["state_ref"])
++        revision = _b_revision(fx)
++        result = _b_cancel(self, fx, "plan-after-cas", revision=revision)
++        self.assertEqual(result["status"], "committed")
++        self.assertEqual(_b_state(fx)["current_state"], "CANCELLED")
++        self.assertEqual(_b11_refs(root), refs, "the plan effect is recorded from the marker, never re-run")
++        self.assertEqual(_git(root, "rev-parse", intent["marker"]), published)
++        self.assertEqual(_b_delivery_refs(root, fx["state_ref"]), delivery)
++        self.assertEqual((root / fx["dirty_rel"]).read_bytes(), fx["dirty_bytes"])
++        self.assertNotEqual(_b_state(fx)["approval"].get("status"), "approved")
++        rendered = _b11_rendered(fx)
++        self.assertIn(published, rendered)
++        self.assertNotIn("pending:" + operation_id,
++                         operations.inspect(root, workflow, host=fx["host"])["blockers"])
++        before = repository_snapshot(root, fx["state_ref"])
++        replay = _submit(root, workflow, revision, f"{workflow}:p2-v010-plan-after-cas", "cancel",
++                         _b_cancel_payload(fx))
++        self.assertEqual(replay["status"], "committed")
++        self.assertEqual(repository_snapshot(root, fx["state_ref"]), before)
++        # The original recovery path can no longer publish a second time after cancel.
++        _b11_refused(self, fx, "late-plan-recovery", "ordinary-publish", {"candidate": candidate})
++        self.assertEqual(_b11_refs(root), refs)
++
++    def test_p2_v011_unprovable_plan_marker_is_fenced_not_cancelled_and_settles_only_after_publisher_exit(self):
++        fx = _plan_review_fixture(self)
++        root = fx["root"]
++        _, operation_id, _, _ = PlanPublicationRecoveryTests._crash_after_ref_transaction(self, fx)
++        intent = operations.operation(root, operation_id, host=fx["host"])["result"]["plan_publication"]
++        reservation = _b_state(fx)["operation_head"]
++        self.assertEqual(json.loads((root / reservation["ref"]).read_bytes())["status"], "pending",
++                         "precondition: the reservation is the pending state head")
++        _b11_corrupt_marker(root, intent["marker"], intent["oid"])
++        refs, delivery = _b11_refs(root), _b_delivery_refs(root, fx["state_ref"])
++        result = _b_cancel(self, fx, "plan-uncertain")
++        self.assertEqual(result["status"], "committed")
++        self.assertEqual(_b_state(fx)["current_state"], "CANCELLED")
++        self.assertEqual(_b11_refs(root), refs, "an unprovable effect is never re-run, nor treated as absent")
++        self.assertEqual(_b_delivery_refs(root, fx["state_ref"]), delivery)
++        self.assertNotEqual(_b_state(fx)["approval"].get("status"), "approved")
++        fences = _b11_view_key(self, fx, "fences")
++        self.assertTrue(set(fx["plan_paths"]) <= {item.get("resource") for item in fences},
++                        "every known plan path is fenced")
++        self.assertIn(operation_id, _b11_rendered(fx), "the unprovable reservation stays open")
++        decision = _b11_decision(fx, "accept the current ref and plan bytes as the baseline")
++        payload = {"reservation_ref": reservation, "user_decision_ref": decision}
++        _b11_refused(self, fx, "settle-no-decision", "settle-uncertain-effect", {"reservation_ref": reservation})
++        _b11_refused(self, fx, "settle-live-publisher", "settle-uncertain-effect", payload)
++        revision = _b_revision(fx)
++        with _b11_publisher_exited():
++            settled = _b11_accepted(self, fx, "settle-uncertain", "settle-uncertain-effect", payload,
++                                    revision=revision)
++        self.assertEqual(settled["status"], "committed")
++        self.assertIn("settled_uncertain", _b11_rendered(fx))
++        self.assertEqual(_b11_refs(root), refs, "settling never runs Git")
++        self.assertEqual(_b_delivery_refs(root, fx["state_ref"]), delivery)
++        self.assertNotEqual(_b_state(fx)["approval"].get("status"), "approved")
++        self.assertTrue({item["id"] for item in fences}
++                        <= {item["id"] for item in _b11_view_key(self, fx, "fences")},
++                        "settling does not release any other fence obligation")
++        with _b11_publisher_exited():
++            _b11_replay_stable(self, fx, "settle-uncertain", "settle-uncertain-effect", payload, revision)
++
++    def test_p2_v011_unprovable_integrate_settles_uncertain_then_accept_as_is_closes_debt_without_git(self):
++        ctx = _b11_integrate_crash(self, "after_sync")
++        root, frozen = ctx["root"], ctx["frozen"]
++        _b11_corrupt_marker(root, ctx["marker"], frozen["oid"])
++        refs, delivery = _b11_refs(root), _b_delivery_refs(root, ctx["state_ref"])
++        result = _b_cancel(self, ctx, "integrate-uncertain")
++        self.assertEqual(result["status"], "committed")
++        self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
++        self.assertEqual(_b11_refs(root), refs)
++        self.assertEqual(_git(root, "rev-parse", frozen["target_ref"]), frozen["oid"])
++        self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery)
++        fenced, _ = _b_has_fence(ctx)
++        self.assertTrue(fenced, "known paths of an unprovable effect are fenced")
++        self.assertIn(ctx["operation_id"], _b11_rendered(ctx), "the unprovable reservation stays open")
++        decision = _b11_decision(ctx, "accept the current ref and path bytes as the baseline")
++        payload = {"reservation_ref": ctx["reservation"], "user_decision_ref": decision}
++        _b11_refused(self, ctx, "settle-no-decision", "settle-uncertain-effect",
++                     {"reservation_ref": ctx["reservation"]})
++        _b11_refused(self, ctx, "settle-live-publisher", "settle-uncertain-effect", payload)
++        with _b11_publisher_exited():
++            settled = _b11_accepted(self, ctx, "settle-uncertain", "settle-uncertain-effect", payload)
++        self.assertEqual(settled["status"], "committed")
++        rendered = _b11_rendered(ctx)
++        self.assertIn("settled_uncertain", rendered)
++        self.assertIn("uncertain", rendered)
++        self.assertEqual(_b11_refs(root), refs, "settling never runs Git")
++        self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery, "settling creates no delivery")
++        debt = _b11_view_key(self, ctx, "debt")
++        self.assertEqual(len(debt), 1, "the uncertain receipt still owes its debt")
++        receipt = debt[0]["receipt_ref"]
++        for kind in ("revert", "invalidate"):
++            _b11_refused(self, ctx, f"terminal-{kind}", "successor", {
++                "kind": kind, "target": receipt, "reason": "terminal workflows cannot rewrite delivery",
++                "user_decision_ref": _b11_decision(ctx, f"{kind} the uncertain receipt")})
++        accept = {"kind": "accept-as-is", "target": receipt, "reason": "keep the verified baseline",
++                  "user_decision_ref": _b11_decision(ctx, "keep this receipt as is")}
++        revision = _b_revision(ctx)
++        accepted = _b11_accepted(self, ctx, "accept-as-is", "successor", accept, revision=revision)
++        self.assertEqual(accepted["status"], "committed")
++        self.assertEqual(_b11_view_key(self, ctx, "debt"), [], "accept-as-is settles the debt")
++        self.assertIn("kept_as_is", _b11_rendered(ctx))
++        self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
++        self.assertEqual(_b11_refs(root), refs)
++        self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery)
++        _b11_replay_stable(self, ctx, "accept-as-is", "successor", accept, revision)
++
++    def test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done(self):
++        for window in ("before_cas", "after_cas"):
++            with self.subTest(window=window):
++                ctx = _b11_retained_snapshot(self)
++                root, workflow, frozen = ctx["root"], ctx["workflow"], ctx["frozen"]
++                view = operations.inspect(root, workflow, host=ctx["host"])
++                integrated = _submit(root, workflow, view["revision"], f"{workflow}:p2-v011-integrate",
++                                     "reconcile-snapshot", ctx["payload"])
++                self.assertEqual(integrated["result"]["disposition"], "integrated",
++                                 "precondition: the receipt exists before the revert")
++                self.assertEqual(_git(root, "rev-parse", frozen["target_ref"]), frozen["oid"])
++                receipt = _b11_view_key(self, ctx, "debt")[0]["receipt_ref"]
++                refs_integrated = _b11_refs(root)
++                fired = []
++                real_git = snapshot._git
++
++                def crashing_git(git_root, *args, **kwargs):
++                    if not fired and args[:1] == ("update-ref",) and "--stdin" in args and kwargs.get("data"):
++                        fired.append(window)
++                        if window == "before_cas":
++                            raise CrashInjected("before the revert Git CAS")
++                        real_git(git_root, *args, **kwargs)
++                        raise CrashInjected("after the revert Git CAS")
++                    return real_git(git_root, *args, **kwargs)
++
++                payload = {"kind": "revert", "target": receipt, "reason": "undo the integrated delta",
++                           "user_decision_ref": _b11_decision(ctx, "revert the integrated receipt")}
++                with patch.object(snapshot, "_git", crashing_git):
++                    try:
++                        _submit(root, workflow, _b_revision(ctx), f"{workflow}:p2-v011-revert-{window}",
++                                "successor", payload)
++                    except CrashInjected:
++                        pass
++                    except (operations.OperationError, CheckError) as error:
++                        self.fail(f"Phase 2 behavior missing: 'successor' revert refused with "
++                                  f"{getattr(error, 'code', None)}: {error}")
++                    else:
++                        self.fail("Phase 2 behavior missing: revert did not publish through the shared "
++                                  "reserve/Git-transaction path")
++                self.assertEqual(fired, [window])
++                refs_crash = _b11_refs(root)
++                target = _git(root, "rev-parse", frozen["target_ref"])
++                if window == "before_cas":
++                    self.assertEqual(refs_crash, refs_integrated)
++                else:
++                    self.assertNotEqual(target, frozen["oid"], "the revert CAS moved the target ref")
++                delivery = _b_delivery_refs(root, ctx["state_ref"])
++                result = _b_cancel(self, ctx, f"revert-{window}")
++                self.assertEqual(result["status"], "committed")
++                self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
++                self.assertEqual(_b11_refs(root), refs_crash, "cancel never runs the revert a second time")
++                self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery)
++                debt = _b11_view_key(self, ctx, "debt")
++                if window == "before_cas":
++                    self.assertEqual(len(debt), 1, "a cancelled revert reservation leaves the receipt debt open")
++                    self.assertEqual(_git(root, "rev-parse", frozen["target_ref"]), frozen["oid"])
++                else:
++                    self.assertEqual(debt, [], "the actual revert is recorded once as the reverted settlement")
++                    self.assertIn("reverted", _b11_rendered(ctx))
++                    self.assertEqual(_git(root, "rev-parse", frozen["target_ref"]), target)
++
++
+ if __name__ == "__main__":
+     unittest.main()

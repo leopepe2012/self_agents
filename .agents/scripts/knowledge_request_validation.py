@@ -6,12 +6,40 @@ from check_knowledge_targets import CheckError, digest_bytes, evidence_bytes
 # Public activation operations. Recovery removes the exact old lock under
 # its OS guard before the operation receipt gets its own state CAS.
 PUBLISH_OPERATIONS=(
-    "amend-staging-schedule","correction-arm","correction-claim","correction-commit","uncorrectable",
-    "extend-retry-budget","record-correction-decision","replace-decision","index-result","finalize-return",
-    "record-indexed-hold","record-finalization-hold","request-stop","redeliver","reject-return",
+    "amend-staging-schedule","finalize-return","record-indexed-hold","record-finalization-hold","request-stop",
     "bind","arm","commit","review-arm","review-commit","no-start","interrupted","record-partial",
     "recover-parent","recover-writer","recover-lease","recover-lock","recover-orphan-arm","claim","complete",
+    "grant-attempt","non-delivery","successor",
 )
+# Every host submit action (CR-001): its request carries exactly the declared fields, so an
+# unknown field is refused before any lookup or write and never reaches the publication log.
+EXACT_OPERATIONS=frozenset(PUBLISH_OPERATIONS)|{"bootstrap-publish","ordinary-publish","transition-publish",
+                                                "reconcile-snapshot","cancel","release-fence","settle-uncertain-effect"}
+# Declared optional fields of those actions (keyed like `fields`); their shape is checked below.
+_OPTIONAL={"core-arm":{"reason_ref","debt_refs","consent"},"core-review-arm":{"reason_ref"},
+           "core-commit":{"context_observation"},"core-review-commit":{"context_observation","review_report"},
+           "bind":{"revision_decision"},"transition-publish":{"completion"},"interrupted":{"consent"},
+           "finalize-return":{"acceptance","review_report"}}
+# Command (3), design §5.1: every correction kind shares one payload and one validation.
+SUCCESSOR_KINDS=("invalidate","revert","accept-as-is")
+
+
+def successor_target(value):
+    """One internal target form `{kind, ref}` for a validated `successor` target.
+
+    The bare string is shorthand for an integration receipt ID; the typed object names
+    any other head kind explicitly, its `ref` an ID or an evidence pointer `{ref, sha256}`.
+    Whether the kind may be corrected, and with which ref form, is the handler's check.
+    """
+    if isinstance(value,str):
+        return {"kind":"receipt","ref":value}
+    return {"kind":value["kind"],"ref":copy.deepcopy(value["ref"])}
+
+
+def _is_pointer(value):
+    return (isinstance(value,dict) and set(value)=={"ref","sha256"}
+            and isinstance(value["ref"],str) and bool(value["ref"].strip())
+            and isinstance(value["sha256"],str) and bool(re.fullmatch(r"[0-9a-f]{64}",value["sha256"])))
 
 
 def validate_request(operation,request):
@@ -23,23 +51,7 @@ def validate_request(operation,request):
         "activation-plan":{"scope_check":"EvidencePointer"},
         "activation-intent":{"plan_check":"EvidencePointer","baseline":"EvidencePointer"},
         "core-admission-refusal":{"dispatch":"EvidencePointer","allowed_paths":"path list"},
-        "core-correction-prepare":{"context_observation":"EvidencePointer","dispatch":"EvidencePointer"},
-        "core-correction-resolve":{},
-        "core-uncorrectable":{"reason":"nonblank string"},
-        "correction-arm":{"boundary":"EvidencePointer"},
-        "correction-claim":{"boundary":"EvidencePointer","claim":"EvidencePointer"},
-        "correction-commit":{"resolution":"EvidencePointer"},
-        "uncorrectable":{"reason":"nonblank string","resolution":"EvidencePointer"},
-        "core-reject-return":{"raw_return":"EvidencePointer","ordinary_evidence":"EvidencePointer","checker":"EvidencePointer",
-                              "correction_unavailable_reason":"nonblank string"},
-        "reject-return":{"raw_return":"EvidencePointer","ordinary_evidence":"EvidencePointer","checker":"EvidencePointer",
-                         "correction_unavailable_reason":"nonblank string","diagnostic":"EvidencePointer","resolution":"EvidencePointer"},
-        "extend-retry-budget":{"extension":"EvidencePointer"},
-        "record-correction-decision":{"decision":"EvidencePointer"},
-        "replace-decision":{"replacement":"EvidencePointer"},
         "amend-staging-schedule":{"amendment":"EvidencePointer"},
-        "redeliver":{"report":"EvidencePointer","supersedes":"EvidencePointer","correction_reason":"nonblank string"},
-        "index-result":{"return":"EvidencePointer","acceptance":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
         "finalize-return":{"boundary":"EvidencePointer","return":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
         "record-indexed-hold":{"boundary":"EvidencePointer","reason":"nonblank string"},
         "record-finalization-hold":{"boundary":"EvidencePointer","reason":"nonblank string"},
@@ -68,12 +80,20 @@ def validate_request(operation,request):
         "recover-writer":{"diagnostic":"EvidencePointer"},
         "recover-lock":{"diagnostic":"EvidencePointer"},
         "recover-orphan-arm":{"diagnostic":"EvidencePointer"},
+        "grant-attempt":{"work_id":"work identity","user_decision_ref":"EvidencePointer"},
+        "non-delivery":{"attempt_id":"nonblank string","reason_ref":"EvidencePointer"},
+        "successor":{"kind":"successor kind","target":"successor target","reason":"nonblank string",
+                     "user_decision_ref":"EvidencePointer"},
+        "cancel":{"user_decision_ref":"EvidencePointer"},
+        "release-fence":{"id":"nonblank string","proof_ref":"EvidencePointer"},
+        "settle-uncertain-effect":{"reservation_ref":"EvidencePointer","user_decision_ref":"EvidencePointer"},
     }
     aliases={"arm":"core-arm","review-arm":"core-review-arm","commit":"core-commit",
              "review-commit":"core-review-commit"}
     # Read-only recovery proposals may generate rather than consume a
     # diagnostic; the existing guards retain conditional requirements.
-    fields=fields.get(aliases.get(operation,operation),{})
+    declared=aliases.get(operation,operation)
+    fields=fields.get(declared,{})
 
     def reject(code,field,expected,hint):
         error=CheckError(code,f"{operation}: {field} requires {expected}","$."+field)
@@ -88,54 +108,75 @@ def validate_request(operation,request):
         reject("request_field_invalid","request","boundary and reason only","inspect_operation_request")
     if operation=="finalize-return":
         required={"boundary","return","ordinary_evidence"}
-        optional={"acceptance","review_report","context_observation"}
+        optional={"acceptance","review_report"}
         if not required<=set(request) or set(request)-required-optional:
-            reject("request_field_invalid","request","boundary, return, ordinary_evidence and optional original acceptance/review report/context observation only","inspect_operation_request")
+            reject("request_field_invalid","request","boundary, return, ordinary_evidence and optional original acceptance/review report only","inspect_operation_request")
         fields={**fields,**{key:"EvidencePointer" for key in optional if key in request}}
     if operation=="interrupted":
         if set(request)!={"attempt_id","consent"}:
             reject("request_field_invalid","request","attempt_id and consent only","inspect_operation_request")
         if request["consent"] is not None:
             fields={**fields,"consent":"EvidencePointer"}
-    if operation=="reconcile-snapshot" and request.get("decision")=="reject" and "return_unavailable_reason" in request:
-        fields={**fields,"return_unavailable_reason":"nonblank string"}
     if operation=="reconcile-snapshot" and (set(request)!=set(fields) or request.get("decision") not in ("integrate","reject")):
         reject("request_field_invalid","request","exact snapshot and disposition","inspect_operation_request")
-    if operation in ("claim","correction-claim","bootstrap-publish","ordinary-publish") and set(request)!=set(fields):
+    # Exact fields: an unknown key such as a `replace` request is refused, never ignored.
+    if operation in ("claim","bootstrap-publish","ordinary-publish","grant-attempt","non-delivery","successor","cancel") and set(request)!=set(fields):
         reject("request_field_invalid","request","exact operation fields","inspect_operation_request")
     if operation=="transition-publish":
+        # Only the user-consented host `cancel` action reaches CANCELLED.
+        if request.get("target")=="CANCELLED":
+            reject("request_field_invalid","target","a target other than CANCELLED; use the host cancel action",
+                   "use_host_cancel_action")
         if request.get("target")=="COMPLETED":
             fields={**fields,"completion":"EvidencePointer"}
         elif "completion" in request:
             reject("request_field_invalid","completion","absent outside COMPLETED","remove_misplaced_completion")
-    if operation in ("reject-return","core-reject-return") and "candidate" in request:
-        fields={**fields,"candidate":"EvidencePointer"}
-    if operation=="core-interrupted" and "infrastructure_evidence" in request:
-        fields={**fields,"infrastructure_evidence":"EvidencePointer"}
+    if operation in EXACT_OPERATIONS:
+        unknown=sorted(set(request)-set(fields)-_OPTIONAL.get(declared,set()))
+        if unknown:
+            reject("request_field_invalid",unknown[0],"absent: not a declared "+operation+" field","remove_undeclared_request_field")
+        if declared in ("core-commit","core-review-commit"):
+            fields={**fields,**{key:"EvidencePointer" for key in ("context_observation","review_report") if key in request}}
+        if operation=="bind" and "revision_decision" in request:
+            fields={**fields,"revision_decision":"EvidencePointer"}
     if operation=="core-interrupted" and "retained_disposition" in request:
         fields={**fields,"retained_disposition":"EvidencePointer"}
-    if operation=="core-interrupted" and "return_unavailable_reason" in request:
-        fields={**fields,"return_unavailable_reason":"nonblank string"}
     if operation=="amend-staging-schedule" and set(request)-{"amendment"}:
         reject("request_field_invalid","request","amendment only","remove_extra_schedule_fields")
     if operation=="activation-plan" and "verification_revision" in request:
         fields={**fields,"verification_revision":"EvidencePointer"}
-    if operation in ("core-prepare","core-review-prepare") and "targeted_roots" in request:
-        fields={**fields,"targeted_roots":"root ID list"}
+    # Optional decision that a proven no-start cause was handled (design 4.2, pre-start).
+    if aliases.get(operation,operation) in ("core-prepare","core-review-prepare","core-arm","core-review-arm") and "reason_ref" in request:
+        fields={**fields,"reason_ref":"EvidencePointer"}
+    # Remediation (design §4.4): open debt receipts and the user's fresh decision, always together.
+    if aliases.get(operation,operation)=="core-arm" and ("debt_refs" in request or "consent" in request):
+        fields={**fields,"debt_refs":"receipt ID list","consent":"EvidencePointer"}
     for field,expected in fields.items():
         hint="generate_completion_receipt" if field=="completion" else "supply_required_request_field"
         if field not in request:
             reject("request_field_required",field,expected,hint)
         value=request[field]
         if expected=="EvidencePointer":
-            valid=(isinstance(value,dict) and set(value)=={"ref","sha256"}
-                   and isinstance(value["ref"],str) and bool(value["ref"].strip())
-                   and isinstance(value["sha256"],str) and bool(re.fullmatch(r"[0-9a-f]{64}",value["sha256"])))
+            valid=_is_pointer(value)
         elif expected=="path list":
             valid=isinstance(value,list) and all(isinstance(x,str) and x.strip() for x in value)
-        elif expected=="root ID list":
-            valid=(isinstance(value,list) and all(isinstance(x,str) and x.strip() for x in value)
-                   and value==sorted(set(value)))
+        elif expected=="work identity":
+            # [workflow_id, role, phase, unit_id|null, generation], as inspect exposes it.
+            valid=(isinstance(value,list) and len(value)==5
+                   and all(isinstance(x,str) and x.strip() for x in value[:3])
+                   and (value[3] is None or (isinstance(value[3],str) and bool(value[3].strip())))
+                   and type(value[4]) is int and value[4]>=1)
+        elif expected=="receipt ID list":
+            valid=(isinstance(value,list) and bool(value)
+                   and all(isinstance(x,str) and x.strip() for x in value) and len(set(value))==len(value))
+        elif expected=="successor kind":
+            valid=value in SUCCESSOR_KINDS
+        elif expected=="successor target":
+            # A receipt ID, or the typed head `{kind, ref}` whose ref is an ID or an evidence pointer.
+            valid=(isinstance(value,str) and bool(value.strip())) or (
+                isinstance(value,dict) and set(value)=={"kind","ref"}
+                and isinstance(value["kind"],str) and bool(value["kind"].strip())
+                and ((isinstance(value["ref"],str) and bool(value["ref"].strip())) or _is_pointer(value["ref"])))
         else:
             valid=isinstance(value,str) and bool(value.strip())
         if not valid:

@@ -1,0 +1,44 @@
+# job=unit step=35 name=Test context handoff acceptance helper
+# run:
+python -m unittest discover -s .agents/tests -p "test_accept_context_handoff.py" -v
+# ---
+setUpClass (test_accept_context_handoff.AcceptHandoffIntakeFailureTests) ... ERROR
+setUpClass (test_accept_context_handoff.AcceptHandoffMalformedInputTests) ... ERROR
+setUpClass (test_accept_context_handoff.AcceptHandoffSuccessTests) ... ERROR
+
+======================================================================
+ERROR: setUpClass (test_accept_context_handoff.AcceptHandoffIntakeFailureTests)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\tmp\p2\ci-A\.agents\tests\test_accept_context_handoff.py", line 63, in setUpClass
+    target.parent.mkdir(parents=True)
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\pathlib.py", line 1311, in mkdir
+    os.mkdir(self, mode)
+FileExistsError: [WinError 183] Cannot create a file when that file already exists: 'C:\\Users\\leope\\AppData\\Local\\Temp\\tmp07l_61gu\\ws\\.agents'
+
+======================================================================
+ERROR: setUpClass (test_accept_context_handoff.AcceptHandoffMalformedInputTests)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\tmp\p2\ci-A\.agents\tests\test_accept_context_handoff.py", line 63, in setUpClass
+    target.parent.mkdir(parents=True)
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\pathlib.py", line 1311, in mkdir
+    os.mkdir(self, mode)
+FileExistsError: [WinError 183] Cannot create a file when that file already exists: 'C:\\Users\\leope\\AppData\\Local\\Temp\\tmpkuvnglnp\\ws\\.agents'
+
+======================================================================
+ERROR: setUpClass (test_accept_context_handoff.AcceptHandoffSuccessTests)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "F:\tmp\p2\ci-A\.agents\tests\test_accept_context_handoff.py", line 63, in setUpClass
+    target.parent.mkdir(parents=True)
+  File "C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0\Lib\pathlib.py", line 1311, in mkdir
+    os.mkdir(self, mode)
+FileExistsError: [WinError 183] Cannot create a file when that file already exists: 'C:\\Users\\leope\\AppData\\Local\\Temp\\tmphsd73mgl\\ws\\.agents'
+
+----------------------------------------------------------------------
+Ran 0 tests in 0.496s
+
+FAILED (errors=3)
+
+# exit=5

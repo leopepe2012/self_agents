@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import cp from 'node:child_process';
+import readline from 'node:readline';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -184,58 +185,6 @@ function testingArmedSource(t, phase = 'TESTING', legacyV1 = false) {
   }
   return testingCache.captures.get(key);
 }
-const sNativeCache = new Map();
-after(() => { for (const item of sNativeCache.values()) removeFixtureRoot(item.base); });
-function sArmedSource(t, kind = 'pre', name = 's_armed_implementation') {
-  if (!sNativeCache.has(kind)) {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), 's-native-'));
-    const output = execFileSync(g1Python, ['-B', g1Driver, 's-native-build', base, kind],
-      {cwd: path.dirname(g1Driver), encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 29});
-    sNativeCache.set(kind, {base, built: JSON.parse(output.trim().split('\n').at(-1))});
-  }
-  const {built} = sNativeCache.get(kind);
-  const capture = built.captures[name];
-  assert.ok(capture, `missing S capture ${name}`);
-  return {root: capture.root, workflow: built.workflow,
-    stateRef: `.agents/orchestration/runtime/${built.workflow}.json`};
-}
-function enableSRollout(g) {
-  fs.writeFileSync(path.join(g.root, '.agents/orchestration/runtime/.s-rollout.local'),
-    JSON.stringify({writer_enabled: true, mode: 'default'}) + '\n');
-}
-async function sClaimedGate(t, kind, name) {
-  const g = await g1ArmedGate(t, sArmedSource(t, kind, name));
-  enableSRollout(g);
-  const info = g.claimPayload();
-  const view = await g.inspect();
-  const result = await g.submit('claim', info.payload,
-    `${g.workflow}:claim-${crypto.randomUUID().slice(0, 8)}`, view.revision);
-  assert.notEqual(result.response?.isError, true, JSON.stringify(result.response));
-  assert.equal(result.value.result.outcome, 'claimed');
-  return {...g, info};
-}
-function correctionPayload(g) {
-  const state = g.read(g.stateRef);
-  const active = state.execution.project_knowledge.correction_boundary;
-  assert.ok(active, 'capture must contain a correction boundary');
-  const boundary = g.read(active.ref);
-  const claim = g.write(`.agents/orchestration/runtime/${g.workflow}-evidence/correction-claim-${crypto.randomUUID().slice(0, 8)}.json`, {
-    contract: 'knowledge-core-dispatch-claim/v1', workflow_id: g.workflow,
-    boundary: active, dispatch_id: boundary.dispatch_id, intent_digest: boundary.intent_digest,
-  });
-  return {payload: {boundary: active, claim}, active, boundary};
-}
-async function sCorrectionGate(t, name = 's_correction_armed_pre_implement_testing') {
-  const g = await g1ArmedGate(t, sArmedSource(t, 'pre', name));
-  enableSRollout(g);
-  const info = correctionPayload(g);
-  const view = await g.inspect();
-  const result = await g.submit('correction-claim', info.payload,
-    `${g.workflow}:correction-${crypto.randomUUID().slice(0, 8)}`, view.revision);
-  assert.notEqual(result.response?.isError, true, JSON.stringify(result.response));
-  assert.equal(result.value.result.outcome, 'claimed');
-  return {...g, info};
-}
 function g1ZodStub() {
   const make = () => {
     const node = {};
@@ -328,6 +277,130 @@ async function g1ClaimedGate(t, sourceOverride = null) {
   return {...g, info, claimResult: result};
 }
 
+const digestOf = file => hash(Buffer.from(fs.realpathSync.native(file)));
+const entryOf = state => hash(Buffer.from(JSON.stringify(state.history?.at(-1) ?? null)));
+const pinOf = (root, ref) => ({ref, sha256: hash(fs.readFileSync(path.join(root, ref)))});
+
+// Opens the private host channel directly so a test can issue native-event
+// requests (with or without the one-use launch reservation) the guard would send.
+function openRawHost(root) {
+  const server = cp.spawn(g1Python, ['-u', path.join(REPO_ROOT, '.agents/scripts/knowledge_runtime.py'), '--host-server'],
+    {cwd: root, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true});
+  const capability = crypto.randomBytes(32).toString('hex');
+  const waiting = [];
+  let stderr = '';
+  server.stderr.setEncoding('utf8');
+  server.stderr.on('data', chunk => { stderr += chunk; });
+  server.stdin.on('error', () => {});
+  const failAll = message => {
+    for (const entry of waiting.splice(0)) entry.resolve({error: {code: 'host_unavailable',
+      message: message + (stderr ? ': ' + stderr : '')}});
+  };
+  server.once('error', error => failAll(String(error)));
+  server.once('exit', (code, signal) => failAll(`host exited ${code} ${signal}`));
+  const lines = readline.createInterface({input: server.stdout, crlfDelay: Infinity});
+  lines.on('line', line => {
+    const entry = waiting.shift();
+    if (!entry) return;
+    try { entry.resolve(JSON.parse(line)); }
+    catch (error) { entry.resolve({error: {code: 'host_protocol', message: String(error)}}); }
+  });
+  const ready = new Promise((resolve, reject) => {
+    waiting.push({resolve: reply => {
+      if (reply.error) reject(new Error(JSON.stringify(reply.error)));
+      else if (reply.ready !== true || !reply.host?.pid || !reply.host?.start_utc_ticks)
+        reject(new Error('Host identity unavailable: ' + JSON.stringify(reply)));
+      else resolve(reply);
+    }});
+    server.stdin.write(capability + '\n');
+  });
+  async function request(method, params, extra = {}) {
+    await ready;
+    const line = JSON.stringify({capability, root, actor: {kind: 'main'}, method, params, ...extra});
+    return new Promise(resolve => {
+      waiting.push({resolve});
+      server.stdin.write(line + '\n');
+    });
+  }
+  async function close() {
+    if (server.exitCode !== null || server.signalCode !== null) return;
+    await new Promise(resolve => {
+      server.once('exit', resolve);
+      try { server.stdin.end(); } catch { resolve(); }
+    });
+  }
+  return {root, ready, request, close};
+}
+
+async function withRawHost(source, body) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'raw-host-')));
+  const sessions = fs.mkdtempSync(path.join(os.tmpdir(), 'raw-host-sessions-'));
+  fs.cpSync(source.root, root, {recursive: true});
+  const host = openRawHost(root);
+  try {
+    await host.ready;
+    const workflow = source.workflow, stateRef = source.stateRef;
+    const evidenceRef = `.agents/orchestration/runtime/${workflow}-evidence/`;
+    const evidenceDir = path.join(root, evidenceRef);
+    const read = ref => JSON.parse(fs.readFileSync(path.join(root, ref), 'utf8'));
+    await body({
+      root, host, sessions, workflow, stateRef, evidenceRef, read,
+      abs: ref => path.join(root, ref),
+      exists: ref => fs.existsSync(path.join(root, ref)),
+      write: (ref, value) => {
+        const raw = canonical(value);
+        fs.mkdirSync(path.dirname(path.join(root, ref)), {recursive: true});
+        fs.writeFileSync(path.join(root, ref), raw);
+        return {ref, sha256: hash(raw)};
+      },
+      stateBytes: () => fs.readFileSync(path.join(root, stateRef)),
+      knowledge: () => read(stateRef).execution.project_knowledge,
+      listing: () => fs.readdirSync(evidenceDir).sort(),
+      retained: () => Object.fromEntries(fs.readdirSync(evidenceDir)
+        .filter(name => /^core-(lifecycle|writer)/.test(name))
+        .map(name => [name, fs.readFileSync(path.join(evidenceDir, name)).toString('hex')])),
+      lifecycle: (pin, phase) => `${evidenceRef}core-lifecycle-${pin.sha256}-${phase}.json`,
+      markerRef: evidenceRef + 'core-parent-live.json',
+      session: id => {
+        const file = path.join(sessions, id + '.jsonl');
+        fs.writeFileSync(file, '{"type":"session"}\n');
+        return file;
+      },
+    });
+  } finally {
+    await host.close();
+    fs.rmSync(sessions, {recursive: true, force: true});
+    removeFixtureRoot(root);
+  }
+}
+
+async function rawClaim(f) {
+  const k = f.knowledge();
+  const active = k.outstanding_boundary ?? k.expected_review;
+  const boundary = f.read(active.ref);
+  const claim = f.write(f.evidenceRef + `raw-claim-${crypto.randomUUID().replaceAll('-', '')}.json`, {
+    contract: 'knowledge-core-dispatch-claim/v1', workflow_id: f.workflow,
+    boundary: active, dispatch_id: boundary.dispatch_id, intent_digest: boundary.intent_digest,
+  });
+  const view = await f.host.request('inspect', {workflow_id: f.workflow});
+  assert.equal(view.error, undefined, JSON.stringify(view.error));
+  const submitted = await f.host.request('submit', {
+    workflow_id: f.workflow, expected_revision: view.result.revision,
+    operation_id: `${f.workflow}:raw-claim-${crypto.randomUUID().slice(0, 8)}`,
+    action: 'claim', payload: {boundary: active, claim},
+  });
+  assert.equal(submitted.error, undefined, JSON.stringify(submitted.error));
+  assert.equal(submitted.result.result.outcome, 'claimed');
+  assert.equal(submitted.result.result.attempt_id, boundary.attempt_id);
+  assert.equal(typeof submitted.reservation, 'string', 'the claim hands out one launch reservation');
+  return {active, boundary, claim, attemptId: boundary.attempt_id, reservation: submitted.reservation};
+}
+
+function rawEvent(f, attemptId, event, reservation) {
+  return f.host.request('native-event', {workflow_id: f.workflow, attempt_id: attemptId, event},
+    reservation === undefined ? {} : {reservation});
+}
+
 function claimRunnerFor(fixture) {
   let claims = 0;
   const run = (root, workflow, expected, request) => {
@@ -398,8 +471,7 @@ function scopeRoot(t, { files = {}, adapters = true } = {}) {
     return file;
   };
   const main = (overrides = {}) => ({ cwd: root, agent: { kind: 'main' },
-    sessionManager: { getSessionFile: () => session('main') },
-    hasUI: true, ui: { confirm: async () => true }, ...overrides });
+    sessionManager: { getSessionFile: () => session('main') }, ...overrides });
   const guard = (options = {}) => {
     const g = createCoreTaskGuard({}, options.now ? { now: options.now } : {});
     g.attach(main(), () => { throw Error('unexpected host channel request'); });
@@ -441,10 +513,6 @@ function expectScopeBlock(result, pattern, label) {
 function scopeChildCtx(f, role, childId, sessionFile, depth = 1) {
   return { cwd: f.root, agent: { kind: 'sub', depth, name: role, id: childId },
     sessionManager: { getSessionFile: () => sessionFile } };
-}
-
-function scopeMarkedTasks(roles, id, marker = 'DIRECT_SCOPE') {
-  return roles.map((agent, index) => ({ agent, task: `Assignment\n${marker} ${id} ${index}` }));
 }
 
 async function scopeStart(f, guard, callId, index, role, childId, spawnCtx) {
@@ -490,20 +558,50 @@ test('VP-022 native lifecycle replay preserves terminal evidence', async t => {
   const taskEvent = {toolName: 'task', toolCallId, input: {tasks: [{agent: role, task: taskText}]}};
   const verdict = await g.hooks.get('tool_call')(taskEvent, g.ctx);
   assert.equal(verdict?.block, undefined, JSON.stringify(verdict));
+  const dir = path.join(g.root, '.agents/orchestration/runtime', g.workflow + '-evidence');
+  const lifecycleRef = phase =>
+    `.agents/orchestration/runtime/${g.workflow}-evidence/core-lifecycle-${claimInfo.active.sha256}-${phase}.json`;
+  const markerPath = path.join(dir, 'core-parent-live.json');
+  const stateBeforeAdmission = fs.readFileSync(path.join(g.root, g.stateRef));
+  const listingBeforeAdmission = fs.readdirSync(dir).sort();
   const spawnVerdict = await g.hooks.get('before_subagent_spawn')({
     parentToolCallId: toolCallId, itemIndex: 0, agent: role, invocationKind: 'task'
   }, g.ctx);
   assert.equal(spawnVerdict, undefined);
+  assert.deepEqual(g.read(lifecycleRef('admitted')), {contract: 'knowledge-core-native-admission/v1',
+    workflow_id: g.workflow, boundary: claimInfo.active, claim: claimInfo.payload.claim,
+    dispatch_id: boundary.dispatch_id, role, state: boundary.state, attempt_id: boundary.attempt_id,
+    tool_call_id: toolCallId, index: 0}, 'admission record has exactly its contract fields and no owner');
+  assert.deepEqual(fs.readFileSync(path.join(g.root, g.stateRef)), stateBeforeAdmission,
+    'admission does not publish business state');
+  assert.deepEqual(fs.readdirSync(dir).sort().filter(name => !listingBeforeAdmission.includes(name)),
+    [`core-lifecycle-${claimInfo.active.sha256}-admitted.json`], 'admission adds only its own lifecycle file');
+  const admission = pinOf(g.root, lifecycleRef('admitted'));
   const childSession = path.join(g.sessions, 'vp022-child.jsonl');
   fs.writeFileSync(childSession, '{"type":"session"}\n');
   const childEvent = {parentToolCallId: toolCallId, index: 0, agent: role,
     id: 'vp022-child', sessionFile: childSession};
   await g.events.get('task:subagent:lifecycle')({...childEvent, status: 'started'});
+  const sessionDigest = digestOf(childSession);
+  assert.deepEqual(g.read(lifecycleRef('started')), {contract: 'knowledge-core-native-start/v1',
+    admission, child_id: 'vp022-child', session_sha256: sessionDigest});
+  const startedPin = pinOf(g.root, lifecycleRef('started'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(markerPath, 'utf8')), {contract: 'knowledge-core-parent/v1',
+    workflow_id: g.workflow, attempt_id: boundary.attempt_id, state: boundary.state, role,
+    entry: entryOf(g.read(g.stateRef)), claim: claimInfo.payload.claim, boundary: claimInfo.active,
+    id: 'vp022-child', session_sha256: sessionDigest, call_id: toolCallId},
+  'parent marker has exactly its contract fields and no owner');
   await g.events.get('task:subagent:lifecycle')({...childEvent, status: 'completed'});
-  const dir = path.join(g.root, '.agents/orchestration/runtime', g.workflow + '-evidence');
   const terminal = path.join(dir, `core-lifecycle-${claimInfo.active.sha256}-terminal.json`);
   assert.equal(fs.existsSync(terminal), true);
   const original = fs.readFileSync(terminal);
+  assert.deepEqual(JSON.parse(original.toString('utf8')), {contract: 'knowledge-core-native-terminal/v1',
+    admission, started: startedPin, child_id: 'vp022-child', session_sha256: sessionDigest,
+    status: 'completed'});
+  assert.equal(fs.existsSync(markerPath), false, 'terminal removes the parent marker');
+  const terminalAttempt = g.read(g.read(g.stateRef).execution.project_knowledge.attempts[boundary.attempt_id].ref);
+  assert.deepEqual(terminalAttempt.native_lifecycle.terminal, {ref: lifecycleRef('terminal'), sha256: hash(original)},
+    'the attempt pins the retained native terminal');
   // Restart: close the first host channel and open a fresh registered gate on the same checkout.
   await g.shutdown();
   const restarted = await loadG1Gate(g.root, g.ctx, null, null);
@@ -530,28 +628,6 @@ test('VP-022 native lifecycle replay preserves terminal evidence', async t => {
   }
 });
 
-test('VP-024 guard admits legacy harness without checkout ownership', async t => {
-  const output = execFileSync(g1Python, ['-B', g1Driver, 'harness-armed-build'],
-    {cwd: path.dirname(g1Driver), encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 29});
-  const source = JSON.parse(output.trim().split('\n').at(-1));
-  t.after(() => removeFixtureRoot(source.root));
-  const g = await g1ArmedGate(t, source);
-  assert.equal(g.read(g.stateRef).execution.project_knowledge.contract_profile,
-    'knowledge-core/harness-v1', 'VP-024 must exercise the Harness profile');
-  const runtime = path.join(g.root, '.agents/orchestration/runtime');
-  assert.equal(fs.existsSync(path.join(runtime, '.knowledge-core-worktree-occupant.json')), false);
-  assert.equal(fs.existsSync(path.join(runtime, '.knowledge-core-session-binding.json')), false);
-  const view = await g.inspect();
-  assert.equal(view.workflow_id, g.workflow);
-  assert.equal(view.phase, 'IMPLEMENTATION');
-  assert.deepEqual(view.outstanding_attempt_ids, []);
-  const ordinary = await g.hooks.get('tool_call')({
-    toolName: 'task', toolCallId: 'vp024-unmarked',
-    input: {tasks: [{agent: 'thinker', task: 'inspect without writer reservation'}]}
-  }, g.ctx);
-  assert.equal(ordinary, undefined);
-});
-
 test('W01b durable stop fence refuses task claim and protected direct writes', async t => {
   const g = await g1ArmedGate(t);
   const ref = `.agents/orchestration/runtime/${g.workflow}-evidence/core-stop-fence-${hash(Buffer.from(g.workflow))}.json`;
@@ -572,7 +648,7 @@ test('W01b durable stop fence refuses task claim and protected direct writes', a
   assert.equal(verdict?.block, true);
   const direct = await g.hooks.get('tool_call')({toolName: 'edit', input: {path: ref}}, g.ctx);
   assert.equal(direct?.block, true);
-  assert.match(direct.reason, /guard|publication|approved writer|role|stop|fence/i);
+  assert.match(direct.reason, /guard|publication|approved writer|role|stop|fence|runtime state|workflow runtime/i);
 });
 
 test('p1-v004: adapter interrupted consent confirms, declines, headless and replays', async t => {
@@ -738,7 +814,7 @@ if sys.platform == 'darwin':
   assert.equal((await headless.g.inspect()).attempts.find(item => item.attempt_id === headless.attemptId).status, 'open');
 });
 
-test('synchronous admission veto after durable claim records positive no-start evidence', async t => {
+test('VP-022 veto: synchronous admission veto after durable claim records positive no-start evidence', async t => {
   const g = await g1ArmedGate(t);
   const claimInfo = g.claimPayload();
   const viewBefore = await g.inspect();
@@ -771,6 +847,12 @@ test('synchronous admission veto after durable claim records positive no-start e
   assert.equal(veto.index, 0);
   assert.equal(typeof veto.reason, 'string');
   assert.ok(veto.reason.length > 0);
+  assert.deepEqual(veto, {contract: 'knowledge-core-native-veto/v1', workflow_id: g.workflow,
+    attempt_id: boundary.attempt_id, boundary: claimInfo.active, claim: claimInfo.payload.claim,
+    dispatch_id: boundary.dispatch_id, role, state: boundary.state, tool_call_id: toolCallId, index: 0,
+    reason: veto.reason}, 'veto record has exactly its contract fields and no owner');
+  assert.equal(fs.existsSync(path.join(g.root, prefix + '-started.json')), false);
+  assert.equal(fs.existsSync(path.join(path.dirname(vetoFile), 'core-parent-live.json')), false);
   const beforeReplay = fs.readdirSync(path.dirname(vetoFile)).sort();
   const again = await g.hooks.get('before_subagent_spawn')({
     parentToolCallId: toolCallId, itemIndex: 0, agent: wrongAgent, invocationKind: 'task'
@@ -789,13 +871,146 @@ test('synchronous admission veto after durable claim records positive no-start e
   assert.equal(view.outstanding_attempt_ids.includes(claimed.value.result.attempt_id), false);
 });
 
-test('s_native_publication: held guard refuses native start without fallback; released start, writer receipt and terminal link exactly', async t => {
-  const source = sArmedSource(t, 'pre', 's_armed_implementation');
-  const g = await g1ArmedGate(t, source);
-  const profile = g.read(g.stateRef).execution.project_knowledge.contract_profile;
-  assert.equal(profile, 'knowledge-core/flex-v2', 'S native test must exercise the S profile');
-  fs.writeFileSync(path.join(g.root, '.agents/orchestration/runtime/.s-rollout.local'),
-    JSON.stringify({writer_enabled: true, mode: 'default'}) + '\n');
+test('VP-022 veto raw host: a veto needs the exact reservation and a retained veto refuses admission, start and a second veto unchanged', async t => {
+  await withRawHost(g1ArmedSource(), async f => {
+    const info = await rawClaim(f);
+    const {boundary, attemptId} = info;
+    const callId = 'raw-veto-call';
+    const event = (status, extra = {}) => ({tool_call_id: callId, index: 0, role: boundary.role, status, ...extra});
+    const snapshot = () => [f.stateBytes(), f.retained(), f.listing()];
+    const reason = 'owner refused before native start';
+    const before = snapshot();
+
+    const unreserved = await rawEvent(f, attemptId, event('vetoed', {reason}));
+    assert.ok(unreserved.error, 'a veto without the exact reservation must be refused');
+    assert.match(unreserved.error.message, /Only the original fresh reservation may launch once/);
+    assert.deepEqual(snapshot(), before);
+
+    const vetoed = await rawEvent(f, attemptId, event('vetoed', {reason}), info.reservation);
+    assert.equal(vetoed.error, undefined, JSON.stringify(vetoed.error));
+    const vetoRef = f.lifecycle(info.active, 'vetoed');
+    assert.deepEqual(f.read(vetoRef), {contract: 'knowledge-core-native-veto/v1',
+      workflow_id: f.workflow, attempt_id: attemptId, boundary: info.active, claim: info.claim,
+      dispatch_id: boundary.dispatch_id, role: boundary.role, state: boundary.state,
+      tool_call_id: callId, index: 0, reason});
+    assert.equal('owner' in f.read(vetoRef), false);
+    assert.equal(f.exists(f.lifecycle(info.active, 'admitted')), false);
+    assert.equal(f.exists(f.lifecycle(info.active, 'started')), false);
+    assert.equal(f.exists(f.markerRef), false);
+    const attempt = f.read(f.knowledge().attempts[attemptId].ref);
+    assert.equal(attempt.status, 'rejected');
+    assert.deepEqual(attempt.disposition, {disposition: 'not_started'});
+
+    const frozen = snapshot();
+    const admitted = await rawEvent(f, attemptId, event('admitted'), info.reservation);
+    assert.ok(admitted.error, 'admission after a retained veto must be refused');
+    assert.match(admitted.error.message, /Only the original fresh reservation may launch once/);
+    const started = await rawEvent(f, attemptId, event('started',
+      {child_id: 'raw-veto-child', session_file: f.session('raw-veto-child')}));
+    assert.ok(started.error, 'native start after a retained veto must be refused');
+    assert.match(started.error.message, /Uncorrelated callback/);
+    const again = await rawEvent(f, attemptId, event('vetoed', {reason: 'again'}), info.reservation);
+    assert.ok(again.error, 'a second veto must not overwrite the retained veto');
+    assert.match(again.error.message, /Only the original fresh reservation may launch once/);
+    assert.deepEqual(snapshot(), frozen);
+  });
+});
+
+test('VP-022 invalid identity: raw host admission refuses every substituted identity and state without change or authority', async t => {
+  await withRawHost(g1ArmedSource(), async f => {
+    const info = await rawClaim(f);
+    const {boundary, attemptId} = info;
+    const callId = 'raw-identity-call';
+    const originalState = f.stateBytes(), originalListing = f.listing(), originalRetained = f.retained();
+    const event = {tool_call_id: callId, index: 0, role: boundary.role, status: 'admitted'};
+    const frontier = /Native lifecycle claim frontier changed|Recheck the current approved claim before spawn/;
+    const oneBoundary = /Native publication requires exactly one original boundary/;
+    const stateRows = [
+      ['both original boundaries', s => { const x = s.execution.project_knowledge;
+        x.expected_review = x.outstanding_boundary; }, oneBoundary],
+      ['neither original boundary', s => { const x = s.execution.project_knowledge;
+        delete x.outstanding_boundary; delete x.expected_review; }, oneBoundary],
+      ['current state changed', s => { s.current_state = 'CODE_REVIEW'; }, frontier],
+      ['active agent changed', s => { s.active_agent = 'tester'; }, frontier],
+      ['entry sequence of the original parent', s => { s.history = s.history.slice(0, -1); }, frontier],
+    ];
+    for (const [label, mutate, expected] of stateRows) {
+      const state = JSON.parse(originalState.toString('utf8'));
+      mutate(state);
+      const mutated = Buffer.from(JSON.stringify(state));
+      fs.writeFileSync(f.abs(f.stateRef), mutated);
+      try {
+        const result = await rawEvent(f, attemptId, event, info.reservation);
+        assert.ok(result.error, `${label} must be refused: ${JSON.stringify(result)}`);
+        assert.match(result.error.message || '', expected, label);
+        assert.deepEqual(f.stateBytes(), mutated, label);
+        assert.deepEqual(f.retained(), originalRetained, label);
+        assert.deepEqual(f.listing(), originalListing, label);
+      } finally {
+        fs.writeFileSync(f.abs(f.stateRef), originalState);
+      }
+    }
+
+    const foreignRole = boundary.role === 'implementer' ? 'tester' : 'implementer';
+    const sessionFile = f.session('raw-identity-child');
+    const rows = [
+      ['stale reservation', () => rawEvent(f, attemptId, event, 'f'.repeat(64)),
+        /Only the original fresh reservation may launch once/],
+      ['missing reservation', () => rawEvent(f, attemptId, event),
+        /Only the original fresh reservation may launch once/],
+      ['foreign attempt identity', () => rawEvent(f, 'f'.repeat(64), event, info.reservation),
+        /No matching native reservation/],
+      ['foreign role', () => rawEvent(f, attemptId, {...event, role: foreignRole}, info.reservation),
+        /Native call, role or dispatch index differs/],
+      ['blank tool call', () => rawEvent(f, attemptId, {...event, tool_call_id: ' '}, info.reservation),
+        /Native call, role or dispatch index differs/],
+      ['foreign dispatch index', () => rawEvent(f, attemptId, {...event, index: 1}, info.reservation),
+        /Native call, role or dispatch index differs/],
+      ['start without admission', () => rawEvent(f, attemptId, {...event, status: 'started',
+        child_id: 'raw-identity-child', session_file: sessionFile}),
+        /Uncorrelated callback/],
+    ];
+    for (const [label, call, expected] of rows) {
+      const result = await call();
+      assert.ok(result.error, `${label} must be refused: ${JSON.stringify(result)}`);
+      assert.match(result.error.message || '', expected, label);
+      assert.deepEqual(f.stateBytes(), originalState, label);
+      assert.deepEqual(f.retained(), originalRetained, label);
+      assert.deepEqual(f.listing(), originalListing, label);
+    }
+
+    // Control: the exact admission succeeds and adds only its lifecycle file.
+    const control = await rawEvent(f, attemptId, event, info.reservation);
+    assert.equal(control.error, undefined, JSON.stringify(control.error));
+    const admittedRef = f.lifecycle(info.active, 'admitted');
+    assert.equal(control.result.pointer.ref, admittedRef);
+    assert.equal(control.result.pointer.sha256, pinOf(f.root, admittedRef).sha256);
+    assert.deepEqual(f.stateBytes(), originalState, 'admission does not rewrite business state');
+    const controlRetained = f.retained(), controlListing = f.listing();
+    assert.deepEqual(Object.keys(controlRetained).filter(name => !(name in originalRetained)),
+      [`core-lifecycle-${info.active.sha256}-admitted.json`]);
+    const conflict = await rawEvent(f, attemptId, {...event, tool_call_id: 'other-call'}, info.reservation);
+    assert.ok(conflict.error, 'a conflicting admission under another tool call must be refused');
+    assert.match(conflict.error.message, /Only the original fresh reservation may launch once/);
+    const foreignCall = await rawEvent(f, attemptId, {...event, tool_call_id: 'other-call',
+      status: 'started', child_id: 'raw-identity-child', session_file: sessionFile});
+    assert.ok(foreignCall.error, 'a start under another tool call must be refused');
+    assert.match(foreignCall.error.message, /Callback differs from the original tool invocation/);
+    const missingChild = await rawEvent(f, attemptId, {...event, status: 'started', session_file: sessionFile});
+    assert.ok(missingChild.error, 'a start without a child id must be refused');
+    assert.match(missingChild.error.message, /Callback differs from the original tool invocation/);
+    const missingSession = await rawEvent(f, attemptId, {...event, status: 'started',
+      child_id: 'raw-identity-child', session_file: path.join(f.sessions, 'missing.jsonl')});
+    assert.ok(missingSession.error, 'a start with a missing child session must be refused');
+    assert.deepEqual([f.stateBytes(), f.retained(), f.listing()],
+      [originalState, controlRetained, controlListing]);
+  });
+});
+
+test('VP-022 stale lock: held publication guard refuses native start without fallback; released start, writer receipt and terminal link exactly', async t => {
+  const g = await g1ArmedGate(t);
+  assert.equal('contract_profile' in g.read(g.stateRef).execution.project_knowledge, false,
+    'native publication is exercised on the unprofiled v6 lane');
   const info = g.claimPayload();
   const before = await g.inspect();
   const claimed = await g.submit('claim', info.payload, `${g.workflow}:s-native-claim`, before.revision);
@@ -982,7 +1197,7 @@ test('p1-v001: another main session inspects and continues workflow by ID withou
   assert.deepEqual(fs.readFileSync(runtimeW), afterW);
 });
 
-test('p1-v002: wrong role, out-of-scope write and unmarked writer are denied with a remedy', t => {
+test('p1-v002: wrong role, out-of-scope write and undeclared writer are denied with a remedy', async t => {
   const f = fixture(t);
   const guard = createCoreTaskGuard(() => assert.fail('must not claim'));
   const originalTask = f.event.input.tasks[0].task;
@@ -992,12 +1207,16 @@ test('p1-v002: wrong role, out-of-scope write and unmarked writer are denied wit
   }, f.ctx);
   assert.equal(wrongRole?.block, true);
   assert.match(wrongRole.reason, /role|phase|approv|scope|attempt|inspect|correct|amend/i);
+  // `before` only snapshots the batch; the undeclared writer is refused at its first spawn.
   const unmarked = guard.before({
     toolName: 'task', toolCallId: 'p1-v002-unmarked',
     input: { tasks: [{ agent: 'implementer', task: 'edit src/a.py' }] }
   }, f.ctx);
-  assert.equal(unmarked?.block, true, 'unmarked writer must require an active approved attempt');
-  assert.match(unmarked.reason, /role|phase|approv|scope|attempt|inspect|correct|amend/i);
+  assert.equal(unmarked?.block, undefined, 'before must not block an undeclared batch');
+  const unmarkedSpawn = await guard.spawn({ parentToolCallId: 'p1-v002-unmarked', itemIndex: 0,
+    agent: 'implementer', invocationKind: 'task' }, f.ctx);
+  assert.equal(unmarkedSpawn?.block, true, 'undeclared writer must be refused at spawn');
+  assert.match(unmarkedSpawn.reason, /missing TARGETS: line/);
   const child = { ...f.ctx, agent: { kind: 'sub', name: 'implementer', id: 'attempt-p1-v002' } };
   const outside = guard.guardWrite({ toolName: 'edit', input: { path: path.join(f.root, 'src/b.py') } }, child);
   assert.equal(outside?.block, true, 'edit outside approved allowed_paths must be refused');
@@ -1028,7 +1247,6 @@ test('p1-v002: non-main host bridge entrypoints and knowledge_operations imports
     'python .agents/scripts/knowledge_transition.py',
     'python .agents/scripts/knowledge_activation.py',
     'python .agents/scripts/knowledge_recovery_control.py',
-    'python .agents/scripts/knowledge_return_correction.py',
     'python .agents/scripts/knowledge_finalization.py',
     'python .agents/scripts/knowledge_worktree.py',
     'python .agents/scripts/runtime_state_publication.py',
@@ -1045,9 +1263,8 @@ test('p1-v002: non-main host bridge entrypoints and knowledge_operations imports
     assert.match(verdict.reason, /main|request approval|amend scope|correct role|inspect unresolved|remedy/i,
       'denial must name a remedy: ' + verdict.reason);
   }
-  for (const tool of ['authorize_scope', 'create_workflow', 'put_evidence', 'inspect', 'submit', 'operation',
-    'tester_stage', 'tester-stage', 'record_decision', 'native_event', 'delegated_writer',
-    'knowledge_dispatch_arm']) {
+  for (const tool of ['create_workflow', 'put_evidence', 'inspect', 'submit', 'operation',
+    'tester_stage', 'tester-stage', 'record_decision', 'native_event', 'delegated_writer']) {
     const verdict = guard.guardWrite({ toolName: tool, input: { workflow_id: 'wf-test' } }, child);
     assert.equal(verdict?.block, true, tool + ' host bridge must be denied');
     assert.match(verdict.reason, /main host operation|child bridge access/);
@@ -1099,6 +1316,85 @@ test('p1-v004: unknown callbacks and substituted attempts cannot fabricate termi
   assert.equal(fs.readdirSync(directory).filter(name => name.endsWith('-terminal.json')).length, 1);
 });
 
+test('VP-022 pilot retired: the registered gate exposes no native pilot arm tool and keeps the generic host operations', async t => {
+  const g = await g1ArmedGate(t);
+  assert.equal(g.tools.has('knowledge_dispatch_arm'), false,
+    'the native pilot arm tool must not be registered in v6');
+  for (const name of ['inspect', 'submit', 'operation']) {
+    assert.ok(g.tools.has(name), name + ' remains a registered host operation');
+  }
+});
+
+test('p1-v004: a substituted parent marker survives the terminal callback unchanged and writes no terminal record', async t => {
+  const g = await g1ClaimedGate(t);
+  const {info} = g;
+  const boundary = info.boundary;
+  const role = boundary.role;
+  assert.equal(role, 'implementer');
+  const toolCallId = 'p1-v004-marker-call';
+  const taskEvent = {toolName: 'task', toolCallId, input: {tasks: [{agent: role,
+    task: `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${boundary.dispatch_id} ${info.active.sha256}`}]}};
+  assert.notEqual((await g.hooks.get('tool_call')(taskEvent, g.ctx))?.block, true);
+  assert.equal(await g.hooks.get('before_subagent_spawn')({
+    parentToolCallId: toolCallId, itemIndex: 0, agent: role, invocationKind: 'task'
+  }, g.ctx), undefined);
+  const childSession = path.join(g.sessions, 'p1-v004-marker-child.jsonl');
+  fs.writeFileSync(childSession, '{"type":"session"}\n');
+  const started = {parentToolCallId: toolCallId, index: 0, agent: role,
+    id: 'p1-v004-marker-child', sessionFile: childSession, status: 'started'};
+  await g.events.get('task:subagent:lifecycle')(started);
+  const dir = path.join(g.root, `.agents/orchestration/runtime/${g.workflow}-evidence`);
+  const markerPath = path.join(dir, 'core-parent-live.json');
+  const terminalRef = path.join(dir, `core-lifecycle-${info.active.sha256}-terminal.json`);
+  assert.equal(fs.existsSync(markerPath), true, 'a started implementer parent retains its marker');
+  const genuine = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+  const genuineBytes = fs.readFileSync(markerPath);
+  const variants = {
+    attempt_id: {attempt_id: 'e'.repeat(64)},
+    call_id: {call_id: 'foreign-call'},
+    id: {id: 'foreign-child'},
+    session_sha256: {session_sha256: 'd'.repeat(64)},
+    'claim cleared': {claim: null},
+    workflow_id: {workflow_id: 'wf-foreign'},
+    'contract v2': {contract: 'knowledge-core-parent/v2'},
+    state: {state: genuine.state === 'TESTING' ? 'PLANNING' : 'TESTING'},
+    entry: {entry: 'e'.repeat(64)},
+    'entry null': {entry: null},
+    'extra field': {extra: 1},
+    'legacy owner field': {owner: 'e'.repeat(64)},
+  };
+  for (const other of ['code_reviewer', 'tester', 'planner']) variants['role ' + other] = {role: other};
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    const stateBytes = fs.readFileSync(path.join(g.root, g.stateRef));
+    for (const [label, change] of Object.entries(variants)) {
+      fs.writeFileSync(markerPath, JSON.stringify({...genuine, ...change}) + '\n');
+      const substituted = fs.readFileSync(markerPath);
+      assert.notDeepEqual(substituted, genuineBytes, label);
+      const listing = fs.readdirSync(dir).sort();
+      const warned = warnings.length;
+      await g.events.get('task:subagent:lifecycle')({...started, status: 'completed'});
+      assert.ok(warnings.slice(warned).some(text => /Retained parent differs from this invocation/.test(text)),
+        `${label}: the refusal names the retained parent mismatch: ${warnings.slice(warned)}`);
+      assert.equal(fs.existsSync(terminalRef), false, `${label}: substituted marker must not yield a terminal record`);
+      assert.deepEqual(fs.readFileSync(markerPath), substituted, `${label}: substituted marker bytes survive`);
+      assert.deepEqual(fs.readdirSync(dir).sort(), listing, `${label}: no evidence is added or removed`);
+      assert.deepEqual(fs.readFileSync(path.join(g.root, g.stateRef)), stateBytes, `${label}: business state is unchanged`);
+    }
+    // Control: restoring the genuine marker lets the terminal callback publish and remove it.
+    fs.writeFileSync(markerPath, genuineBytes);
+    const warned = warnings.length;
+    await g.events.get('task:subagent:lifecycle')({...started, status: 'completed'});
+    assert.deepEqual(warnings.slice(warned).filter(text => /Native lifecycle unresolved/.test(text)), []);
+    assert.equal(JSON.parse(fs.readFileSync(terminalRef, 'utf8')).status, 'completed');
+    assert.equal(fs.existsSync(markerPath), false);
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
 test('p1-v007: core guard exposes attempt lifecycle without session bind, release or detach authority', t => {
   const guard = createCoreTaskGuard();
   for (const name of ['before', 'guardWrite', 'lifecycle']) {
@@ -1109,7 +1405,7 @@ test('p1-v007: core guard exposes attempt lifecycle without session bind, releas
   assert.equal(guard.detachProof, undefined, 'session detach proof must be removed from the core guard');
 });
 
-test('p1-v011: completion audit retains terminal checks without session release authority', t => {
+test('p1-v011: completion audit retains terminal checks without session release authority', async t => {
   const f = fixture(t);
   const guard = createCoreTaskGuard(() => assert.fail('must not claim'));
   assert.equal(guard.release, undefined, 'session release must not be a completion prerequisite');
@@ -1121,7 +1417,11 @@ test('p1-v011: completion audit retains terminal checks without session release 
     toolName: 'task', toolCallId: 'p1-v011',
     input: { tasks: [{ agent: 'implementer', task: 'ordinary work' }] }
   }, f.ctx);
-  assert.equal(verdict?.block, true, 'unapproved dispatch must not pass through a completed boundary');
+  assert.equal(verdict?.block, undefined, 'before only snapshots the batch');
+  const spawned = await guard.spawn({ parentToolCallId: 'p1-v011', itemIndex: 0,
+    agent: 'implementer', invocationKind: 'task' }, f.ctx);
+  assert.equal(spawned?.block, true, 'undeclared dispatch must not pass through a completed boundary');
+  assert.match(spawned.reason, /missing TARGETS: line/);
 });
 
 test('wrong role in TESTING is diagnosed before tester-open precondition', async t => {
@@ -1149,7 +1449,11 @@ test('missing marker, wrong role or mixed task fail closed for the bound workflo
   const marker = `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${info.boundary.dispatch_id} ${info.active.sha256}`;
   const unmarked = await g.hooks.get('tool_call')({toolName: 'task', toolCallId: 'unmarked',
     input: {tasks: [{agent: info.boundary.role, task: 'ordinary work'}]}}, g.ctx);
-  assert.equal(unmarked?.block, true, 'unmarked writer must fail with a valid claim');
+  assert.equal(unmarked?.block, undefined, 'before only snapshots an unmarked batch');
+  const unmarkedSpawn = await g.hooks.get('before_subagent_spawn')({parentToolCallId: 'unmarked',
+    itemIndex: 0, agent: info.boundary.role, invocationKind: 'task'}, g.ctx);
+  assert.equal(unmarkedSpawn?.block, true, 'unmarked writer must be refused at spawn with a valid claim');
+  assert.match(unmarkedSpawn.reason, /missing TARGETS: line/);
   const wrongRole = info.boundary.role === 'implementer' ? 'tester' : 'implementer';
   const wrong = await g.hooks.get('tool_call')({toolName: 'task', toolCallId: 'wrong-role',
     input: {tasks: [{agent: wrongRole, task: marker}]}}, g.ctx);
@@ -1216,97 +1520,6 @@ test('core task consumes one claim independent of advisor ledger', async t => {
   assert.equal(after.attempts.length, 1);
 });
 
-test('retired_profile: every retired pin is rejected before claim exactly like an unknown identity', async t => {
-  const RETIRED_PROFILES = ['knowledge-core/b1-v1', 'knowledge-core/b2-v1',
-    'knowledge-core/b3-v1', 'knowledge-core/b4-v1', 'knowledge-core/flex-v1'];
-  const REASON = 'unsupported explicit core contract profile; compatible reader required';
-  const g = await g1ArmedGate(t);
-  const state = g.read(g.stateRef);
-  const k = state.execution.project_knowledge;
-  const saved = structuredClone(k);
-  const evidenceDir = path.join(g.root, `.agents/orchestration/runtime/${g.workflow}-evidence`);
-  const inventory = () => fs.readdirSync(evidenceDir).sort();
-  const rows = ['unknown', ...RETIRED_PROFILES].map(profile =>
-    [profile + ' bare', {contract_profile: profile}]);
-  rows.push(['b3 retry accounting', {contract_profile: 'knowledge-core/b3-v1', retry_policy: {}}]);
-  rows.push(['b4 populated window', {contract_profile: 'knowledge-core/b4-v1', retry_policy: {},
-    plan_control_window: {ref: `.agents/orchestration/runtime/${g.workflow}-evidence/window.json`,
-      sha256: 'a'.repeat(64)}}]);
-  rows.push(['flex-v1 open record', {contract_profile: 'knowledge-core/flex-v1',
-    tester_open: {ref: `.agents/orchestration/runtime/${g.workflow}-evidence/open.json`,
-      sha256: 'a'.repeat(64)}}]);
-  const initialClaims = () => inventory().filter(name => /claim|request|admission/.test(name));
-  const baselineClaims = initialClaims();
-  let control, controlBytes;
-  for (const [label, fields] of rows) {
-    for (const key of Object.keys(k)) delete k[key];
-    Object.assign(k, structuredClone(saved), fields);
-    g.write(g.stateRef, state);
-    const before = fs.readFileSync(path.join(g.root, g.stateRef));
-    const files = inventory();
-    const inspected = await g.tools.get('inspect').execute('retired-profile-inspect',
-      {workflow_id: g.workflow}, undefined, () => {}, g.ctx);
-    assert.equal(inspected?.isError, true, `${label} must be rejected before claim`);
-    const detail = g1ToolValue(inspected);
-    const text = detail.message ?? detail.code ?? JSON.stringify(detail);
-    assert.match(text, new RegExp(REASON, 'i'), label);
-    if (control === undefined) { control = structuredClone(detail); controlBytes = before; }
-    assert.deepEqual(detail, control, `${label} refusal must match unknown control exactly`);
-    assert.deepEqual(fs.readFileSync(path.join(g.root, g.stateRef)), before,
-      `${label} must leave runtime bytes unchanged`);
-    const persisted = JSON.parse(before).execution.project_knowledge;
-    assert.equal('dispatch_claim' in persisted, false, label);
-    assert.equal('correction_claim' in persisted, false, label);
-    assert.equal('admission' in persisted, false, label);
-    assert.deepEqual(inventory(), files, `${label} must not create evidence files`);
-    assert.deepEqual(initialClaims(), baselineClaims, `${label} must not create claim or admission files`);
-  }
-  assert.ok(controlBytes);
-});
-
-test('unprofiled guard refuses retry accounting before claim', async t => {
-  const g = await g1ArmedGate(t);
-  const state = g.read(g.stateRef);
-  state.execution.project_knowledge.retry_policy = {
-    contract: 'knowledge-core-retry-policy/v2', workflow_id: g.workflow,
-    workflow_name: state.workflow_name, knowledge_policy: state.execution.project_knowledge.policy,
-    effective: {max_execution_attempts: 2}};
-  g.write(g.stateRef, state);
-  const info = g.claimPayload();
-  const inspected = await g.tools.get('inspect').execute('unprofiled-retry-inspect',
-    {workflow_id: g.workflow}, undefined, () => {}, g.ctx);
-  if (inspected?.isError) {
-    assert.match(g1ToolValue(inspected).message ?? JSON.stringify(g1ToolValue(inspected)),
-      /retry|S profile|profile/i);
-    return;
-  }
-  const view = g1ToolValue(inspected);
-  const result = await g.submit('claim', info.payload, `${g.workflow}:unprofiled-retry`, view.revision);
-  assert.equal(result.response?.isError, true);
-  assert.match(g1ToolValue(result.response).message ?? JSON.stringify(g1ToolValue(result.response)),
-    /retry|S profile|profile/i);
-});
-
-test('unprofiled lane never admits tester-retirement evidence', async t => {
-  const g = await g1ArmedGate(t);
-  const state = g.read(g.stateRef);
-  state.execution.project_knowledge.tester_open = {ref: '.agents/orchestration/runtime/x.json', sha256: 'a'.repeat(64)};
-  g.write(g.stateRef, state);
-  const info = g.claimPayload();
-  const inspected = await g.tools.get('inspect').execute('unprofiled-retirement-inspect',
-    {workflow_id: g.workflow}, undefined, () => {}, g.ctx);
-  if (inspected?.isError) {
-    assert.match(g1ToolValue(inspected).message ?? JSON.stringify(g1ToolValue(inspected)),
-      /tester|retirement|S profile|profile/i);
-    return;
-  }
-  const view = g1ToolValue(inspected);
-  const result = await g.submit('claim', info.payload, `${g.workflow}:unprofiled-retirement`, view.revision);
-  assert.equal(result.response?.isError, true);
-  assert.match(g1ToolValue(result.response).message ?? JSON.stringify(g1ToolValue(result.response)),
-    /tester|retirement|S profile|profile/i);
-});
-
 test('operator recovery command and records are agent-refused but compile-only call is not', async t => {
   const g = await g1ArmedGate(t);
   const script = path.join(REPO_ROOT, '.agents/scripts/knowledge_operator_recovery.py');
@@ -1333,7 +1546,7 @@ test('F04 bound runtime artifacts require exact claimed dispatch allocation', as
   assert.match(direct.reason, /role|scope|allocation|runtime|approved/i);
 });
 
-test('VP-030 conflicting lifecycle events preserve native records', async t => {
+test('VP-022 mismatched identity: conflicting lifecycle events preserve native records', async t => {
   const g = await g1ArmedGate(t);
   const info = g.claimPayload();
   const view = await g.inspect();
@@ -1373,7 +1586,7 @@ test('VP-030 conflicting lifecycle events preserve native records', async t => {
     'start after terminal must not rewrite original start evidence');
 });
 
-test('native started parent permits scoped nested delegation and records a delegated-writer receipt', async t => {
+test('VP-022 nested: native started parent permits scoped nested delegation and records a delegated-writer receipt', async t => {
   const g = await g1ClaimedGate(t);
   const {info} = g;
   const boundary = info.boundary;
@@ -1434,7 +1647,7 @@ test('native started parent permits scoped nested delegation and records a deleg
     'completed receipt releases the live delegated-writer marker');
 });
 
-test('ordinary implementer nested task and spawn remain admitted for none and support artifacts', async t => {
+test('VP-022 nested: ordinary implementer nested task and spawn remain admitted for none and support artifacts', async t => {
   const g = await g1ClaimedGate(t);
   const boundary = g.info.boundary;
   assert.equal(boundary.role, 'implementer');
@@ -1493,57 +1706,9 @@ test('ordinary implementer nested task and spawn remain admitted for none and su
   }
 });
 
-test('explicit S profile accepted by the native guard only with its typed v2 retry pin and S-only fields', async t => {
-  const g = await g1ArmedGate(t, sArmedSource(t, 'pre', 's_armed_implementation'));
-  enableSRollout(g);
-  const state = g.read(g.stateRef);
-  const k = state.execution.project_knowledge;
-  assert.equal(k.contract_profile, 'knowledge-core/flex-v2');
-  const saved = structuredClone(k);
-  const boundary = g.claimPayload();
-  const rows = [
-    ['non-object retry policy', {retry_policy: 'v2'}, /retry/i],
-    ['malformed retry policy ref', {retry_policy_ref: {ref: 'rel.json', sha256: 'a'.repeat(64)}}, /retry|pointer|policy/i],
-    ['malformed retry extension', {retry_extensions: [{ref: 'rel.json', sha256: 'a'.repeat(64)}]}, /retry|pointer|extension/i],
-    ['malformed correction head', {correction_head: {ref: 'rel.json', sha256: 'a'.repeat(64)}}, /correction|pointer|head/i],
-    ['deferred obligations without head', {deferred_obligations: []}, /deferred|correction/i],
-  ];
-  for (const [label, fields, pattern] of rows) {
-    for (const key of Object.keys(k)) delete k[key];
-    Object.assign(k, structuredClone(saved), fields);
-    g.write(g.stateRef, state);
-    const before = fs.readFileSync(path.join(g.root, g.stateRef));
-    const inspected = await g.tools.get('inspect').execute('s-profile-inspect',
-      {workflow_id: g.workflow}, undefined, () => {}, g.ctx);
-    let detail;
-    if (inspected?.isError) detail = g1ToolValue(inspected);
-    else {
-      const view = g1ToolValue(inspected);
-      const result = await g.submit('claim', boundary.payload,
-        `${g.workflow}:bad-s-${crypto.randomUUID().slice(0, 8)}`, view.revision);
-      assert.equal(result.response?.isError, true, `${label} must refuse claim`);
-      detail = g1ToolValue(result.response);
-    }
-    assert.match(detail.message ?? JSON.stringify(detail), pattern, label);
-    const afterState = JSON.parse(fs.readFileSync(path.join(g.root, g.stateRef), 'utf8'));
-    const beforeState = JSON.parse(before);
-    delete afterState.operation_head; delete beforeState.operation_head;
-    assert.deepEqual(afterState, beforeState, `${label} must leave business state unchanged`);
-    assert.equal('dispatch_claim' in afterState.execution.project_knowledge, false, label);
-  }
-  for (const key of Object.keys(k)) delete k[key];
-  Object.assign(k, structuredClone(saved));
-  g.write(g.stateRef, state);
-  const accepted = await g.submit('claim', boundary.payload,
-    `${g.workflow}:typed-s-claim`, (await g.inspect()).revision);
-  assert.notEqual(accepted.response?.isError, true, JSON.stringify(accepted.response));
-  assert.equal(accepted.value.result.outcome, 'claimed');
-});
-
-for (const [stage, capture] of [['PRE_IMPLEMENT_TESTING', 's_armed_pre_implement_testing'],
-  ['TESTING', 's_armed_testing']]) {
-  test(`tester_guard VP-001 ${stage} ordinary native lifecycle grants only its phase allocation`, async t => {
-    const g = await sClaimedGate(t, 'pre', capture);
+for (const stage of ['PRE_IMPLEMENT_TESTING', 'TESTING']) {
+  test(`VP-022 tester allocation ${stage}: ordinary native lifecycle grants only its phase allocation`, async t => {
+    const g = await g1ClaimedGate(t, testingArmedSource(t, stage));
     const boundary = g.info.boundary;
     assert.equal(boundary.role, 'tester');
     const marker = `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${boundary.dispatch_id} ${g.info.active.sha256}`;
@@ -1582,54 +1747,61 @@ for (const [stage, capture] of [['PRE_IMPLEMENT_TESTING', 's_armed_pre_implement
   });
 }
 
-test('tester_guard VP-003 correction retains scoped writes and forbids nested execution without a linked worktree', async t => {
-  const g = await sCorrectionGate(t);
-  const boundary = g.info.boundary;
+test('VP-022 tester allocation: a tester start creates no parent marker and a fabricated marker refuses terminal cleanup unchanged', async t => {
+  const g = await g1ClaimedGate(t, testingArmedSource(t, 'TESTING'));
+  const {info} = g;
+  const boundary = info.boundary;
   assert.equal(boundary.role, 'tester');
-  const marker = `Assignment\nKNOWLEDGE_CORE_CORRECTION ${boundary.parent_dispatch_id} ${boundary.index} ${g.info.active.sha256}`;
-  const toolCallId = 'correction-tester-call';
-  assert.notEqual((await g.hooks.get('tool_call')({toolName: 'task', toolCallId,
-    input: {tasks: [{agent: 'tester', task: marker}]}}, g.ctx))?.block, true);
+  const toolCallId = 'tester-marker-call';
+  const taskEvent = {toolName: 'task', toolCallId, input: {tasks: [{agent: 'tester',
+    task: `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${boundary.dispatch_id} ${info.active.sha256}`}]}};
+  assert.notEqual((await g.hooks.get('tool_call')(taskEvent, g.ctx))?.block, true);
   assert.equal(await g.hooks.get('before_subagent_spawn')({
     parentToolCallId: toolCallId, itemIndex: 0, agent: 'tester', invocationKind: 'task'
   }, g.ctx), undefined);
-  const childSession = path.join(g.sessions, 'correction-child.jsonl');
+  const childSession = path.join(g.sessions, 'tester-marker-child.jsonl');
   fs.writeFileSync(childSession, '{"type":"session"}\n');
   const started = {parentToolCallId: toolCallId, index: 0, agent: 'tester',
-    id: 'correction-child', sessionFile: childSession, status: 'started'};
-  await g.events.get('task:subagent:lifecycle')(started);
-  const childCtx = {...g.ctx, agent: {kind: 'sub', depth: 1, id: started.id, name: 'tester'},
-    sessionManager: {getSessionFile: () => childSession}};
-  const allowed = boundary.allowed_paths[0];
-  assert.equal((await g.hooks.get('tool_call')({toolName: 'write',
-    input: {path: allowed}}, childCtx))?.block, undefined, 'correction artifact write must succeed');
-  assert.equal((await g.hooks.get('tool_call')({toolName: 'edit',
-    input: {path: 'src/a.py'}}, childCtx))?.block, true, 'write outside correction scope must fail');
-  assert.equal((await g.hooks.get('tool_call')({toolName: 'bash',
-    input: {command: 'echo forbidden'}}, childCtx))?.block, true);
-  const nestedEnvelope = {delegation_id: 'worker1', parent: {id: started.id, role: 'tester'},
-    child: {role: 'worker'}, runtime_state_ref: g.stateRef,
-    mutation_boundary: {write_intent: 'production', ownership: 'approved_production',
-      baseline_required: true, workspace_baseline_ref: boundary.baseline.ref,
-      allowed_paths: [boundary.allowed_paths[0]]}};
-  const nestedReason = coreNestedReason(g.root, {kind: 'sub', depth: 1, name: 'tester',
-    id: started.id}, childSession, nestedEnvelope);
-  assert.ok(nestedReason, 'nested execution without a linked worktree must be refused');
-  assert.match(nestedReason, /scope|implementer|delegated|role|writer|parent/i);
-  await g.events.get('task:subagent:lifecycle')({...started, status: 'completed'});
-  const terminal = fs.readFileSync(path.join(g.root,
-    `.agents/orchestration/runtime/${g.workflow}-evidence/core-lifecycle-${g.info.active.sha256}-terminal.json`));
-  await g.events.get('task:subagent:lifecycle')({...started, status: 'completed'});
-  assert.deepEqual(fs.readFileSync(path.join(g.root,
-    `.agents/orchestration/runtime/${g.workflow}-evidence/core-lifecycle-${g.info.active.sha256}-terminal.json`)),
-  terminal, 'correction lifecycle replay must retain the original terminal evidence');
+    id: 'tester-marker-child', sessionFile: childSession, status: 'started'};
+  const dir = path.join(g.root, `.agents/orchestration/runtime/${g.workflow}-evidence`);
+  const markerPath = path.join(dir, 'core-parent-live.json');
+  const terminalRef = path.join(dir, `core-lifecycle-${info.active.sha256}-terminal.json`);
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    await g.events.get('task:subagent:lifecycle')(started);
+    assert.deepEqual(warnings, [], 'tester start publishes without refusal');
+    assert.equal(fs.existsSync(path.join(dir, `core-lifecycle-${info.active.sha256}-started.json`)), true);
+    assert.equal(fs.existsSync(markerPath), false, 'a tester start never creates a parent marker');
+    const fabricated = {contract: 'knowledge-core-parent/v1', workflow_id: g.workflow,
+      attempt_id: boundary.attempt_id, state: boundary.state, role: 'tester',
+      entry: entryOf(g.read(g.stateRef)), claim: info.payload.claim, boundary: info.active,
+      id: started.id, session_sha256: digestOf(childSession), call_id: toolCallId};
+    const stateBytes = fs.readFileSync(path.join(g.root, g.stateRef));
+    for (const [label, value] of Object.entries({tester: fabricated,
+      implementer: {...fabricated, role: 'implementer'},
+      'code reviewer': {...fabricated, role: 'code_reviewer'}})) {
+      fs.writeFileSync(markerPath, JSON.stringify(value) + '\n');
+      const bytes = fs.readFileSync(markerPath);
+      const listing = fs.readdirSync(dir).sort();
+      const warned = warnings.length;
+      await g.events.get('task:subagent:lifecycle')({...started, status: 'completed'});
+      assert.ok(warnings.slice(warned).some(text => /Claimed role cannot hold a parent marker/.test(text)),
+        `${label}: the refusal names the role: ${warnings.slice(warned)}`);
+      assert.deepEqual(fs.readFileSync(markerPath), bytes, `${label}: fabricated marker bytes survive`);
+      assert.deepEqual(fs.readdirSync(dir).sort(), listing, `${label}: no evidence is added or removed`);
+      assert.deepEqual(fs.readFileSync(path.join(g.root, g.stateRef)), stateBytes, `${label}: state is unchanged`);
+      assert.equal(fs.existsSync(terminalRef), false, `${label}: no terminal record`);
+    }
+  } finally {
+    console.warn = originalWarn;
+  }
 });
 
-
-test('tester_guard VP-002 rejects repinned malformed and expanded allocations', async t => {
-  const source = sArmedSource(t, 'pre', 's_armed_testing');
+test('VP-022 tester allocation: rejects repinned malformed and expanded allocations', async t => {
+  const source = testingArmedSource(t, 'TESTING');
   const base = await g1ArmedGate(t, source);
-  enableSRollout(base);
   const originalState = base.read(base.stateRef);
   const active = originalState.execution.project_knowledge.outstanding_boundary;
   const originalBoundary = base.read(active.ref);
@@ -1676,7 +1848,7 @@ test('tester_guard VP-002 rejects repinned malformed and expanded allocations', 
   }
 });
 
-test('tester_guard VP-002 Python producer and historical reader replay exact v1 and v2 pins', t => {
+test('VP-022 tester allocation: Python producer and historical reader replay exact v1 and v2 pins', t => {
   const f = fixture(t);
   const script = String.raw`
 import copy, hashlib, json, sys
@@ -1768,7 +1940,7 @@ print(json.dumps(rows))
 });
 
 for (const stage of ['PRE_IMPLEMENT_TESTING', 'TESTING']) {
-  test(`tester_guard CR-004 ${stage} tokenless unprofiled v1 tester refuses claim before durable publication`, async t => {
+  test(`VP-022 tester cycle ${stage}: tokenless unprofiled v1 tester refuses claim before durable publication`, async t => {
     const source = testingArmedSource(t, stage, true);
     assert.equal(source.meta.phase, stage);
     assert.equal(source.meta.legacy_v1, true);
@@ -1814,150 +1986,6 @@ for (const stage of ['PRE_IMPLEMENT_TESTING', 'TESTING']) {
   });
 }
 
-test('VP-035 correction marker, child limits and lifecycle replay retain original claim', async t => {
-  const g = await sCorrectionGate(t);
-  const boundary = g.info.boundary;
-  assert.equal(boundary.role, 'tester');
-  const initialKnowledge = g.read(g.stateRef).execution.project_knowledge;
-  const parentClaim = initialKnowledge.dispatch_claim;
-  assert.ok(parentClaim, 'correction capture has an established parent claim');
-  const parentBoundary = initialKnowledge.outstanding_boundary;
-  const correctionAttemptId = boundary.attempt_id;
-  assert.ok(correctionAttemptId, 'correction boundary carries the original attempt id');
-  const parentClaimBytes = () => fs.readFileSync(path.join(g.root, parentClaim.ref));
-  const initialParentClaimBytes = parentClaimBytes();
-  const correctionClaim = initialKnowledge.correction_claim;
-  assert.deepEqual(correctionClaim, g.info.payload.claim);
-  const marker = `Assignment\nKNOWLEDGE_CORE_CORRECTION ${boundary.parent_dispatch_id} ${boundary.index} ${g.info.active.sha256}`;
-  const toolCallId = 'vp035-call';
-  const wrongRole = boundary.role === 'tester' ? 'implementer' : 'tester';
-  const event = {toolName: 'task', toolCallId, input: {tasks: [{agent: boundary.role, task: marker}]}};
-  assert.equal((await g.hooks.get('tool_call')({...event, input: {tasks: [{agent: wrongRole, task: marker}]}}, g.ctx))?.block, true);
-  assert.equal((await g.hooks.get('tool_call')(event, g.ctx))?.block, undefined);
-  assert.equal((await g.hooks.get('tool_call')(event, g.ctx))?.block, true, 'correction marker can be consumed once');
-  assert.equal(await g.hooks.get('before_subagent_spawn')({parentToolCallId: toolCallId,
-    itemIndex: 0, agent: boundary.role, invocationKind: 'task'}, g.ctx), undefined);
-  const childSession = path.join(g.sessions, 'vp035-child.jsonl');
-  fs.writeFileSync(childSession, '{"type":"session"}\n');
-  const started = {parentToolCallId: toolCallId, index: 0, agent: boundary.role,
-    id: 'vp035-child', sessionFile: childSession, status: 'started'};
-  await g.events.get('task:subagent:lifecycle')(started);
-  const childCtx = {...g.ctx, agent: {kind: 'sub', depth: 1, id: started.id, name: boundary.role},
-    sessionManager: {getSessionFile: () => childSession}};
-  const allowed = boundary.allowed_paths[0];
-  assert.equal((await g.hooks.get('tool_call')({toolName: 'read',
-    input: {path: allowed}}, childCtx))?.block, undefined);
-  assert.equal((await g.hooks.get('tool_call')({toolName: 'write',
-    input: {path: allowed}}, childCtx))?.block, undefined);
-  assert.equal((await g.hooks.get('tool_call')({toolName: 'bash',
-    input: {command: 'echo forbidden'}}, childCtx))?.block, true);
-  assert.equal((await g.hooks.get('tool_call')({toolName: 'edit',
-    input: {path: 'src/a.py'}}, childCtx))?.block, true);
-  const correctionActor = {kind: 'sub', depth: 1, name: boundary.role, id: started.id};
-  for (const intent of ['none', 'support_artifacts', 'production']) {
-    const nestedBoundary = intent === 'none'
-      ? {write_intent: 'none', ownership: 'workspace_write', baseline_required: false, allowed_paths: []}
-      : intent === 'support_artifacts'
-      ? {write_intent: 'support_artifacts', ownership: 'workspace_write', baseline_required: true,
-         workspace_baseline_ref: boundary.baseline.ref,
-         allowed_paths: ['.agents/orchestration/runtime/nested-support/worker1']}
-      : {write_intent: 'production', ownership: 'approved_production', baseline_required: true,
-         workspace_baseline_ref: boundary.baseline.ref, allowed_paths: [allowed]};
-    const nestedEnvelope = {delegation_id: 'worker1', parent: {id: started.id, role: boundary.role},
-      ...(intent === 'production' ? {runtime_state_ref: g.stateRef} : {}),
-      child: {role: intent === 'production' ? 'worker' : 'explorer'}, mutation_boundary: nestedBoundary};
-    const reason = coreNestedReason(g.root, correctionActor, childSession, nestedEnvelope);
-    assert.match(reason ?? '', /correction_execution_forbidden|nested tasks are not allowed/,
-      'nested delegation is forbidden for correction child: ' + intent);
-    const nestedItem = {name: 'worker1', agent: nestedEnvelope.child.role, solutionSpace: 'bounded nested control',
-      task: ['Assignment', 'References', 'Scope and constraints', 'Completion and verification', 'Handoff'].join('\n')};
-    const taskVerdict = await g.hooks.get('tool_call')({toolName: 'task', toolCallId: 'vp035-nested-' + intent,
-      input: {context: 'shared nested context', tasks: [nestedItem]}}, childCtx);
-    assert.equal(taskVerdict?.block, true, 'nested task is refused for correction: ' + intent);
-    assert.match(taskVerdict.reason, /correction_execution_forbidden|nested tasks are not allowed/);
-    const spawnVerdict = await g.hooks.get('before_subagent_spawn')({parentToolCallId: 'vp035-nested-' + intent,
-      itemIndex: 0, agent: nestedEnvelope.child.role, invocationKind: 'task'}, childCtx);
-    assert.equal(spawnVerdict?.block, true, 'nested spawn is refused for correction: ' + intent);
-    assert.match(spawnVerdict.reason, /correction_execution_forbidden|nested tasks are not allowed/);
-  }
-  const dir = path.join(g.root, `.agents/orchestration/runtime/${g.workflow}-evidence`);
-  const terminalRef = path.join(dir, `core-lifecycle-${g.info.active.sha256}-terminal.json`);
-  await g.events.get('task:subagent:lifecycle')({...started, id: 'foreign-child', status: 'completed'});
-  assert.equal(fs.existsSync(terminalRef), false, 'foreign completion cannot terminate correction');
-  await g.events.get('task:subagent:lifecycle')({...started, status: 'completed'});
-  const terminalBytes = fs.readFileSync(terminalRef);
-  const listed = fs.readdirSync(dir).sort();
-  await g.events.get('task:subagent:lifecycle')({...started, status: 'completed'});
-  assert.deepEqual(fs.readFileSync(terminalRef), terminalBytes, 'terminal replay preserves bytes');
-  assert.deepEqual(fs.readdirSync(dir).sort(), listed, 'replay must not create replacement records');
-  const finalState = g.read(g.stateRef).execution.project_knowledge;
-  assert.deepEqual(finalState.dispatch_claim, parentClaim,
-    'correction lifecycle preserves the original parent claim');
-  assert.deepEqual(finalState.correction_claim, correctionClaim,
-    'correction lifecycle preserves the original correction claim');
-
-  // After settlement clears the correction pointers, a fresh adapter has no
-  // in-memory call map and must correlate the late lifecycle by retained admission.
-  const settledState = g.read(g.stateRef);
-  delete settledState.execution.project_knowledge.correction_boundary;
-  delete settledState.execution.project_knowledge.correction_claim;
-  g.write(g.stateRef, settledState);
-  const parentTerminalRef = path.join(dir,
-    `core-lifecycle-${parentBoundary.sha256}-terminal.json`);
-  const parentTerminalBefore = fs.existsSync(parentTerminalRef)
-    ? fs.readFileSync(parentTerminalRef) : null;
-  const terminalsBefore = fs.readdirSync(dir)
-    .filter(name => name.endsWith('-terminal.json')).sort();
-  await g.shutdown();
-  const originalSpawn = cp.spawn;
-  const nativeRequests = [];
-  cp.spawn = (command, args, options) => {
-    const child = originalSpawn(command, args, options);
-    if (Array.isArray(args) && args.includes('--host-server') && child.stdin) {
-      const originalWrite = child.stdin.write.bind(child.stdin);
-      child.stdin.write = (chunk, ...rest) => {
-        try {
-          if (typeof chunk === 'string' && chunk.trim().startsWith('{')) {
-            const request = JSON.parse(chunk);
-            if (request.method === 'native-event') nativeRequests.push(request);
-          }
-        } catch {}
-        return originalWrite(chunk, ...rest);
-      };
-    }
-    return child;
-  };
-  syncBuiltinESMExports();
-  try {
-    const fresh = await loadG1Gate(g.root, g.ctx, t, null);
-    await fresh.events.get('task:subagent:lifecycle')({...started, status: 'completed'});
-    await fresh.shutdown();
-  } finally {
-    cp.spawn = originalSpawn;
-    syncBuiltinESMExports();
-  }
-  assert.ok(nativeRequests.some(request =>
-    request.params?.attempt_id === correctionAttemptId &&
-    request.params?.workflow_id === g.workflow &&
-    request.params?.event?.tool_call_id === toolCallId &&
-    request.params?.event?.role === boundary.role &&
-    request.params?.event?.child_id === started.id &&
-    request.params?.event?.status === 'completed'),
-  'fresh adapter must send the late event against the original correction attempt: ' +
-    JSON.stringify(nativeRequests.map(request => request.params)));
-  const parentTerminalAfter = fs.existsSync(parentTerminalRef)
-    ? fs.readFileSync(parentTerminalRef) : null;
-  assert.deepEqual(parentTerminalAfter, parentTerminalBefore,
-    'late correction replay must not create or rewrite a parent terminal');
-  assert.deepEqual(fs.readdirSync(dir)
-    .filter(name => name.endsWith('-terminal.json')).sort(), terminalsBefore,
-  'late correction replay must not add a terminal record');
-  assert.deepEqual(parentClaimBytes(), initialParentClaimBytes,
-    'late correction replay must preserve parent claim bytes');
-  assert.deepEqual(g.read(g.stateRef).execution.project_knowledge.dispatch_claim, parentClaim,
-    'late correction replay must preserve parent claim authority');
-});
-
 function scopeDefaultFiles() {
   return {
     'src/app.py': 'value = 1\n',
@@ -1984,234 +2012,105 @@ function scopeDefaultFiles() {
   };
 }
 
-test('CR-001: direct grants admit implementer, worker, tester verification and mixed read/write through every hook', async t => {
-  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+// The grant mechanism (authorize_scope / verify_scope, DIRECT_SCOPE / PLAN_SCOPE
+// markers, UI confirmation, 15-minute TTL, coordination grants) is retired. The
+// tests below keep the still-valid coverage on the `TARGETS:` route: identity,
+// inventory, conflict, batch cleanup and host-source patches. Helpers p2v016*
+// are defined with the p2-v016 detecting tests further down.
+test('CR-002: a declared implementer may submit a host-source patch mentioning bridge text; the bridge itself stays denied', async t => {
+  const f = p2v016Root(t);
   const guard = f.guard();
-  const mainCtx = f.main();
-  const params = (items) => ({ mode: 'direct', root: f.root, items });
-
-  // Implementer production: before -> spawn -> started -> guardWrite, reused by the same child.
-  const implGrant = await guard.authorizeScope(mainCtx,
-    params([{ role: 'implementer', operation: 'production', targets: ['src/app.py'] }]));
-  assert.equal(typeof implGrant.id, 'string');
-  assert.deepEqual(implGrant.scope,
-    { mode: 'direct', root: f.root, items: [{ role: 'implementer', operation: 'production', targets: ['src/app.py'] }] });
-  const implCall = 'direct-impl';
-  const implBefore = guard.before({ toolName: 'task', toolCallId: implCall,
-    input: { tasks: scopeMarkedTasks(['implementer'], implGrant.id) } }, mainCtx);
-  assert.equal(implBefore?.block, undefined, JSON.stringify(implBefore));
-  assert.match(implBefore.input.tasks[0].task, new RegExp(`DIRECT_SCOPE ${implGrant.id} 0`));
-  assert.match(implBefore.input.tasks[0].task, /Approved scope/);
-  const implChild = await scopeStart(f, guard, implCall, 0, 'implementer', 'impl-child', mainCtx);
-  const implMapped = guard.guardWrite({ toolName: 'edit',
-    input: { path: 'src/app.py', content: 'value = 3\n' } }, implChild.ctx);
-  assert.equal(implMapped?.block, undefined, JSON.stringify(implMapped));
-  assert.equal(implMapped.input.path, path.join(f.root, 'src/app.py'));
-  const implReuse = guard.guardWrite({ toolName: 'write',
-    input: { path: path.join(f.root, 'src/app.py'), content: 'value = 4\n' } }, implChild.ctx);
-  assert.equal(implReuse?.block, undefined, JSON.stringify(implReuse));
-  expectScopeBlock(guard.guardWrite({ toolName: 'edit',
-    input: { path: 'src/other.py', content: 'value = 5\n' } }, implChild.ctx),
-  /outside the approved targets/, 'direct implementer changed target');
-
-  // Mechanical worker.
-  const workerGrant = await guard.authorizeScope(mainCtx,
-    params([{ role: 'worker', operation: 'mechanical', targets: ['docs/note.md'] }]));
-  const workerCall = 'direct-worker';
-  const workerBefore = guard.before({ toolName: 'task', toolCallId: workerCall,
-    input: { tasks: scopeMarkedTasks(['worker'], workerGrant.id) } }, mainCtx);
-  assert.equal(workerBefore?.block, undefined, JSON.stringify(workerBefore));
-  const workerChild = await scopeStart(f, guard, workerCall, 0, 'worker', 'worker-child', mainCtx);
-  const workerWrite = guard.guardWrite({ toolName: 'write',
-    input: { path: 'docs/note.md', content: '# updated\n' } }, workerChild.ctx);
-  assert.equal(workerWrite?.block, undefined, JSON.stringify(workerWrite));
-  assert.equal(workerWrite.input.path, path.join(f.root, 'docs/note.md'));
-  expectScopeBlock(guard.guardWrite({ toolName: 'write',
-    input: { path: 'docs/other.md', content: '# denied\n' } }, workerChild.ctx),
-  /outside the approved targets/, 'worker changed target'); 
-
-  // Tester verification: exact argv/targets and verify_scope execution.
-  const verifyTarget = 'tests/test_probe.mjs';
-  const verifyArgv = ['node', '--test', verifyTarget];
-  const verifyGrant = await guard.authorizeScope(mainCtx, params([
-    { role: 'tester', operation: 'verify', targets: [verifyTarget], argv: verifyArgv },
-  ]));
-  const verifyCall = 'direct-verify';
-  const verifyBefore = guard.before({ toolName: 'task', toolCallId: verifyCall,
-    input: { tasks: scopeMarkedTasks(['tester'], verifyGrant.id) } }, mainCtx);
-  assert.equal(verifyBefore?.block, undefined, JSON.stringify(verifyBefore));
-  const verifyChild = await scopeStart(f, guard, verifyCall, 0, 'tester', 'verify-child', mainCtx);
-  assert.equal(guard.guardWrite({ toolName: 'verify_scope',
-    input: { argv: verifyArgv, targets: [verifyTarget] } }, verifyChild.ctx), undefined);
-  const executed = await guard.verifyScope(verifyChild.ctx,
-    { argv: verifyArgv, targets: [verifyTarget] }, undefined);
-  assert.equal(typeof executed.stdout, 'string');
-  await assert.rejects(() => guard.verifyScope(verifyChild.ctx,
-    { argv: ['node', '--test', 'tests/test_other.mjs'], targets: [verifyTarget] }, undefined),
-  /exact live verification grant required/);
-  await assert.rejects(() => guard.verifyScope(verifyChild.ctx,
-    { argv: verifyArgv, targets: ['tests/test_other.mjs'] }, undefined),
-  /exact live verification grant required/);
-  expectScopeBlock(guard.guardWrite({ toolName: 'verify_scope',
-    input: { argv: ['node', '--test', verifyTarget, '--test-name-pattern=x'], targets: [verifyTarget] } }, verifyChild.ctx),
-  /approved edits or exact verification/, 'verify scope changed argv');
-  expectScopeBlock(guard.guardWrite({ toolName: 'write',
-    input: { path: verifyTarget, content: '// denied\n' } }, verifyChild.ctx),
-  /approved edits or exact verification/, 'verify write');
-  assert.equal(guard.lifecycle({ ...verifyChild.lifecycle, status: 'completed' }), undefined);
-  await assert.rejects(() => guard.verifyScope(verifyChild.ctx,
-    { argv: verifyArgv, targets: [verifyTarget] }, undefined),
-  /exact live verification grant required/);
-  expectScopeBlock(guard.guardWrite({ toolName: 'verify_scope',
-    input: { argv: verifyArgv, targets: [verifyTarget] } }, verifyChild.ctx),
-  /exact live (?:(?:tester )?verification grant required|approved edits or exact verification)/,
-  'verify after terminal');
-
-  // Mixed DIRECT batch: reader and writer items keep their ordered identity.
-  const mixedGrant = await guard.authorizeScope(mainCtx, params([
-    { role: 'code_reviewer', operation: 'read', targets: [] },
-    { role: 'implementer', operation: 'production', targets: ['src/other.py'] },
-  ]));
-  const mixedCall = 'direct-mixed';
-  const mixedBefore = guard.before({ toolName: 'task', toolCallId: mixedCall,
-    input: { tasks: scopeMarkedTasks(['code_reviewer', 'implementer'], mixedGrant.id) } }, mainCtx);
-  assert.equal(mixedBefore?.block, undefined, JSON.stringify(mixedBefore));
-  assert.equal(mixedBefore.input.tasks.length, 2);
-  assert.match(mixedBefore.input.tasks[1].task, new RegExp(`DIRECT_SCOPE ${mixedGrant.id} 1`));
-  const reviewChild = await scopeStart(f, guard, mixedCall, 0, 'code_reviewer', 'review-child', mainCtx);
-  const mixedImpl = await scopeStart(f, guard, mixedCall, 1, 'implementer', 'mixed-impl-child', mainCtx);
-  assert.equal(guard.guardWrite({ toolName: 'read', input: { path: 'src/app.py' } }, reviewChild.ctx), undefined);
-  expectScopeBlock(guard.guardWrite({ toolName: 'write',
-    input: { path: 'src/other.py', content: 'denied\n' } }, reviewChild.ctx),
-  /approved edits or exact verification/, 'reader write denied');
-  const mixedWrite = guard.guardWrite({ toolName: 'edit',
-    input: { path: 'src/other.py', content: 'value = 6\n' } }, mixedImpl.ctx);
-  assert.equal(mixedWrite?.block, undefined, JSON.stringify(mixedWrite));
-
-  // CR-002: an authorized writer may submit a host-source patch mentioning bridge text.
-  const scriptGrant = await guard.authorizeScope(mainCtx,
-    params([{ role: 'implementer', operation: 'production', targets: ['.agents/scripts/knowledge_operations.py'] }]));
-  const scriptCall = 'direct-host-source';
-  assert.equal(guard.before({ toolName: 'task', toolCallId: scriptCall,
-    input: { tasks: scopeMarkedTasks(['implementer'], scriptGrant.id) } }, mainCtx)?.block, undefined);
-  const scriptChild = await scopeStart(f, guard, scriptCall, 0, 'implementer', 'host-source-child', mainCtx);
+  const d = await p2v016Dispatch(f, guard, [
+    p2v016Task('code_reviewer', null),
+    p2v016Task('implementer', p2v016Line('.agents/scripts/knowledge_operations.py')),
+  ]);
+  p2v016Admitted(d, 'host-source declaration beside a reader');
+  const reviewer = await p2v016Start(f, guard, d, 0, 'cr002-reader');
+  const child = await p2v016Start(f, guard, d, 1, 'cr002-host-source');
   const hostPatch = '*** Begin Patch\n*** Update File: .agents/scripts/knowledge_operations.py\n@@\n'
     + "+import knowledge_operations\n+run('python .agents/scripts/knowledge_runtime.py --host-server')\n*** End Patch";
-  const scriptWrite = guard.guardWrite({ toolName: 'edit', input: { input: hostPatch } }, scriptChild.ctx);
-  assert.equal(scriptWrite?.block, undefined, JSON.stringify(scriptWrite));
+  p2v016Open(guard.guardWrite({ toolName: 'edit', input: { input: hostPatch } }, child.ctx), 'declared host-source patch');
+  expectScopeBlock(guard.guardWrite({ toolName: 'bash',
+    input: { command: 'python .agents/scripts/knowledge_runtime.py --host-server' } }, child.ctx),
+  /main host operation/, 'declared writer bridge command');
+  assert.equal(guard.guardWrite({ toolName: 'read', input: { path: 'src/app.py' } }, reviewer.ctx), undefined);
+  expectScopeBlock(p2v016Write(guard, reviewer, '.agents/scripts/knowledge_operations.py'), null, 'reader write');
 });
 
-test('CR-001: coordination progress grants are reusable and deny source, runtime and other packages', async t => {
-  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+test('CR-001: a TARGETS batch refuses substituted, duplicate, unstarted and post-terminal use across hooks', async t => {
+  const f = p2v016Root(t);
   const guard = f.guard();
-  const mainCtx = f.main();
-  const progress = '.agents/plans/pkg-progress/progress.md';
-  const grant = await guard.authorizeScope(mainCtx, { mode: 'coordination', root: f.root,
-    package: '.agents/plans/pkg-progress',
-    items: [{ role: 'main', operation: 'coordination', targets: [progress] }] });
-  assert.equal(typeof grant.id, 'string');
-  for (const content of ['# progress one\n', '# progress two\n']) {
-    const allowed = guard.guardWrite({ toolName: 'write',
-      input: { path: progress, content } }, mainCtx);
-    assert.equal(allowed?.block, undefined, JSON.stringify(allowed));
-    assert.equal(allowed.input.path, path.join(f.root, progress));
+  const main = f.main({ hasUI: false, ui: undefined });
+  const declare = (callId, target) => guard.before({ toolName: 'task', toolCallId: callId,
+    input: { tasks: [p2v016Task('implementer', p2v016Line(target))] } }, main);
+  const spawnItem = (callId, overrides = {}, ctx = main) => guard.spawn({ parentToolCallId: callId, itemIndex: 0,
+    agent: 'implementer', invocationKind: 'task', ...overrides }, ctx);
+
+  // A task call identity is consumed once.
+  assert.notEqual(declare('identity-dup', 'src/a.py')?.block, true);
+  expectScopeBlock(declare('identity-dup', 'src/b.py'), /task identity already consumed|fresh matching/, 'duplicate task toolCallId');
+
+  // A spawn must match the declared call, index, role and root.
+  declare('spawn-role', 'src/b.py');
+  expectScopeBlock(await spawnItem('spawn-role', { agent: 'worker' }), /unreserved or substituted scoped spawn/, 'spawn role mismatch');
+  declare('spawn-index', 'src/c.py');
+  expectScopeBlock(await spawnItem('spawn-index', { itemIndex: 1 }), /unreserved or substituted scoped spawn/, 'spawn index mismatch');
+  declare('spawn-root', 'src/d.py');
+  expectScopeBlock(await spawnItem('spawn-root', {}, f.main({ cwd: path.dirname(f.root) })),
+    /unreserved or substituted scoped spawn|attached main host/, 'spawn root mismatch');
+
+  // A second spawn of the same item is refused.
+  const dup = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/e.py'))]);
+  p2v016Admitted(dup, 'duplicate-spawn batch');
+  await p2v016Start(f, guard, dup, 0, 'cr001-duplicate-child');
+  expectScopeBlock(await spawnItem(dup.callId), /unreserved or substituted scoped spawn|already/, 'duplicate spawn');
+
+  // An admitted item without a native start has no authority.
+  const unstarted = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/other.py'))]);
+  p2v016Admitted(unstarted, 'unstarted batch');
+  expectScopeBlock(guard.guardWrite({ toolName: 'edit', input: { path: 'src/other.py', content: 'value = 7\n' } },
+    scopeChildCtx(f, 'implementer', 'unstarted-child', f.session('unstarted-child'))), null, 'write before lifecycle start');
+
+  // A native start under another role is refused and binds nothing.
+  const badStart = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('docs/note.md'))]);
+  p2v016Admitted(badStart, 'bad-start batch');
+  await assert.rejects(async () => guard.lifecycle({ parentToolCallId: badStart.callId, index: 0, status: 'started',
+    agent: 'worker', id: 'bad-start-child', sessionFile: f.session('bad-start-child') }), /unmatched scope start/);
+  expectScopeBlock(guard.guardWrite({ toolName: 'write', input: { path: 'docs/note.md', content: 'x\n' } },
+    scopeChildCtx(f, 'worker', 'bad-start-child', f.session('bad-start-child-2'))), null, 'write after a refused start');
+
+  // Every terminal status ends the authority, and the finished call cannot be declared again.
+  for (const [index, status] of ['completed', 'aborted', 'failed'].entries()) {
+    const target = ['src/app.py', 'docs/note.md', 'docs/other.md'][index];
+    const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line(target))]);
+    p2v016Admitted(d, status + ' batch');
+    const child = await p2v016Start(f, guard, d, 0, 'terminal-child-' + status);
+    p2v016Open(p2v016Write(guard, child, target, 'edit'), status + ' live write');
+    await guard.lifecycle({ ...child.lifecycle, status });
+    expectScopeBlock(p2v016Write(guard, child, target, 'edit'), null, status + ' post-terminal write');
+    expectScopeBlock(guard.before({ toolName: 'task', toolCallId: d.callId,
+      input: { tasks: [p2v016Task('implementer', p2v016Line(target))] } }, main),
+    /task identity already consumed|fresh matching/, status + ' post-terminal re-declaration');
   }
-  expectScopeBlock(guard.guardWrite({ toolName: 'write',
-    input: { path: 'src/app.py', content: 'value = 9\n' } }, mainCtx),
-  /coordination scope|one coordination|target/, 'coordination source denial');
-  expectScopeBlock(guard.guardWrite({ toolName: 'write',
-    input: { path: '.agents/orchestration/runtime/wf-x.json', content: '{}' } }, mainCtx),
-  /coordination scope|one coordination|target/, 'coordination runtime denial');
-  expectScopeBlock(guard.guardWrite({ toolName: 'write',
-    input: { path: '.agents/plans/pkg-other/progress.md', content: '# denied\n' } }, mainCtx),
-  /coordination scope|one coordination|target/, 'coordination other package denial');
-  const mixedPatch = '*** Begin Patch\n*** Update File: .agents/plans/pkg-progress/progress.md\n@@\n+x\n'
-    + '*** Update File: src/app.py\n@@\n+y\n*** End Patch';
-  expectScopeBlock(guard.guardWrite({ toolName: 'edit', input: { input: mixedPatch } }, mainCtx),
-    /coordination scope|one coordination|target/, 'coordination mixed patch denial');
-  const rejections = [
-    { mode: 'coordination', root: f.root, package: '.agents/plans/pkg-progress',
-      items: [{ role: 'main', operation: 'coordination', targets: ['.agents/plans/pkg-progress/notes.md'] }] },
-    { mode: 'coordination', root: f.root, package: '.agents/plans/pkg-progress',
-      items: [{ role: 'main', operation: 'coordination', targets: ['.agents/plans/pkg-other/progress.md'] }] },
-    { mode: 'coordination', root: f.root, package: '.agents/plans/pkg-progress',
-      items: [{ role: 'main', operation: 'coordination', targets: ['src/app.py'] }] },
-    { mode: 'coordination', root: f.root, package: '.agents/plans/pkg-progress',
-      items: [{ role: 'main', operation: 'coordination', targets: ['.agents/orchestration/runtime/wf-x.json'] }] },
-  ];
-  for (const [index, request] of rejections.entries())
-    await assert.rejects(() => guard.authorizeScope(mainCtx, request), /package|report|protected|target|runtime/, 'coordination rejection ' + index);
 });
 
-test('CR-001: create_workflow revokes coordination grants, rejects live DIRECT grants and replaces stale revisions', async t => {
-  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+test('CR-001: reader capability drift after the first spawn refuses the reader item', async t => {
+  const f = p2v016Root(t);
   const guard = f.guard();
-  const mainCtx = f.main();
-  const progress = '.agents/plans/pkg-progress/progress.md';
-  let confirms = 0;
-  const confirming = f.main({ ui: { confirm: async () => { confirms++; return true; } } });
-  const coordination = () => guard.authorizeScope(confirming, { mode: 'coordination', root: f.root,
-    package: '.agents/plans/pkg-progress',
-    items: [{ role: 'main', operation: 'coordination', targets: [progress] }] });
-  await coordination();
-  assert.equal(confirms, 1);
-  assert.equal(guard.guardWrite({ toolName: 'write',
-    input: { path: progress, content: '# used\n' } }, mainCtx)?.block, undefined);
-  let created = 0;
-  const result = await guard.createWorkflow(async () => { created++; return { created: true }; });
-  assert.deepEqual(result, { created: true });
-  assert.equal(created, 1);
-  expectScopeBlock(guard.guardWrite({ toolName: 'write',
-    input: { path: progress, content: '# after create\n' } }, mainCtx),
-  /approved writer role|coordination/, 'old coordination grant after create_workflow');
-
-  const direct = await guard.authorizeScope(confirming, { mode: 'direct', root: f.root,
-    items: [{ role: 'implementer', operation: 'production', targets: ['src/app.py'] }] });
-  const call = 'direct-live-create';
-  assert.equal(guard.before({ toolName: 'task', toolCallId: call,
-    input: { tasks: scopeMarkedTasks(['implementer'], direct.id) } }, mainCtx)?.block, undefined);
-  const child = await scopeStart(f, guard, call, 0, 'implementer', 'live-direct-child', mainCtx);
-  let requested = 0;
-  await assert.rejects(() => guard.createWorkflow(async () => { requested++; return {}; }),
-    /finish or expire live scopes/);
-  assert.equal(requested, 0);
-  guard.lifecycle({ ...child.lifecycle, status: 'completed' });
-
-  // Workflow-scoped coordination: stale old grant is refused; re-issuing replaces it with a working one.
-  const wf = scopeWorkflow(f, { id: 'wf-coord', state: 'IMPLEMENTATION', agent: 'implementer' });
-  let revision = wf.revision;
-  const scopedParams = (rev) => ({ mode: 'coordination', root: f.root, workflow_id: 'wf-coord',
-    revision: rev, package: '.agents/plans/pkg-progress',
-    items: [{ role: 'main', operation: 'coordination', targets: [progress] }] });
-  const oldGrant = await guard.authorizeScope(confirming, scopedParams(revision));
-  const mutateRevision = (suffix) => {
-    const target = path.join(f.root, wf.ref);
-    const value = JSON.parse(fs.readFileSync(target, 'utf8'));
-    value.metadata.updated_at = '2026-12-20T00:00:0' + suffix + 'Z';
-    const raw = JSON.stringify(value, null, 2) + '\n';
-    fs.writeFileSync(target, raw);
-    revision = crypto.createHash('sha256').update(Buffer.from(raw)).digest('hex');
-    return revision;
-  };
-  mutateRevision('1');
-  expectScopeBlock(guard.guardWrite({ toolName: 'write',
-    input: { path: progress, content: '# stale old\n' } }, mainCtx),
-  /workflow conflict, revision or planning state changed/, 'stale coordination grant refused');
-  const newGrant = await guard.authorizeScope(confirming, scopedParams(revision));
-  assert.notEqual(newGrant.id, oldGrant.id);
-  assert.equal(guard.guardWrite({ toolName: 'write',
-    input: { path: progress, content: '# new grant\n' } }, mainCtx)?.block, undefined);
-
-  const report = '.agents/plans/pkg-progress/coordination-report-a.md';
-  const reportParams = (rev) => ({ mode: 'coordination', root: f.root, workflow_id: 'wf-coord',
-    revision: rev, package: '.agents/plans/pkg-progress',
-    items: [{ role: 'main', operation: 'coordination', targets: [report] }] });
-  const older = await guard.authorizeScope(confirming, reportParams(revision));
-  mutateRevision('2');
-  const replacement = await guard.authorizeScope(confirming, reportParams(revision));
-  assert.notEqual(replacement.id, older.id);
-  assert.equal(guard.guardWrite({ toolName: 'write',
-    input: { path: report, content: '# replaced\n' } }, mainCtx)?.block, undefined);
+  const main = f.main({ hasUI: false, ui: undefined });
+  const callId = 'cr001-reader-drift';
+  const tasks = [p2v016Task('implementer', p2v016Line('src/a.py')), p2v016Task('code_reviewer', null)];
+  assert.notEqual(guard.before({ toolName: 'task', toolCallId: callId, input: { tasks } }, main)?.block, true);
+  const first = await guard.spawn({ parentToolCallId: callId, itemIndex: 0, agent: 'implementer', invocationKind: 'task' }, main);
+  assert.notEqual(first?.block, true, first?.reason);
+  const adapterPath = path.join(f.root, '.omp/agents/code_reviewer.md');
+  const adapterText = fs.readFileSync(adapterPath, 'utf8');
+  const eol = adapterText.includes('\r\n') ? '\r\n' : '\n';
+  const drifted = adapterText.replace(`  - yield${eol}`, `  - find${eol}  - yield${eol}`);
+  assert.notEqual(drifted, adapterText, 'capability drift must modify the adapter');
+  fs.writeFileSync(adapterPath, drifted);
+  expectScopeBlock(await guard.spawn({ parentToolCallId: callId, itemIndex: 1, agent: 'code_reviewer',
+    invocationKind: 'task' }, main), /reader capability changed|verified reader/, 'reader capability drift');
 });
 
 test('CR-001: req_analyzer and explorer support dispatch uses real adapters, analysis writes and denies production/runtime', async t => {
@@ -2280,155 +2179,16 @@ test('CR-001: req_analyzer and explorer support dispatch uses real adapters, ana
   const readerEol = readerText.includes('\r\n') ? '\r\n' : '\n';
   assert.equal(guard.before({ toolName: 'task', toolCallId: 'support-drift',
     input: { tasks: [{ agent: 'thinker', task: 'Assignment' }] } }, mainCtx), undefined);
-  const readerDrift = readerText.replace(`  - glob${readerEol}`, `  - glob${readerEol}  - find${readerEol}`);
+  // Drift before the first spawn is judged at that spawn: a mutating tool is no verified reader.
+  const readerDrift = readerText.replace(`  - glob${readerEol}`, `  - glob${readerEol}  - edit${readerEol}`);
   assert.notEqual(readerDrift, readerText, 'unmarked reader capability drift must change adapter');
   fs.writeFileSync(readerAdapter, readerDrift);
   expectScopeBlock(await guard.spawn({ parentToolCallId: 'support-drift', itemIndex: 0,
     agent: 'thinker', invocationKind: 'task' }, mainCtx),
-  /reader capability changed/, 'unmarked reader capability drift');
+  /not a verified reader/, 'unmarked reader capability drift');
 });
 
-test('CR-001: direct scope refuses forged, reused, mismatched, unstarted and post-terminal use across hooks', async t => {
-  const f = scopeRoot(t, { files: scopeDefaultFiles() });
-  const guard = f.guard();
-  const mainCtx = f.main();
-  const paramsFor = (target = 'src/a.py') => ({ mode: 'direct', root: f.root,
-    items: [{ role: 'implementer', operation: 'production', targets: [target] }] });
-  await assert.rejects(() => guard.authorizeScope(f.main({ hasUI: false }), paramsFor()),
-    /interactive main host required/);
-  await assert.rejects(() => guard.authorizeScope(f.main({ ui: { confirm: async () => false } }), paramsFor()),
-    /scope not confirmed/);
-  let prompts = 0;
-  await assert.rejects(() => guard.authorizeScope(
-    f.main({ ui: { confirm: async () => { prompts++; return 'yes'; } } }), paramsFor()),
-  /scope not confirmed/);
-  assert.equal(prompts, 1);
-  await assert.rejects(() => guard.authorizeScope(
-    { ...f.main(), agent: { kind: 'sub', name: 'implementer', id: 'forged-child', depth: 1 } }, paramsFor()),
-  /interactive main host required/);
-  await assert.rejects(() => guard.authorizeScope(f.main({ cwd: path.dirname(f.root) }), paramsFor()),
-    /interactive main host required/);
-  await assert.rejects(() => guard.authorizeScope(f.main(), { ...paramsFor(), root: '.' }),
-    /physical checkout root/);
-  await assert.rejects(() => guard.authorizeScope(f.main(), { ...paramsFor(), root: path.dirname(f.root) }),
-    /physical checkout root/);
-
-  expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'forged-id',
-    input: { tasks: scopeMarkedTasks(['implementer'], 'not-a-grant') } }, mainCtx),
-  /one unused grant|fresh matching|role/, 'forged grant id');
-
-  const grant = await guard.authorizeScope(mainCtx, paramsFor('src/a.py'));
-  expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'wrong-index',
-    input: { tasks: [{ agent: 'implementer', task: `Assignment\nDIRECT_SCOPE ${grant.id} 1` }] } }, mainCtx),
-  /wrong scope marker/, 'wrong marker index');
-  expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'wrong-role',
-    input: { tasks: [{ agent: 'worker', task: `Assignment\nDIRECT_SCOPE ${grant.id} 0` }] } }, mainCtx),
-  /wrong scope marker|role/, 'wrong marker role');
-  expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'mixed-managed',
-    input: { tasks: [{ agent: 'implementer',
-      task: `Assignment\nDIRECT_SCOPE ${grant.id} 0\nKNOWLEDGE_CORE_BOUNDARY d1 ${'a'.repeat(64)}` }] } }, mainCtx),
-  /unmixed scope|scope marker|role/, 'managed marker mixed with direct scope');
-  const call = 'direct-reject';
-  assert.equal(guard.before({ toolName: 'task', toolCallId: call,
-    input: { tasks: scopeMarkedTasks(['implementer'], grant.id) } }, mainCtx)?.block, undefined);
-  expectScopeBlock(guard.before({ toolName: 'task', toolCallId: call,
-    input: { tasks: [{ agent: 'implementer', task: 'Assignment' }] } }, mainCtx),
-  /task identity already consumed|fresh matching/, 'duplicate task toolCallId');
-  expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'reuse-grant',
-    input: { tasks: scopeMarkedTasks(['implementer'], grant.id) } }, mainCtx),
-  /one unused grant|complete batch/, 'reused grant id');
-
-  const freshBefore = async (target, callId) => {
-    const fresh = await guard.authorizeScope(mainCtx, paramsFor(target));
-    const before = guard.before({ toolName: 'task', toolCallId: callId,
-      input: { tasks: scopeMarkedTasks(['implementer'], fresh.id) } }, mainCtx);
-    assert.equal(before?.block, undefined, `${callId} before must pass: ${JSON.stringify(before)}`);
-    return fresh;
-  };
-  await freshBefore('src/b.py', 'spawn-role');
-  expectScopeBlock(await guard.spawn({ parentToolCallId: 'spawn-role', itemIndex: 0,
-    agent: 'worker', invocationKind: 'task' }, mainCtx),
-  /unreserved or substituted scoped spawn/, 'spawn role mismatch');
-  await freshBefore('src/c.py', 'spawn-index');
-  expectScopeBlock(await guard.spawn({ parentToolCallId: 'spawn-index', itemIndex: 1,
-    agent: 'implementer', invocationKind: 'task' }, mainCtx),
-  /unreserved or substituted scoped spawn/, 'spawn index mismatch');
-  await freshBefore('src/d.py', 'spawn-root');
-  expectScopeBlock(await guard.spawn({ parentToolCallId: 'spawn-root', itemIndex: 0,
-    agent: 'implementer', invocationKind: 'task' }, f.main({ cwd: path.dirname(f.root) })),
-  /unreserved or substituted scoped spawn/, 'spawn root mismatch');
-
-  const duplicateGrant = await freshBefore('src/e.py', 'spawn-duplicate');
-  const duplicateChild = await scopeStart(f, guard, 'spawn-duplicate', 0,
-    'implementer', 'duplicate-child', mainCtx);
-  expectScopeBlock(await guard.spawn({ parentToolCallId: 'spawn-duplicate', itemIndex: 0,
-    agent: 'implementer', invocationKind: 'task' }, mainCtx),
-  /unreserved or substituted scoped spawn|already/, 'duplicate spawn');
-  assert.equal(duplicateGrant.id.length > 0, true);
-  assert.ok(duplicateChild.ctx);
-
-  await freshBefore('src/other.py', 'missing-start');
-  assert.equal(await guard.spawn({ parentToolCallId: 'missing-start', itemIndex: 0,
-    agent: 'implementer', invocationKind: 'task' }, mainCtx), undefined);
-  const unstartedSession = f.session('unstarted-child');
-  expectScopeBlock(guard.guardWrite({ toolName: 'edit',
-    input: { path: 'src/other.py', content: 'value = 7\n' } },
-  scopeChildCtx(f, 'implementer', 'unstarted-child', unstartedSession)),
-  /approved child start|wrong role|scope/, 'guardWrite before lifecycle start');
-
-  await freshBefore('docs/note.md', 'bad-start');
-  assert.equal(await guard.spawn({ parentToolCallId: 'bad-start', itemIndex: 0,
-    agent: 'implementer', invocationKind: 'task' }, mainCtx), undefined);
-  const badSession = f.session('bad-start-child');
-  assert.throws(() => guard.lifecycle({ parentToolCallId: 'bad-start', index: 0,
-    status: 'started', agent: 'worker', id: 'bad-start-child', sessionFile: badSession }),
-  /unmatched scope start/);
-
-  for (const [index, status] of ['completed', 'aborted', 'failed'].entries()) {
-    const target = ['src/app.py', 'docs/note.md', 'docs/other.md'][index];
-    const terminalCall = 'terminal-' + status;
-    const terminalGrant = await freshBefore(target, terminalCall);
-    const child = await scopeStart(f, guard, terminalCall, 0,
-      'implementer', 'terminal-child-' + status, mainCtx);
-    assert.equal(guard.guardWrite({ toolName: 'edit',
-      input: { path: target, content: 'value = 8\n' } }, child.ctx)?.block, undefined);
-    if (status === 'completed') {
-      expectScopeBlock(guard.guardWrite({ toolName: 'edit',
-        input: { path: target, content: 'value = 8\n' } }, { ...child.ctx, cwd: path.dirname(f.root) }),
-      /approved child start|scope|wrong|role/, 'guardWrite changed root');
-    }
-    assert.equal(guard.lifecycle({ ...child.lifecycle, status }), undefined);
-    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
-      input: { path: target, content: 'value = 9\n' } }, child.ctx),
-    /approved child start|scope expired|revoked|approved writer/, status + ' post-terminal guardWrite');
-    expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'after-' + status,
-      input: { tasks: scopeMarkedTasks(['implementer'], terminalGrant.id) } }, mainCtx),
-    /one unused grant|complete batch|scope expired|revoked/, status + ' post-terminal grant reuse');
-  }
-});
-
-test('CR-001: direct scope capability drift and conflicting workflows are denied between hooks', async t => {
-  {
-    const f = scopeRoot(t, { files: scopeDefaultFiles() });
-    const guard = f.guard();
-    const mainCtx = f.main();
-    const grant = await guard.authorizeScope(mainCtx, { mode: 'direct', root: f.root, items: [
-      { role: 'code_reviewer', operation: 'read', targets: [] },
-      { role: 'implementer', operation: 'production', targets: ['src/app.py'] },
-    ] });
-    const call = 'capability-drift';
-    assert.equal(guard.before({ toolName: 'task', toolCallId: call,
-      input: { tasks: scopeMarkedTasks(['code_reviewer', 'implementer'], grant.id) } }, mainCtx)?.block, undefined);
-    const adapterPath = path.join(f.root, '.omp/agents/code_reviewer.md');
-    const adapterText = fs.readFileSync(adapterPath, 'utf8');
-    const eol = adapterText.includes('\r\n') ? '\r\n' : '\n';
-    const drifted = adapterText.replace(`  - yield${eol}`, `  - find${eol}  - yield${eol}`);
-    assert.notEqual(drifted, adapterText, 'capability drift must modify the adapter');
-    fs.writeFileSync(adapterPath, drifted);
-    expectScopeBlock(await guard.spawn({ parentToolCallId: call, itemIndex: 0,
-      agent: 'code_reviewer', invocationKind: 'task' }, mainCtx),
-    /reader capability changed/, 'reader capability drift');
-  }
+test('CR-001: a live workflow of any state refuses declared writers before spawn, at spawn and at write', async t => {
   const variants = [
     { name: 'running', state: 'IMPLEMENTATION', agent: 'implementer', previous: 'QUICK_PLANNING', status: 'running' },
     { name: 'idle', state: 'QUICK_ANALYSIS', agent: 'req_analyzer', previous: null, status: 'running' },
@@ -2436,306 +2196,74 @@ test('CR-001: direct scope capability drift and conflicting workflows are denied
     { name: 'approval-waiting', state: 'PLAN_REVIEW', agent: 'main', previous: 'QUICK_PLANNING',
       status: 'running', approvalRequired: true, approvalStatus: 'pending' },
   ];
+  const conflict = /settle every workflow|incomplete workflow inventory|workflow conflict/;
   for (const variant of variants) {
-    const f = scopeRoot(t, { files: scopeDefaultFiles() });
+    const f = p2v016Root(t);
     const guard = f.guard();
-    const mainCtx = f.main();
-    const conflict = /settle every workflow|incomplete workflow inventory|workflow conflict|scope expired|revoked/;
-    const writeWorkflow = () => scopeWorkflow(f, { id: 'wf-' + variant.name.replaceAll('_', '-'),
-      state: variant.state, agent: variant.agent, previous: variant.previous, status: variant.status,
+    const main = f.main({ hasUI: false, ui: undefined });
+    const writeWorkflow = () => scopeWorkflow(f, { id: 'wf-' + variant.name, state: variant.state,
+      agent: variant.agent, previous: variant.previous, status: variant.status,
       ...(variant.approvalRequired ? { approvalRequired: true, approvalStatus: variant.approvalStatus } : {}) });
-    const params = target => ({ mode: 'direct', root: f.root,
-      items: [{ role: 'implementer', operation: 'production', targets: [target] }] });
 
-    const beforeGrant = await guard.authorizeScope(mainCtx, params('src/a.py'));
+    // Present before the batch.
     const introducedBefore = writeWorkflow();
-    expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'conf-before-' + variant.name,
-      input: { tasks: scopeMarkedTasks(['implementer'], beforeGrant.id) } }, mainCtx),
-    conflict, variant.name + ' before');
+    const refusedBatch = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/a.py'))]);
+    p2v016Refused(f, guard, refusedBatch, variant.name + ' before the batch', { item: null, reason: conflict });
     fs.rmSync(path.join(f.root, introducedBefore.ref));
 
-    const spawnGrant = await guard.authorizeScope(mainCtx, params('src/b.py'));
-    assert.equal(guard.before({ toolName: 'task', toolCallId: 'conf-spawn-' + variant.name,
-      input: { tasks: scopeMarkedTasks(['implementer'], spawnGrant.id) } }, mainCtx)?.block, undefined);
+    // Introduced between tool_call and the first spawn.
+    const callId = 'conf-spawn-' + variant.name;
+    assert.notEqual(guard.before({ toolName: 'task', toolCallId: callId,
+      input: { tasks: [p2v016Task('implementer', p2v016Line('src/b.py'))] } }, main)?.block, true);
     const introducedSpawn = writeWorkflow();
-    expectScopeBlock(await guard.spawn({ parentToolCallId: 'conf-spawn-' + variant.name, itemIndex: 0,
-      agent: 'implementer', invocationKind: 'task' }, mainCtx),
-    conflict, variant.name + ' spawn');
+    expectScopeBlock(await guard.spawn({ parentToolCallId: callId, itemIndex: 0, agent: 'implementer',
+      invocationKind: 'task' }, main), conflict, variant.name + ' at spawn');
     fs.rmSync(path.join(f.root, introducedSpawn.ref));
 
-    const writeGrant = await guard.authorizeScope(mainCtx, params('src/c.py'));
-    const writeCall = 'conf-write-' + variant.name;
-    assert.equal(guard.before({ toolName: 'task', toolCallId: writeCall,
-      input: { tasks: scopeMarkedTasks(['implementer'], writeGrant.id) } }, mainCtx)?.block, undefined);
-    const child = await scopeStart(f, guard, writeCall, 0,
-      'implementer', 'conflict-child-' + variant.name, mainCtx);
+    // Introduced after the child started.
+    const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/c.py'))]);
+    p2v016Admitted(d, variant.name + ' admitted batch');
+    const child = await p2v016Start(f, guard, d, 0, 'conflict-child-' + variant.name);
+    p2v016Open(p2v016Write(guard, child, 'src/c.py', 'edit'), variant.name + ' write before the workflow');
     writeWorkflow();
-    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
-      input: { path: 'src/c.py', content: 'c = 99\n' } }, child.ctx),
-    conflict, variant.name + ' guardWrite');
+    expectScopeBlock(p2v016Write(guard, child, 'src/c.py', 'edit'), conflict, variant.name + ' at write');
   }
 });
 
-test('CR-001: duplicate workflow IDs across linked roots and incomplete inventory are denied between hooks', async t => {
+test('CR-001: a workflow in a linked worktree and an incomplete inventory refuse declared writers', async t => {
   {
-    const f = scopeRoot(t, { files: scopeDefaultFiles() });
+    const f = p2v016Root(t);
     const guard = f.guard();
-    const mainCtx = f.main();
     const wf = scopeWorkflow(f, { id: 'wf-linked', state: 'IMPLEMENTATION', agent: 'implementer' });
-    const progress = '.agents/plans/pkg-progress/progress.md';
-    const grant = await guard.authorizeScope(mainCtx, { mode: 'coordination', root: f.root,
-      workflow_id: 'wf-linked', revision: wf.revision, package: '.agents/plans/pkg-progress',
-      items: [{ role: 'main', operation: 'coordination', targets: [progress] }] });
-    assert.equal(typeof grant.id, 'string');
     const linked = path.join(f.base, 'linked');
     execFileSync('git', ['worktree', 'add', '--detach', linked], { cwd: f.root,
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     const linkedRuntime = path.join(linked, '.agents/orchestration/runtime');
     fs.mkdirSync(linkedRuntime, { recursive: true });
     fs.copyFileSync(path.join(f.root, wf.ref), path.join(linkedRuntime, 'wf-linked.json'));
-    expectScopeBlock(guard.guardWrite({ toolName: 'write',
-      input: { path: progress, content: '# duplicate id\n' } }, mainCtx),
-    /workflow conflict|duplicate|scope expired|revoked/, 'duplicate ID across linked roots');
+    // Only the other checkout holds the live workflow: this checkout's batch is still refused.
+    fs.rmSync(path.join(f.root, wf.ref));
+    const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/a.py'))]);
+    p2v016Refused(f, guard, d, 'workflow only in a linked root', { item: null, reason: /settle every workflow|workflow conflict|incomplete workflow inventory/ });
   }
   {
-    const f = scopeRoot(t, { files: scopeDefaultFiles() });
+    const f = p2v016Root(t);
     const guard = f.guard();
-    const mainCtx = f.main();
-    const params = target => ({ mode: 'direct', root: f.root,
-      items: [{ role: 'implementer', operation: 'production', targets: [target] }] });
-    const beforeGrant = await guard.authorizeScope(mainCtx, params('src/a.py'));
     const runtimeDir = path.join(f.root, '.agents/orchestration/runtime');
     fs.mkdirSync(runtimeDir, { recursive: true });
+    const incomplete = /incomplete workflow inventory|settle every workflow|cannot inventory/;
     fs.writeFileSync(path.join(runtimeDir, 'stray.txt'), 'incomplete\n');
-    expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'incomplete-before',
-      input: { tasks: scopeMarkedTasks(['implementer'], beforeGrant.id) } }, mainCtx),
-    /incomplete workflow inventory|settle every workflow|cannot inventory/, 'incomplete inventory before');
+    const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/a.py'))]);
+    p2v016Refused(f, guard, d, 'incomplete inventory before the batch', { item: null, reason: incomplete });
     fs.rmSync(path.join(runtimeDir, 'stray.txt'));
 
-    const writeGrant = await guard.authorizeScope(mainCtx, params('src/b.py'));
-    const call = 'incomplete-write';
-    assert.equal(guard.before({ toolName: 'task', toolCallId: call,
-      input: { tasks: scopeMarkedTasks(['implementer'], writeGrant.id) } }, mainCtx)?.block, undefined);
-    const child = await scopeStart(f, guard, call, 0, 'implementer', 'incomplete-child', mainCtx);
+    const admitted = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/b.py'))]);
+    p2v016Admitted(admitted, 'inventory is complete again');
+    const child = await p2v016Start(f, guard, admitted, 0, 'incomplete-child');
     fs.writeFileSync(path.join(runtimeDir, 'stray.txt'), 'incomplete\n');
-    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
-      input: { path: 'src/b.py', content: 'b = 2\n' } }, child.ctx),
-    /incomplete workflow inventory|settle every workflow|cannot inventory/, 'incomplete inventory guardWrite');
+    expectScopeBlock(p2v016Write(guard, child, 'src/b.py', 'edit'), incomplete, 'incomplete inventory at write');
   }
 });
-
-test('CR-001: grant expiry follows monotonic time despite Date.now rollback or roll-forward and shutdown revokes grants', async t => {
-  const f = scopeRoot(t, { files: scopeDefaultFiles() });
-  let clock = 1000;
-  const guard = f.guard({ now: () => clock });
-  const mainCtx = f.main();
-  const day = 24 * 60 * 60 * 1000;
-  const ttl = 15 * 60 * 1000;
-  const paramsFor = (target) => ({ mode: 'direct', root: f.root,
-    items: [{ role: 'implementer', operation: 'production', targets: [target] }] });
-  const realNow = Date.now;
-  try {
-    // Date.now rolled forward/backward within the monotonic TTL does not expire the grant.
-    const g1 = await guard.authorizeScope(mainCtx, paramsFor('src/a.py'));
-    const call1 = 'expiry-valid';
-    Date.now = () => realNow() + day;
-    clock += 10;
-    assert.equal(guard.before({ toolName: 'task', toolCallId: call1,
-      input: { tasks: scopeMarkedTasks(['implementer'], g1.id) } }, mainCtx)?.block, undefined);
-    Date.now = () => realNow() - day;
-    clock += 10;
-    assert.equal(await guard.spawn({ parentToolCallId: call1, itemIndex: 0,
-      agent: 'implementer', invocationKind: 'task' }, mainCtx), undefined);
-    const session1 = f.session('expiry-valid-child');
-    assert.equal(guard.lifecycle({ parentToolCallId: call1, index: 0, status: 'started',
-      agent: 'implementer', id: 'expiry-valid-child', sessionFile: session1 }), undefined);
-    Date.now = () => realNow() - day;
-    clock += 10;
-    assert.equal(guard.guardWrite({ toolName: 'edit',
-      input: { path: 'src/a.py', content: 'value = 10\n' } },
-    scopeChildCtx(f, 'implementer', 'expiry-valid-child', session1))?.block, undefined);
-
-    // Expired at before even before any sweep, with Date.now rolled backward.
-    const g2 = await guard.authorizeScope(mainCtx, paramsFor('src/b.py'));
-    const issued2 = clock;
-    clock = issued2 + ttl;
-    Date.now = () => realNow() - day;
-    expectScopeBlock(guard.before({ toolName: 'task', toolCallId: 'expired-before',
-      input: { tasks: scopeMarkedTasks(['implementer'], g2.id) } }, mainCtx),
-    /scope expired or revoked|expired|revoked/, 'expired at before');
-
-    // Expired at spawn with Date.now rolled forward; before had succeeded inside TTL.
-    const g3 = await guard.authorizeScope(mainCtx, paramsFor('src/c.py'));
-    const issued3 = clock;
-    Date.now = () => realNow() + day;
-    clock = issued3 + 100;
-    assert.equal(guard.before({ toolName: 'task', toolCallId: 'expired-spawn',
-      input: { tasks: scopeMarkedTasks(['implementer'], g3.id) } }, mainCtx)?.block, undefined);
-    clock = issued3 + ttl;
-    Date.now = () => realNow() + day;
-    expectScopeBlock(await guard.spawn({ parentToolCallId: 'expired-spawn', itemIndex: 0,
-      agent: 'implementer', invocationKind: 'task' }, mainCtx),
-    /scope expired or revoked|expired|revoked/, 'expired at spawn');
-
-    // Expired at guardWrite with Date.now rolled backward; started child was live before expiry.
-    const g4 = await guard.authorizeScope(mainCtx, paramsFor('src/d.py'));
-    const issued4 = clock;
-    Date.now = () => realNow() + day;
-    clock = issued4 + 100;
-    const call4 = 'expired-write';
-    assert.equal(guard.before({ toolName: 'task', toolCallId: call4,
-      input: { tasks: scopeMarkedTasks(['implementer'], g4.id) } }, mainCtx)?.block, undefined);
-    const session4 = f.session('expired-write-child');
-    assert.equal(await guard.spawn({ parentToolCallId: call4, itemIndex: 0,
-      agent: 'implementer', invocationKind: 'task' }, mainCtx), undefined);
-    assert.equal(guard.lifecycle({ parentToolCallId: call4, index: 0, status: 'started',
-      agent: 'implementer', id: 'expired-write-child', sessionFile: session4 }), undefined);
-    Date.now = () => realNow() - day;
-    clock = issued4 + ttl;
-    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
-      input: { path: 'src/d.py', content: 'd = 2\n' } },
-    scopeChildCtx(f, 'implementer', 'expired-write-child', session4)),
-    /scope expired or revoked|expired|revoked/, 'expired at guardWrite');
-
-    // Shutdown revokes a live started grant even before expiry.
-    const g5 = await guard.authorizeScope(mainCtx, paramsFor('src/e.py'));
-    const issued5 = clock;
-    Date.now = () => realNow() + day;
-    clock = issued5 + 100;
-    const call5 = 'shutdown-grant';
-    assert.equal(guard.before({ toolName: 'task', toolCallId: call5,
-      input: { tasks: scopeMarkedTasks(['implementer'], g5.id) } }, mainCtx)?.block, undefined);
-    const session5 = f.session('shutdown-child');
-    assert.equal(await guard.spawn({ parentToolCallId: call5, itemIndex: 0,
-      agent: 'implementer', invocationKind: 'task' }, mainCtx), undefined);
-    assert.equal(guard.lifecycle({ parentToolCallId: call5, index: 0, status: 'started',
-      agent: 'implementer', id: 'shutdown-child', sessionFile: session5 }), undefined);
-    guard.shutdown();
-    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
-      input: { path: 'src/e.py', content: 'e = 2\n' } },
-    scopeChildCtx(f, 'implementer', 'shutdown-child', session5)),
-    /approved child start|scope expired|revoked|scope/, 'shutdown revokes live grant');
-  } finally {
-    Date.now = realNow;
-  }
-});
-
-test('CR-003: planner PLAN_SCOPE admits assigned slots and denies sibling, unassigned, progress, protected, alias and mixed edits without change', async t => {
-  const f = scopeRoot(t, { files: scopeDefaultFiles() });
-  const guard = f.guard();
-  const mainCtx = f.main();
-  const pkg = '.agents/plans/pkg-a';
-  const spec = pkg + '/spec.md';
-  const impl = pkg + '/implementation-plan.md';
-  const wf = scopeWorkflow(f, { id: 'wf-plan', state: 'QUICK_PLANNING', agent: 'planner',
-    previous: 'QUICK_ANALYSIS', artifacts: {
-      spec, implementation_plan: impl, tasks: pkg + '/tasks.md',
-      verification_plan: pkg + '/verification-plan.md',
-    } });
-  const planningParams = (overrides = {}) => ({ mode: 'planning', root: f.root,
-    workflow_id: 'wf-plan', revision: wf.revision, package: pkg,
-    items: [{ role: 'planner', operation: 'planning', targets: [spec, impl] }], ...overrides });
-  const grant = await guard.authorizeScope(mainCtx, planningParams());
-  assert.equal(typeof grant.id, 'string');
-  const call = 'plan-call';
-  const before = guard.before({ toolName: 'task', toolCallId: call,
-    input: { tasks: scopeMarkedTasks(['planner'], grant.id, 'PLAN_SCOPE') } }, mainCtx);
-  assert.equal(before?.block, undefined, JSON.stringify(before));
-  assert.match(before.input.tasks[0].task, new RegExp(`PLAN_SCOPE ${grant.id} 0`));
-  const child = await scopeStart(f, guard, call, 0, 'planner', 'plan-child', mainCtx);
-  const specBefore = fs.readFileSync(path.join(f.root, spec), 'utf8');
-  const tasksBefore = fs.readFileSync(path.join(f.root, pkg + '/tasks.md'), 'utf8');
-  const siblingBefore = fs.readFileSync(path.join(f.root, '.agents/plans/pkg-b/spec.md'), 'utf8');
-  const first = guard.guardWrite({ toolName: 'edit',
-    input: { path: spec, content: '# spec updated\n' } }, child.ctx);
-  assert.equal(first?.block, undefined, JSON.stringify(first));
-  assert.equal(first.input.path, path.join(f.root, spec));
-  const second = guard.guardWrite({ toolName: 'write',
-    input: { path: path.join(f.root, impl), content: '# impl\n' } }, child.ctx);
-  assert.equal(second?.block, undefined, JSON.stringify(second));
-  const third = guard.guardWrite({ toolName: 'edit',
-    input: { path: spec, content: '# spec again\n' } }, child.ctx);
-  assert.equal(third?.block, undefined, JSON.stringify(third));
-  expectScopeBlock(guard.guardWrite({ toolName: 'write',
-    input: { path: '.agents/plans/pkg-b/spec.md', content: '# hijack\n' } }, child.ctx),
-  /outside the approved targets/, 'planner sibling package write');
-  expectScopeBlock(guard.guardWrite({ toolName: 'write',
-    input: { path: pkg + '/tasks.md', content: '# hijack\n' } }, child.ctx),
-  /outside the approved targets/, 'planner unassigned slot write');
-  expectScopeBlock(guard.guardWrite({ toolName: 'write',
-    input: { path: pkg + '/progress.md', content: '# hijack\n' } }, child.ctx),
-  /outside the approved targets/, 'planner progress write');
-  expectScopeBlock(guard.guardWrite({ toolName: 'bash',
-    input: { command: 'echo hi' } }, child.ctx),
-  /approved edits or exact verification|delegation/, 'planner bash');
-  const mixedPatch = '*** Begin Patch\n*** Update File: ' + spec + '\n@@\n+# changed\n'
-    + '*** Update File: ' + pkg + '/tasks.md\n@@\n+# changed\n*** End Patch';
-  expectScopeBlock(guard.guardWrite({ toolName: 'edit',
-    input: { input: mixedPatch } }, child.ctx),
-  /outside the approved targets|approved edits/, 'planner mixed valid and invalid edit');
-  assert.equal(fs.readFileSync(path.join(f.root, spec), 'utf8'), specBefore);
-  assert.equal(fs.readFileSync(path.join(f.root, pkg + '/tasks.md'), 'utf8'), tasksBefore);
-  assert.equal(fs.readFileSync(path.join(f.root, '.agents/plans/pkg-b/spec.md'), 'utf8'), siblingBefore);
-  assert.equal(fs.existsSync(path.join(f.root, pkg + '/progress.md')), false);
-
-  const rejections = [
-    ['sibling package', { mode: 'planning', root: f.root, workflow_id: 'wf-plan', revision: wf.revision,
-      package: '.agents/plans/pkg-b', items: [{ role: 'planner', operation: 'planning',
-        targets: ['.agents/plans/pkg-b/spec.md'] }] }, /wrong planning package|outside the declared package|planning slot/],
-    ['sibling target', planningParams({ items: [{ role: 'planner', operation: 'planning',
-      targets: ['.agents/plans/pkg-b/spec.md'] }] }), /outside the declared package/],
-    ['unassigned slot', planningParams({ items: [{ role: 'planner', operation: 'planning',
-      targets: [pkg + '/notes.md'] }] }), /assign each planning slot once/],
-    ['progress', planningParams({ items: [{ role: 'planner', operation: 'planning',
-      targets: [pkg + '/progress.md'] }] }), /assign each planning slot once/],
-    ['protected name', planningParams({ items: [{ role: 'planner', operation: 'planning',
-      targets: [pkg + '/AGENTS.md'] }] }), /assign each planning slot once|protected/],
-    ['protected runtime', planningParams({ items: [{ role: 'planner', operation: 'planning',
-      targets: ['.agents/orchestration/runtime/x.md'] }] }), /protected|outside the declared package/],
-    ['case alias', planningParams({ items: [{ role: 'planner', operation: 'planning',
-      targets: [pkg + '/Spec.md'] }] }), /case-alias|outside|slot/],
-    ['duplicate slot aliases', planningParams({ items: [{ role: 'planner', operation: 'planning',
-      targets: [impl, pkg + '/plan.md'] }] }), /assign each planning slot once/],
-  ];
-  for (const [label, params, pattern] of rejections)
-    await assert.rejects(() => guard.authorizeScope(mainCtx, params), pattern, label);
-});
-
-const coordinationBuildCache = { base: null, built: null };
-after(() => { if (coordinationBuildCache.base) removeFixtureRoot(coordinationBuildCache.base); });
-
-function coordinationArmedSources() {
-  if (coordinationBuildCache.built) return coordinationBuildCache.built;
-  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'coordination-armed-')));
-  coordinationBuildCache.base = base;
-  const script = [
-    'import json, sys, tempfile',
-    'from pathlib import Path',
-    'sys.path.insert(0, sys.argv[2])',
-    'base = Path(sys.argv[1]).resolve()',
-    'base.mkdir(parents=True, exist_ok=True)',
-    'tempfile.tempdir = str(base)',
-    'from test_runtime_state_publication import armed_operations_fixture',
-    'class Dummy:',
-    '    def addCleanup(self, *args, **kwargs):',
-    '        pass',
-    '    def assertEqual(self, first, second, *args, **kwargs):',
-    '        if first != second:',
-    '            raise AssertionError(f"{first!r} != {second!r}")',
-    'out = {}',
-    'for capture in ("armed_implementation", "armed_code_review"):',
-    '    root, workflow, state_ref = armed_operations_fixture(Dummy(), capture=capture)',
-    '    out[capture] = {"root": str(root), "workflow": workflow, "stateRef": state_ref}',
-    'print(json.dumps(out))',
-  ].join('\n');
-  const output = execFileSync(g1Python, ['-B', '-c', script, base, path.dirname(g1Driver)],
-    { cwd: path.dirname(g1Driver), encoding: 'utf8', timeout: 1800000, maxBuffer: 1 << 29 });
-  const built = JSON.parse(output.trim().split('\n').at(-1));
-  assert.ok(built.armed_implementation?.root, 'armed_implementation fixture required');
-  assert.ok(built.armed_code_review?.root, 'armed_code_review fixture required');
-  coordinationBuildCache.built = built;
-  return built;
-}
 
 function coordinationInventory(root) {
   const output = execFileSync(g1Python, ['-B',
@@ -2746,287 +2274,6 @@ function coordinationInventory(root) {
   return report;
 }
 
-function coordinationRow(report, workflow) {
-  const rows = report.workflows.filter(row => row.workflow_id === workflow);
-  assert.equal(rows.length, 1, 'expected one inventory row for ' + workflow + ': ' + JSON.stringify(report));
-  return rows[0];
-}
-
-function coordinationState(root, workflow) {
-  const file = path.join(root, `.agents/orchestration/runtime/${workflow}.json`);
-  const raw = fs.readFileSync(file);
-  return { file, raw, value: JSON.parse(raw.toString('utf8')), revision: hash(raw) };
-}
-
-function coordinationPackage(state) {
-  const dirs = [];
-  for (const slot of ['spec', 'tasks', 'implementation_plan', 'verification_plan']) {
-    const ref = state.artifacts?.[slot];
-    if (typeof ref === 'string' && ref.includes('/')) dirs.push(path.posix.dirname(ref));
-  }
-  if (!dirs.length) return '.agents/plans/coordination-fixture';
-  assert.ok(dirs.every(dir => dir === dirs[0]), 'fixture planning artifacts must share one package: ' + dirs.join(', '));
-  return dirs[0];
-}
-
-function coordinationProgress(root, progress) {
-  const file = path.join(root, progress);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  if (!fs.existsSync(file)) fs.writeFileSync(file, '# initial progress\n');
-  return fs.readFileSync(file);
-}
-
-function coordinationDigest(value) {
-  return crypto.createHash('sha256').update(JSON.stringify(canonicalValue(value))).digest('hex');
-}
-
-test('CR-001: managed coordination accepts own single claimed attempt for outstanding boundary and expected review', async t => {
-  const sources = coordinationArmedSources();
-  for (const [capture, field] of [
-    ['armed_implementation', 'outstanding_boundary'],
-    ['armed_code_review', 'expected_review'],
-  ]) {
-    const g = await g1ClaimedGate(t, sources[capture]);
-    const root = fs.realpathSync.native(g.root);
-    const workflow = g.workflow;
-    const state = coordinationState(root, workflow);
-    const k = state.value.execution.project_knowledge;
-    assert.ok(k.dispatch_claim, capture + ' must carry the real host claim pointer');
-    assert.equal(Object.keys(k.attempts ?? {}).length, 1, capture + ' must have one open attempt');
-    assert.ok(k[field], capture + ' must carry ' + field);
-    if (field === 'expected_review') assert.equal(state.value.active_agent, 'code_reviewer');
-    const report = coordinationInventory(root);
-    const row = coordinationRow(report, workflow);
-    assert.equal(row.revision, state.revision, capture + ' inventory revision must match state bytes');
-    assert.equal(row.settled, false, capture + ' claimed workflow is unsettled');
-    assert.deepEqual([...row.reasons].sort(),
-      ['nonterminal', 'outstanding_attempt', 'dispatch_claim', field].sort(),
-      capture + ' real inventory reasons must surface the own claim control');
-    const pkg = coordinationPackage(state.value);
-    const progress = pkg + '/progress.md';
-    const initial = coordinationProgress(root, progress);
-    const scopeCtx = { ...g.ctx, cwd: root, hasUI: true, ui: { confirm: async () => true, notify: () => {} } };
-    const response = await g.tools.get('authorize_scope').execute('coord-auth-' + capture, {
-      mode: 'coordination', root, workflow_id: workflow, revision: state.revision, package: pkg,
-      items: [{ role: 'main', operation: 'coordination', targets: [progress] }],
-    }, undefined, () => {}, scopeCtx);
-    assert.notEqual(response.isError, true, JSON.stringify(response));
-    const grant = g1ToolValue(response);
-    assert.equal(typeof grant.id, 'string');
-    const write = await g.hooks.get('tool_call')({ toolName: 'write', toolCallId: 'coord-write-' + capture,
-      input: { path: progress, content: '# updated progress\n' } }, scopeCtx);
-    assert.equal(write?.block, undefined, JSON.stringify(write));
-    assert.equal(write.input.path, path.join(root, progress));
-    assert.deepEqual(fs.readFileSync(path.join(root, progress)), initial);
-    await g.shutdown();
-  }
-});
-
-test('CR-001: managed coordination refuses unmatched boundary, second attempt, lock, stop fence, pending effect and foreign workflow attempt without change', async t => {
-  const sources = coordinationArmedSources();
-  const g = await g1ClaimedGate(t, sources.armed_implementation);
-  const root = fs.realpathSync.native(g.root);
-  const workflow = g.workflow;
-  const state = coordinationState(root, workflow);
-  const pkg = coordinationPackage(state.value);
-  const progress = pkg + '/progress.md';
-  const progressFile = path.join(root, progress);
-  const initial = coordinationProgress(root, progress);
-  const scopeCtx = { ...g.ctx, cwd: root, hasUI: true, ui: { confirm: async () => true, notify: () => {} } };
-  const originalRaw = state.raw;
-  const stateFile = state.file;
-  const expectedReasons = ['nonterminal', 'outstanding_attempt', 'dispatch_claim', 'outstanding_boundary'].sort();
-  const params = revision => ({ mode: 'coordination', root, workflow_id: workflow, revision,
-    package: pkg, items: [{ role: 'main', operation: 'coordination', targets: [progress] }] });
-  const authorize = async label => {
-    const revision = coordinationState(root, workflow).revision;
-    return await g.tools.get('authorize_scope').execute('coord-negative-' + label,
-      params(revision), undefined, () => {}, scopeCtx);
-  };
-  const writeAttempt = async label => await g.hooks.get('tool_call')({ toolName: 'write',
-    toolCallId: 'coord-negative-write-' + label, input: { path: progress, content: '# changed ' + label + '\n' } }, scopeCtx);
-  const assertUnchanged = label => assert.deepEqual(fs.readFileSync(progressFile), initial, label + ' must not change progress');
-  const runtimeDir = path.join(root, '.agents/orchestration/runtime');
-
-  // Own publication lock appears between grant and progress write.
-  const lockResponse = await authorize('lock');
-  assert.notEqual(lockResponse.isError, true, JSON.stringify(lockResponse));
-  const lockFile = path.join(runtimeDir, workflow + '-core-update.lock');
-  fs.writeFileSync(lockFile, 'fixture lock\n');
-  try {
-    const row = coordinationRow(coordinationInventory(root), workflow);
-    assert.equal(row.settled, false);
-    assert.ok(row.reasons.includes('publication_lock'), 'real inventory must report the own lock');
-    const write = await writeAttempt('lock');
-    assert.equal(write?.block, true, JSON.stringify(write));
-    assert.match(write.reason, /workflow conflict or unmatched coordination claim|publication_lock/);
-    assertUnchanged('lock');
-  } finally { fs.rmSync(lockFile, { force: true }); }
-
-  // Durable stop fence appears between grant and progress write.
-  const fenceResponse = await authorize('stop-fence');
-  assert.notEqual(fenceResponse.isError, true, JSON.stringify(fenceResponse));
-  const fenceName = 'core-stop-fence-' + hash(Buffer.from(workflow)) + '.json';
-  const fenceFile = path.join(runtimeDir, workflow + '-evidence', fenceName);
-  fs.mkdirSync(path.dirname(fenceFile), { recursive: true });
-  fs.writeFileSync(fenceFile, canonical({ contract: 'knowledge-core-stop-fence/v1', workflow_id: workflow }));
-  try {
-    const row = coordinationRow(coordinationInventory(root), workflow);
-    assert.equal(row.settled, false);
-    assert.ok(row.reasons.includes(fenceName), 'real inventory must report the stop fence');
-    const write = await writeAttempt('stop-fence');
-    assert.equal(write?.block, true, JSON.stringify(write));
-    assert.match(write.reason, /workflow conflict or unmatched coordination claim|stop-fence/);
-    assertUnchanged('stop-fence');
-  } finally { fs.rmSync(fenceFile, { force: true }); }
-
-  // A foreign workflow with an outstanding attempt appears between grant and progress write.
-  const foreignResponse = await authorize('foreign-attempt');
-  assert.notEqual(foreignResponse.isError, true, JSON.stringify(foreignResponse));
-  const foreignId = 'wf-foreign-outstanding';
-  const foreignAttemptId = 'd'.repeat(64);
-  const foreignEvidence = path.join(runtimeDir, foreignId + '-evidence');
-  fs.mkdirSync(foreignEvidence, { recursive: true });
-  const foreignAttemptRaw = canonical({ workflow_id: foreignId, attempt_id: foreignAttemptId, status: 'open' });
-  const foreignAttemptFile = path.join(foreignEvidence, 'fixture-attempt.json');
-  fs.writeFileSync(foreignAttemptFile, foreignAttemptRaw);
-  const foreignAttemptRef = `.agents/orchestration/runtime/${foreignId}-evidence/fixture-attempt.json`;
-  const foreign = structuredClone(state.value);
-  foreign.workflow_id = foreignId;
-  delete foreign.operation_head;
-  const foreignKnowledge = foreign.execution.project_knowledge;
-  for (const key of ['dispatch_claim', 'outstanding_boundary', 'expected_review', 'correction_boundary',
-    'correction_claim', 'plan_control_window', 'partial_recovery']) delete foreignKnowledge[key];
-  foreignKnowledge.attempts = { [foreignAttemptId]: { ref: foreignAttemptRef, sha256: hash(foreignAttemptRaw) } };
-  foreignKnowledge.results = [];
-  foreign.history = [];
-  const foreignFile = path.join(runtimeDir, foreignId + '.json');
-  fs.writeFileSync(foreignFile, canonical(foreign));
-  try {
-    const report = coordinationInventory(root);
-    const foreignRow = coordinationRow(report, foreignId);
-    assert.equal(foreignRow.settled, false);
-    assert.ok(foreignRow.reasons.includes('outstanding_attempt'),
-      'real inventory must report the foreign outstanding attempt');
-    const write = await writeAttempt('foreign-attempt');
-    assert.equal(write?.block, true, JSON.stringify(write));
-    assert.match(write.reason, /workflow conflict|unmatched coordination claim/);
-    assertUnchanged('foreign-attempt');
-  } finally {
-    fs.rmSync(foreignFile, { force: true });
-    fs.rmSync(foreignEvidence, { recursive: true, force: true });
-  }
-
-  // Unmatched boundary: exact new revision is supplied; ownClaim must still refuse.
-  const unmatched = structuredClone(state.value);
-  const attemptId = Object.keys(unmatched.execution.project_knowledge.attempts)[0];
-  const attemptPin = unmatched.execution.project_knowledge.attempts[attemptId];
-  const attemptValue = JSON.parse(fs.readFileSync(path.join(root, attemptPin.ref), 'utf8'));
-  unmatched.execution.project_knowledge.outstanding_boundary = attemptValue.claim;
-  fs.writeFileSync(stateFile, canonical(unmatched));
-  try {
-    const row = coordinationRow(coordinationInventory(root), workflow);
-    assert.deepEqual([...row.reasons].sort(), expectedReasons, 'unmatched boundary surfaces the same claim controls');
-    const response = await authorize('unmatched-boundary');
-    assert.equal(response.isError, true, JSON.stringify(response));
-    const detail = g1ToolValue(response);
-    assert.match(detail.message ?? JSON.stringify(detail), /workflow conflict or unmatched coordination claim/);
-    assertUnchanged('unmatched-boundary');
-  } finally { fs.writeFileSync(stateFile, originalRaw); }
-
-  // Second open attempt: add a matching committed claim record and an extra open
-  // attempt sorted before the genuine one so the genuine valid attempt is last.
-  const second = structuredClone(state.value);
-  const originalHead = second.operation_head;
-  assert.ok(originalHead?.ref, 'claimed fixture must carry an operation record head');
-  const originalRecord = JSON.parse(fs.readFileSync(path.join(root, originalHead.ref), 'utf8'));
-  const genuineAttemptId = Object.keys(second.execution.project_knowledge.attempts)[0];
-  assert.equal(Object.keys(second.execution.project_knowledge.attempts).length, 1,
-    'the genuine fixture must contain exactly one attempt');
-  const secondAttemptId = '0'.repeat(64);
-  assert.ok(secondAttemptId < genuineAttemptId,
-    'extra attempt id must sort before the genuine attempt after canonical serialization');
-  const secondAttemptRef = `.agents/orchestration/runtime/${workflow}-evidence/fixture-second-attempt.json`;
-  const secondAttemptRaw = canonical({ workflow_id: workflow, attempt_id: secondAttemptId, status: 'open' });
-  const secondAttemptFile = path.join(root, secondAttemptRef);
-  fs.writeFileSync(secondAttemptFile, secondAttemptRaw);
-  const secondRequest = { ...originalRecord.request, operation_id: workflow + ':fixture-second-claim' };
-  const secondRecord = { ...originalRecord, request: secondRequest, request_sha256: coordinationDigest(secondRequest),
-    status: 'committed', result: { attempt_id: secondAttemptId, outcome: 'claimed' }, error: null,
-    previous: originalHead };
-  const secondRecordRaw = canonical(secondRecord);
-  const secondRecordRef = `.agents/orchestration/runtime/${workflow}-evidence/fixture-second-claim-operation.json`;
-  const secondRecordFile = path.join(root, secondRecordRef);
-  fs.writeFileSync(secondRecordFile, secondRecordRaw);
-  second.execution.project_knowledge.attempts[secondAttemptId] = { ref: secondAttemptRef, sha256: hash(secondAttemptRaw) };
-  second.operation_head = { ref: secondRecordRef, sha256: hash(secondRecordRaw) };
-  fs.writeFileSync(stateFile, canonical(second));
-  const persistedOrder = Object.keys(JSON.parse(fs.readFileSync(stateFile, 'utf8'))
-    .execution.project_knowledge.attempts);
-  assert.deepEqual(persistedOrder, [secondAttemptId, genuineAttemptId],
-    'canonical state must present the extra attempt before the genuine one, leaving the genuine attempt last');
-  try {
-    const row = coordinationRow(coordinationInventory(root), workflow);
-    assert.deepEqual([...row.reasons].sort(), expectedReasons, 'second open attempt keeps the real inventory reason set');
-    const response = await authorize('second-attempt');
-    assert.equal(response.isError, true, JSON.stringify(response));
-    const detail = g1ToolValue(response);
-    assert.match(detail.message ?? JSON.stringify(detail), /workflow conflict or unmatched coordination claim/);
-    assertUnchanged('second-attempt');
-  } finally {
-    fs.writeFileSync(stateFile, originalRaw);
-    fs.rmSync(secondAttemptFile, { force: true });
-    fs.rmSync(secondRecordFile, { force: true });
-  }
-
-  // Pending effect: commit a pending operation receipt at the state head.
-  const pending = structuredClone(state.value);
-  const pendingHead = pending.operation_head;
-  const pendingBase = JSON.parse(fs.readFileSync(path.join(root, pendingHead.ref), 'utf8'));
-  const pendingRequest = { ...pendingBase.request, operation_id: workflow + ':fixture-pending-effect' };
-  const pendingRecord = { ...pendingBase, request: pendingRequest, request_sha256: coordinationDigest(pendingRequest),
-    status: 'pending', result: { attempt_id: null, effect: 'fixture-pending' }, error: null, previous: pendingHead };
-  const pendingRaw = canonical(pendingRecord);
-  const pendingRef = `.agents/orchestration/runtime/${workflow}-evidence/fixture-pending-effect.json`;
-  const pendingFile = path.join(root, pendingRef);
-  fs.writeFileSync(pendingFile, pendingRaw);
-  pending.operation_head = { ref: pendingRef, sha256: hash(pendingRaw) };
-  fs.writeFileSync(stateFile, canonical(pending));
-  try {
-    const row = coordinationRow(coordinationInventory(root), workflow);
-    assert.equal(row.settled, false);
-    assert.ok(row.reasons.includes('pending_publication'), 'real inventory must report the pending effect');
-    const response = await authorize('pending-effect');
-    assert.equal(response.isError, true, JSON.stringify(response));
-    const detail = g1ToolValue(response);
-    assert.match(detail.message ?? JSON.stringify(detail), /workflow conflict or unmatched coordination claim/);
-    assertUnchanged('pending-effect');
-  } finally {
-    fs.writeFileSync(stateFile, originalRaw);
-    fs.rmSync(pendingFile, { force: true });
-  }
-});
-
-test('CR-001: authorize_scope and verify_scope are registered tools and refuse non-main authorization', async () => {
-  const { default: gate } = await import('../../.omp/extensions/advisor-reconciliation-gate.mjs');
-  const registered = [], hooks = new Map();
-  gate({ zod: g1ZodStub(), on: (name, fn) => hooks.set(name, fn),
-    events: { on: () => {} }, registerTool: tool => registered.push(tool) });
-  const tools = new Map(registered.map(tool => [tool.name, tool]));
-  assert.ok(tools.has('authorize_scope'), 'authorize_scope must be registered');
-  assert.ok(tools.has('verify_scope'), 'verify_scope must be registered');
-  const childCtx = { cwd: process.cwd(), agent: { kind: 'sub', name: 'implementer', id: 'child-1' },
-    hasUI: true, ui: { confirm: async () => true } };
-  const authorized = await tools.get('authorize_scope').execute('authorize-call',
-    { mode: 'direct', root: process.cwd(), items: [] }, undefined, () => {}, childCtx);
-  assert.equal(authorized.isError, true);
-  assert.match(authorized.details.message, /actual main host/);
-  const verified = await tools.get('verify_scope').execute('verify-call',
-    { argv: ['node', '--test', 'tests/test_probe.mjs'], targets: ['tests/test_probe.mjs'] },
-    undefined, () => {}, childCtx);
-  assert.equal(verified.isError, true);
-  assert.match(verified.details.message, /exact live (?:tester )?verification grant required/);
-});
 
 async function withSpawnSync(handler, run) {
   const original = cp.spawnSync;
@@ -3050,8 +2297,6 @@ function assertBoundedSpawn(options) {
 }
 const pythonInventory = (command, args) =>
   (command === 'python' || command === 'python3') && Array.isArray(args) && args.includes('--inventory');
-const gitInventory = (command, args) =>
-  command === 'git' && Array.isArray(args) && args[0] === 'ls-files';
 const spawnUnavailable = program => ({ error: Object.assign(new Error('spawn ' + program + ' ENOENT'), { code: 'ENOENT' }),
   status: null, signal: null, stdout: '', stderr: '' });
 const spawnFailed = () => ({ error: undefined, status: 2, signal: null, stdout: '', stderr: 'failed' });
@@ -3082,205 +2327,128 @@ test('CR-012: explorer support writes cannot modify the host-owned sibling deleg
   /wrong support path kind/, 'depth-1 explorer nested-support directory write');
 });
 
-test('CR-014: failed task results without a lifecycle terminal revoke started children and unblock create_workflow', async t => {
-  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+const p2v016Failures = [
+  ['error', 'src/a.py', { error: 'task failed' }],
+  ['exit', 'src/b.py', { exitCode: 1 }],
+  ['status', 'src/c.py', { status: 'failed' }],
+  ['aborted', 'src/d.py', { aborted: true }],
+  ['cancelled', 'src/e.py', { cancelled: true }],
+];
+
+test('CR-014: failed task results without a lifecycle terminal revoke started children, and create_workflow fences writes', async t => {
+  const f = p2v016Root(t);
   const guard = f.guard();
-  const mainCtx = f.main();
-  const params = target => ({ mode: 'direct', root: f.root,
-    items: [{ role: 'implementer', operation: 'production', targets: [target] }] });
-  const variants = [
-    ['error', 'src/a.py', { error: 'task failed' }],
-    ['exit', 'src/b.py', { exitCode: 1 }],
-    ['status', 'src/c.py', { status: 'failed' }],
-    ['aborted', 'src/d.py', { aborted: true }],
-    ['cancelled', 'src/e.py', { cancelled: true }],
-  ];
-  for (const [label, target, failure] of variants) {
-    const grant = await guard.authorizeScope(mainCtx, params(target));
-    const call = 'cr014-' + label;
-    const before = guard.before({ toolName: 'task', toolCallId: call,
-      input: { tasks: scopeMarkedTasks(['implementer'], grant.id) } }, mainCtx);
-    assert.equal(before?.block, undefined, JSON.stringify(before));
-    const child = await scopeStart(f, guard, call, 0, 'implementer', 'cr014-child-' + label, mainCtx);
-    const live = guard.guardWrite({ toolName: 'edit',
-      input: { path: target, content: 'value = 1\n' } }, child.ctx);
-    assert.equal(live?.block, undefined, JSON.stringify(live));
+  for (const [label, target, failure] of p2v016Failures) {
+    const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line(target))]);
+    p2v016Admitted(d, label + ' batch');
+    const child = await p2v016Start(f, guard, d, 0, 'cr014-child-' + label);
+    p2v016Open(p2v016Write(guard, child, target, 'edit'), label + ' live write');
     // No lifecycle terminal event is emitted; the failed task result is the only signal.
-    guard.scopeResult({ toolCallId: call, details: { results: [
+    guard.scopeResult({ toolCallId: d.callId, details: { results: [
       { id: child.ctx.agent.id, index: 0, role: 'implementer', ...failure },
     ] } });
-    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
-      input: { path: target, content: 'value = 2\n' } }, child.ctx),
-    /no matching approved child start|scope expired|revoked|approved child start/, label + ' failed task must revoke started child');
+    expectScopeBlock(p2v016Write(guard, child, target, 'edit'), null, label + ' failed task must revoke the started child');
     let created = 0;
-    const result = await guard.createWorkflow(async () => { created++; return { created: true }; });
-    assert.deepEqual(result, { created: true });
+    assert.deepEqual(await guard.createWorkflow(async () => { created++; return { created: true }; }), { created: true });
     assert.equal(created, 1, label + ' create_workflow must not be blocked after revocation');
   }
 });
 
 test('CR-014: per-item failure keeps successful siblings and whole-task failure revokes the batch', async t => {
-  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+  const f = p2v016Root(t);
   const guard = f.guard();
-  const mainCtx = f.main();
-  const directBatch = targets => ({ mode: 'direct', root: f.root,
-    items: targets.map(target => ({ role: 'implementer', operation: 'production', targets: [target] })) });
-  const startBatch = async (label, grant, call) => {
-    const before = guard.before({ toolName: 'task', toolCallId: call,
-      input: { tasks: scopeMarkedTasks(['implementer', 'implementer'], grant.id) } }, mainCtx);
-    assert.equal(before?.block, undefined, JSON.stringify(before));
-    const first = await scopeStart(f, guard, call, 0, 'implementer', label + '-one', mainCtx);
-    const second = await scopeStart(f, guard, call, 1, 'implementer', label + '-two', mainCtx);
-    return [first, second];
+  const startBatch = async (label, targets) => {
+    const d = await p2v016Dispatch(f, guard, targets.map(target => p2v016Task('implementer', p2v016Line(target))));
+    p2v016Admitted(d, label + ' batch');
+    const children = [];
+    for (const index of targets.keys()) children.push(await p2v016Start(f, guard, d, index, `${label}-${index}`));
+    return { d, children };
   };
   // Per-item results: one failed item never revokes its successful sibling.
-  const mixedGrant = await guard.authorizeScope(mainCtx, directBatch(['src/a.py', 'src/b.py']));
-  const mixedCall = 'cr014-mixed';
-  const [first, second] = await startBatch('cr014-mixed', mixedGrant, mixedCall);
-  guard.scopeResult({ toolCallId: mixedCall, details: { results: [
+  const mixed = await startBatch('cr014-mixed', ['src/a.py', 'src/b.py']);
+  const [first, second] = mixed.children;
+  guard.scopeResult({ toolCallId: mixed.d.callId, details: { results: [
     { id: first.ctx.agent.id, index: 0, role: 'implementer', status: 'failed', error: 'item failed' },
     { id: second.ctx.agent.id, index: 1, role: 'implementer', status: 'completed', exitCode: 0 },
   ] } });
-  expectScopeBlock(guard.guardWrite({ toolName: 'edit',
-    input: { path: 'src/a.py', content: 'a = 2\n' } }, first.ctx),
-  /no matching approved child start|scope expired|revoked|approved child start/, 'failed item revoked');
-  const sibling = guard.guardWrite({ toolName: 'write',
-    input: { path: 'src/b.py', content: 'b = 2\n' } }, second.ctx);
-  assert.equal(sibling?.block, undefined, JSON.stringify(sibling));
+  expectScopeBlock(p2v016Write(guard, first, 'src/a.py', 'edit'), null, 'failed item revoked');
+  const sibling = p2v016Write(guard, second, 'src/b.py');
+  p2v016Open(sibling, 'sibling of a failed item');
   assert.equal(sibling.input.path, path.join(f.root, 'src/b.py'));
-  let blockedCreate = 0;
-  await assert.rejects(() => guard.createWorkflow(async () => { blockedCreate++; return {}; }),
-    /finish or expire live scopes/);
-  assert.equal(blockedCreate, 0);
+  // A workflow being created fences the declared writers that are still live.
+  await guard.createWorkflow(async () => {
+    expectScopeBlock(p2v016Write(guard, second, 'src/b.py'), null, 'write while create_workflow runs');
+    return { created: true };
+  });
   guard.lifecycle({ ...second.lifecycle, status: 'completed' });
+
+  // Whole-task failure revokes every started item in the batch.
+  const whole = await startBatch('cr014-whole', ['src/c.py', 'src/d.py']);
+  guard.scopeResult({ toolCallId: whole.d.callId, isError: true, details: { results: [] } });
+  for (const [label, child, target] of [['first', whole.children[0], 'src/c.py'], ['second', whole.children[1], 'src/d.py']])
+    expectScopeBlock(p2v016Write(guard, child, target, 'edit'), null, 'whole-task failure revoked ' + label);
+
+  // A task-level failed status is also a whole-task failure when per-item results are absent.
+  const status = await startBatch('cr014-status', ['src/app.py', 'src/other.py']);
+  guard.scopeResult({ toolCallId: status.d.callId, details: { results: [] }, status: 'failed' });
+  for (const [label, child, target] of [['first', status.children[0], 'src/app.py'], ['second', status.children[1], 'src/other.py']])
+    expectScopeBlock(p2v016Write(guard, child, target, 'edit'), null, 'status failure revoked ' + label);
   let created = 0;
   assert.deepEqual(await guard.createWorkflow(async () => { created++; return { created: true }; }), { created: true });
   assert.equal(created, 1);
-
-  // Whole-task failure revokes every started item in the batch.
-  const batchGrant = await guard.authorizeScope(mainCtx, directBatch(['src/c.py', 'src/d.py']));
-  const batchCall = 'cr014-whole';
-  const [third, fourth] = await startBatch('cr014-whole', batchGrant, batchCall);
-  guard.scopeResult({ toolCallId: batchCall, isError: true, details: { results: [] } });
-  for (const [label, child, target] of [['first', third, 'src/c.py'], ['second', fourth, 'src/d.py']])
-    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
-      input: { path: target, content: 'value = 3\n' } }, child.ctx),
-    /no matching approved child start|scope expired|revoked|approved child start/, 'whole-task failure revoked ' + label);
-  created = 0;
-  assert.deepEqual(await guard.createWorkflow(async () => { created++; return { created: true }; }), { created: true });
-  assert.equal(created, 1);
-
-  // A task-level failed status is also a whole-task failure when per-item results are absent.
-  const statusGrant = await guard.authorizeScope(mainCtx, directBatch(['src/app.py', 'src/other.py']));
-  const statusCall = 'cr014-status';
-  const [fifth, sixth] = await startBatch('cr014-status', statusGrant, statusCall);
-  guard.scopeResult({ toolCallId: statusCall, details: { results: [] }, status: 'failed' });
-  for (const [label, child, target] of [['first', fifth, 'src/app.py'], ['second', sixth, 'src/other.py']])
-    expectScopeBlock(guard.guardWrite({ toolName: 'edit',
-      input: { path: target, content: 'value = 4\n' } }, child.ctx),
-    /no matching approved child start|scope expired|revoked|approved child start/, 'status failure revoked ' + label);
-  created = 0;
-  assert.deepEqual(await guard.createWorkflow(async () => { created++; return { created: true }; }), { created: true });
-  assert.equal(created, 1);
 });
 
-test('CR-015: stalled, oversized and unavailable inventory and git subprocesses deny within the bound', async t => {
-  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+test('CR-015: stalled, oversized, unavailable and failing inventory deny declared writers within the bound', async t => {
+  const f = p2v016Root(t);
   const guard = f.guard();
-  let prompts = 0;
-  const confirming = f.main({ ui: { confirm: async () => { prompts++; return true; } } });
-  const params = target => ({ mode: 'direct', root: f.root,
-    items: [{ role: 'implementer', operation: 'production', targets: [target] }] });
-
-  // Stalled inventory: real kill through production bounds returns ETIMEDOUT.
-  await withSpawnSync((command, args, options, original) => {
+  const one = () => [p2v016Task('implementer', p2v016Line('src/a.py'))];
+  const inventoryFault = (label, handler, pattern, limit) => withSpawnSync(handler, async () => {
+    const started = performance.now();
+    const d = await p2v016Dispatch(f, guard, one());
+    p2v016Refused(f, guard, d, label, { item: null, reason: pattern });
+    assert.ok(performance.now() - started < limit, label + ' denial must return within the bound');
+  });
+  await inventoryFault('stalled inventory', (command, args, options, original) => {
     if (pythonInventory(command, args)) {
       assertBoundedSpawn(options);
       return original(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'],
         { ...options, timeout: Math.min(options.timeout, 300) });
     }
-  }, async () => {
-    const started = performance.now();
-    await assert.rejects(() => guard.authorizeScope(confirming, params('src/app.py')),
-      /incomplete workflow inventory: python ETIMEDOUT/);
-    assert.ok(performance.now() - started < 3000, 'stalled inventory denial must return within the bound');
-  });
-  // Oversized inventory output is bounded by maxBuffer and fails closed.
-  await withSpawnSync((command, args, options, original) => {
+  }, /incomplete workflow inventory: python ETIMEDOUT/, 3000);
+  await inventoryFault('oversized inventory', (command, args, options, original) => {
     if (pythonInventory(command, args)) {
       assertBoundedSpawn(options);
       return original(process.execPath,
         ['-e', `process.stdout.write("x".repeat(${options.maxBuffer + 1024}))`], options);
     }
-  }, async () => {
-    const started = performance.now();
-    await assert.rejects(() => guard.authorizeScope(confirming, params('src/app.py')),
-      /incomplete workflow inventory: python ENOBUFS/);
-    assert.ok(performance.now() - started < 5000, 'oversized inventory denial must return within the bound');
-  });
+  }, /incomplete workflow inventory: python ENOBUFS/, 5000);
+  await inventoryFault('unavailable inventory', (command, args) => {
+    if (pythonInventory(command, args)) return spawnUnavailable('python');
+  }, /incomplete workflow inventory: python ENOENT/, 3000);
+  await inventoryFault('failing inventory', (command, args) => {
+    if (pythonInventory(command, args)) return spawnFailed();
+  }, /incomplete workflow inventory: python failed/, 3000);
+
+  // The same faults deny an already started child at its next write.
+  const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/b.py'))]);
+  p2v016Admitted(d, 'child for the write-time faults');
+  const child = await p2v016Start(f, guard, d, 0, 'cr015-child');
   await withSpawnSync((command, args) => {
     if (pythonInventory(command, args)) return spawnUnavailable('python');
-  }, () => assert.rejects(() => guard.authorizeScope(confirming, params('src/app.py')),
-    /incomplete workflow inventory: python ENOENT/));
-  await withSpawnSync((command, args) => {
-    if (pythonInventory(command, args)) return spawnFailed();
-  }, () => assert.rejects(() => guard.authorizeScope(confirming, params('src/app.py')),
-    /incomplete workflow inventory: python failed/));
-  assert.equal(prompts, 0, 'inventory denials occur before operator confirmation');
-
-  const liveChild = async (target, label) => {
-    const grant = await guard.authorizeScope(confirming, params(target));
-    const call = 'cr015-' + label;
-    const before = guard.before({ toolName: 'task', toolCallId: call,
-      input: { tasks: scopeMarkedTasks(['implementer'], grant.id) } }, confirming);
-    assert.equal(before?.block, undefined, JSON.stringify(before));
-    return await scopeStart(f, guard, call, 0, 'implementer', 'cr015-child-' + label, confirming);
-  };
-  const gitCase = async (label, target, handler, pattern) => {
-    const child = await liveChild(target, label);
-    await withSpawnSync(handler, async () => {
-      const started = performance.now();
-      expectScopeBlock(guard.guardWrite({ toolName: 'edit',
-        input: { path: target, content: 'value = 1\n' } }, child.ctx), pattern, label);
-      assert.ok(performance.now() - started < 3000, label + ' denial must return within the bound');
-    });
-  };
-  await gitCase('git stalled', 'src/a.py', (command, args, options, original) => {
-    if (gitInventory(command, args)) {
-      assertBoundedSpawn(options);
-      return original(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'],
-        { ...options, timeout: Math.min(options.timeout, 300) });
-    }
-  }, /incomplete workflow inventory: git ETIMEDOUT/);
-  await gitCase('git oversized', 'src/b.py', (command, args, options, original) => {
-    if (gitInventory(command, args)) {
-      assertBoundedSpawn(options);
-      return original(process.execPath,
-        ['-e', `process.stdout.write("x".repeat(${options.maxBuffer + 1024}))`], options);
-    }
-  }, /incomplete workflow inventory: git ENOBUFS/);
-  await gitCase('git unavailable', 'src/c.py', (command, args) => {
-    if (gitInventory(command, args)) return spawnUnavailable('git');
-  }, /incomplete workflow inventory: git ENOENT/);
-  await gitCase('git failed', 'src/d.py', (command, args) => {
-    if (gitInventory(command, args)) return spawnFailed();
-  }, /incomplete workflow inventory: git failed/);
+  }, async () => expectScopeBlock(p2v016Write(guard, child, 'src/b.py', 'edit'),
+    /incomplete workflow inventory: python ENOENT/, 'inventory fault at write'));
 });
 
 test('CR-015: scoped reads do not start inventory or mutation scans', async t => {
-  const f = scopeRoot(t, { files: scopeDefaultFiles() });
+  const f = p2v016Root(t);
   const guard = f.guard();
-  const mainCtx = f.main();
-  const grant = await guard.authorizeScope(mainCtx, { mode: 'direct', root: f.root, items: [
-    { role: 'code_reviewer', operation: 'read', targets: [] },
-    { role: 'implementer', operation: 'production', targets: ['src/app.py'] },
-  ] });
-  const call = 'cr015-reads';
-  const before = guard.before({ toolName: 'task', toolCallId: call,
-    input: { tasks: scopeMarkedTasks(['code_reviewer', 'implementer'], grant.id) } }, mainCtx);
-  assert.equal(before?.block, undefined, JSON.stringify(before));
-  const reader = await scopeStart(f, guard, call, 0, 'code_reviewer', 'cr015-reader', mainCtx);
-  const writer = await scopeStart(f, guard, call, 1, 'implementer', 'cr015-writer', mainCtx);
+  const d = await p2v016Dispatch(f, guard, [
+    p2v016Task('code_reviewer', null),
+    p2v016Task('implementer', p2v016Line('src/app.py')),
+  ]);
+  p2v016Admitted(d, 'reader and writer batch');
+  const reader = await p2v016Start(f, guard, d, 0, 'cr015-reader');
+  const writer = await p2v016Start(f, guard, d, 1, 'cr015-writer');
   const original = cp.spawnSync;
   const counts = { python: 0, git: 0 };
   cp.spawnSync = function (command, args, ...rest) {
@@ -3295,67 +2463,22 @@ test('CR-015: scoped reads do not start inventory or mutation scans', async t =>
     assert.equal(guard.guardWrite({ toolName: 'grep', input: { pattern: 'value' } }, reader.ctx), undefined);
     assert.equal(guard.guardWrite({ toolName: 'read', input: { path: 'src/app.py' } }, writer.ctx), undefined);
     assert.deepEqual(counts, { python: 0, git: 0 }, 'scoped reads must not scan inventory or tracked mutations');
-    const write = guard.guardWrite({ toolName: 'edit',
-      input: { path: 'src/app.py', content: 'value = 5\n' } }, writer.ctx);
-    assert.equal(write?.block, undefined, JSON.stringify(write));
+    p2v016Open(p2v016Write(guard, writer, 'src/app.py', 'edit'), 'declared write');
     assert.ok(counts.python >= 1, 'write validation must run inventory');
-    assert.ok(counts.git >= 1, 'write validation must check tracked aliases');
   } finally {
     cp.spawnSync = original;
     syncBuiltinESMExports();
   }
 });
 
-test('CR-015: verify_scope revalidates live controls between hook admission and execution', async t => {
-  const f = scopeRoot(t, { files: scopeDefaultFiles() });
-  const guard = f.guard();
-  const mainCtx = f.main();
-  const target = 'tests/test_probe.mjs';
-  const argv = ['node', '--test', target];
-  const grant = await guard.authorizeScope(mainCtx, { mode: 'direct', root: f.root,
-    items: [{ role: 'tester', operation: 'verify', targets: [target], argv }] });
-  const call = 'cr015-verify';
-  const before = guard.before({ toolName: 'task', toolCallId: call,
-    input: { tasks: scopeMarkedTasks(['tester'], grant.id) } }, mainCtx);
-  assert.equal(before?.block, undefined, JSON.stringify(before));
-  const child = await scopeStart(f, guard, call, 0, 'tester', 'cr015-tester', mainCtx);
-  // The hook admits only the exact live request and does not scan controls.
-  const original = cp.spawnSync;
-  const counts = { python: 0 };
-  cp.spawnSync = function (command, args, ...rest) {
-    if (pythonInventory(command, args)) counts.python++;
-    return original(command, args, ...rest);
-  };
-  syncBuiltinESMExports();
-  try {
-    const hook = guard.guardWrite({ toolName: 'verify_scope', input: { argv, targets: [target] } }, child.ctx);
-    assert.equal(hook?.block, undefined, JSON.stringify(hook));
-    assert.equal(counts.python, 0, 'verify_scope hook must not scan controls');
-  } finally {
-    cp.spawnSync = original;
-    syncBuiltinESMExports();
-  }
-  const executed = await guard.verifyScope(child.ctx, { argv, targets: [target] }, undefined);
-  assert.equal(typeof executed.stdout, 'string');
-  // A live control introduced after the hook passes is caught at execution.
-  scopeWorkflow(f, { id: 'wf-live-change', state: 'IMPLEMENTATION', agent: 'implementer' });
-  await assert.rejects(() => guard.verifyScope(child.ctx, { argv, targets: [target] }, undefined),
-    /settle every workflow|workflow conflict|incomplete workflow inventory|scope expired|revoked/);
-});
-
-test('CR-012: active standalone nested support blocks planning, coordination and DIRECT grants until finished', async t => {
-  const files = { ...scopeDefaultFiles(), 'evidence/baseline.json': '{"baseline":true}\n',
-    '.agents/plans/pkg-a/progress.md': '# progress\n' };
+test('CR-012: active standalone nested support refuses declared writers until finished', async t => {
+  const files = { ...p2v016Files(), 'evidence/baseline.json': '{"baseline":true}\n' };
   const f = scopeRoot(t, { files });
   const guard = f.guard();
-  const mainCtx = f.main();
   const pkg = '.agents/plans/pkg-a';
-  const spec = pkg + '/spec.md';
-  const impl = pkg + '/implementation-plan.md';
-  const progress = pkg + '/progress.md';
   const wf = scopeWorkflow(f, { id: 'wf-control', state: 'QUICK_PLANNING', agent: 'planner',
-    previous: 'QUICK_ANALYSIS', artifacts: { spec, implementation_plan: impl, tasks: pkg + '/tasks.md',
-      verification_plan: pkg + '/verification-plan.md' } });
+    previous: 'QUICK_ANALYSIS', artifacts: { spec: pkg + '/spec.md', implementation_plan: pkg + '/implementation-plan.md',
+      tasks: pkg + '/tasks.md', verification_plan: pkg + '/verification-plan.md' } });
   const planner = { kind: 'sub', name: 'planner', id: 'planner-control', depth: 1 };
   const name = 'nd-live';
   const envelope = { protocol: 'nested-delegation/v1', delegation_id: name,
@@ -3381,46 +2504,28 @@ test('CR-012: active standalone nested support blocks planning, coordination and
   assert.equal(JSON.parse(fs.readFileSync(recordFile, 'utf8')).status, 'active');
   // Real inventory reports the live standalone control on the checkout.
   const live = coordinationInventory(f.root);
-  assert.equal(live.complete, true, JSON.stringify(live));
   assert.equal(live.unsettled, true);
   assert.equal(live.controls.length, 1, JSON.stringify(live.controls));
   assert.equal(live.controls[0].delegation_id, name);
   assert.equal(live.controls[0].reason, 'nested_support_active');
-  const planningParams = () => ({ mode: 'planning', root: f.root, workflow_id: 'wf-control', revision: wf.revision,
-    package: pkg, items: [{ role: 'planner', operation: 'planning', targets: [spec, impl] }] });
-  const coordinationParams = () => ({ mode: 'coordination', root: f.root, workflow_id: 'wf-control', revision: wf.revision,
-    package: pkg, items: [{ role: 'main', operation: 'coordination', targets: [progress] }] });
-  const directParams = () => ({ mode: 'direct', root: f.root,
-    items: [{ role: 'implementer', operation: 'production', targets: ['src/app.py'] }] });
-  for (const [label, request] of [['planning', planningParams()], ['coordination', coordinationParams()], ['direct', directParams()]])
-    await assert.rejects(() => guard.authorizeScope(mainCtx, request),
-      /workflow conflict: active checkout-level controls/, label + ' denied while support is active');
+  const activeBatch = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/app.py'))]);
+  p2v016Refused(f, guard, activeBatch, 'writer while nested support is active',
+    { item: null, reason: /workflow conflict: active checkout-level controls/ });
   await ng.lifecycle({ id: nestedChildId(planner.id, name), parentToolCallId: callId, status: 'completed' });
   assert.equal(JSON.parse(fs.readFileSync(recordFile, 'utf8')).status, 'finished');
   const settled = coordinationInventory(f.root);
-  assert.equal(settled.complete, true, JSON.stringify(settled));
   assert.deepEqual(settled.controls, []);
-  const planning = await guard.authorizeScope(mainCtx, planningParams());
-  assert.equal(typeof planning.id, 'string');
-  const coordination = await guard.authorizeScope(mainCtx, coordinationParams());
-  assert.equal(typeof coordination.id, 'string');
-  await assert.rejects(() => guard.authorizeScope(mainCtx, directParams()), /settle every workflow/);
+  // The planning workflow itself still blocks writers; settling it admits them.
+  const liveWorkflow = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/app.py'))]);
+  p2v016Refused(f, guard, liveWorkflow, 'writer beside a live planning workflow', { item: null, reason: /settle every workflow/ });
   fs.rmSync(path.join(f.root, wf.ref));
-  const direct = await guard.authorizeScope(mainCtx, directParams());
-  assert.equal(typeof direct.id, 'string');
+  const admitted = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/app.py'))]);
+  p2v016Admitted(admitted, 'writer after everything settled');
 });
 
-test('CR-012: inventory without an array controls field denies DIRECT, planning and coordination', async t => {
-  const files = { ...scopeDefaultFiles(), '.agents/plans/pkg-a/progress.md': '# progress\n' };
-  const f = scopeRoot(t, { files });
+test('CR-012: inventory without an array controls field refuses declared writers', async t => {
+  const f = p2v016Root(t);
   const guard = f.guard();
-  const pkg = '.agents/plans/pkg-a';
-  const spec = pkg + '/spec.md';
-  const impl = pkg + '/implementation-plan.md';
-  const progress = pkg + '/progress.md';
-  const wf = scopeWorkflow(f, { id: 'wf-controls', state: 'QUICK_PLANNING', agent: 'planner',
-    previous: 'QUICK_ANALYSIS', artifacts: { spec, implementation_plan: impl, tasks: pkg + '/tasks.md',
-      verification_plan: pkg + '/verification-plan.md' } });
   const baseReport = coordinationInventory(f.root);
   assert.equal(Array.isArray(baseReport.controls), true);
   const variants = [
@@ -3429,26 +2534,696 @@ test('CR-012: inventory without an array controls field denies DIRECT, planning 
     ['string', report => ({ ...report, controls: 'none' })],
     ['null', report => ({ ...report, controls: null })],
   ];
-  const requests = [
-    ['direct', { mode: 'direct', root: f.root,
-      items: [{ role: 'implementer', operation: 'production', targets: ['src/app.py'] }] }],
-    ['planning', { mode: 'planning', root: f.root, workflow_id: 'wf-controls', revision: wf.revision, package: pkg,
-      items: [{ role: 'planner', operation: 'planning', targets: [spec, impl] }] }],
-    ['coordination', { mode: 'coordination', root: f.root, workflow_id: 'wf-controls', revision: wf.revision, package: pkg,
-      items: [{ role: 'main', operation: 'coordination', targets: [progress] }] }],
-  ];
   for (const [label, mutate] of variants) {
     const payload = JSON.stringify(mutate(baseReport));
-    let prompts = 0;
-    const confirming = f.main({ ui: { confirm: async () => { prompts++; return true; } } });
     await withSpawnSync((command, args) => {
       if (pythonInventory(command, args))
         return { error: undefined, status: 0, signal: null, stdout: payload, stderr: '' };
     }, async () => {
-      for (const [mode, request] of requests)
-        await assert.rejects(() => guard.authorizeScope(confirming, request),
-          /incomplete workflow inventory/, `${label} controls denied ${mode}`);
-      assert.equal(prompts, 0, 'denied before operator confirmation: ' + label);
+      const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/a.py'))]);
+      p2v016Refused(f, guard, d, `${label} controls`, { item: null, reason: /incomplete workflow inventory/ });
     });
   }
+});
+
+// VP-015 / REQ-010 / AC32: main is unrestricted outside any worktree's runtime
+// tree without a grant; a runtime target, an opaque mutation or an internal host
+// path refuses the whole batch before any rewrite.
+const P2V015_RUNTIME = '.agents/orchestration/runtime';
+function p2v015Root(t) {
+  const f = scopeRoot(t, { files: {
+    ...scopeDefaultFiles(),
+    'src/n.ipynb': '{"cells":[]}\n',
+    '.agents/orchestration/runtime-archive/keep.json': '{}\n',
+  } });
+  f.write(`${P2V015_RUNTIME}/wf-x.json`, '{}\n');
+  const linked = path.join(f.base, 'linked');
+  f.git(['worktree', 'add', '-q', '-b', 'p2v015-linked', linked]);
+  const linkedRuntime = path.join(linked, P2V015_RUNTIME);
+  fs.mkdirSync(linkedRuntime, { recursive: true });
+  fs.writeFileSync(path.join(linkedRuntime, 'wf-linked.json'), '{}\n');
+  fs.symlinkSync(linkedRuntime, path.join(f.root, 'src', 'rt-alias'), 'junction');
+  fs.symlinkSync(path.join(f.root, 'src'), path.join(f.root, 'docs', 'src-alias'), 'junction');
+  return { ...f, linked, linkedRuntime };
+}
+const p2v015Patch = (...names) => '*** Begin Patch\n'
+  + names.map(name => `*** Update File: ${name}\n@@\n+x\n`).join('') + '*** End Patch';
+// Every tool whose effect set is fully named by its payload, for one extra target T.
+function p2v015Batches(target, first = 'src/a.py') {
+  return {
+    edit: { toolName: 'edit', input: { path: target, content: 'x' } },
+    write: { toolName: 'write', input: { path: target, content: 'x' } },
+    'edit batch': { toolName: 'edit', input: { edits: [{ path: first, content: 'x' }, { path: target, content: 'x' }] } },
+    'edit patch': { toolName: 'edit', input: { input: p2v015Patch(first, target) } },
+    apply_patch: { toolName: 'apply_patch', input: { input: p2v015Patch(first, target) } },
+    delete: { toolName: 'apply_patch',
+      input: { input: `*** Begin Patch\n*** Update File: ${first}\n@@\n+x\n*** Delete File: ${target}\n*** End Patch` } },
+    move: { toolName: 'edit', input: { path: first, rename: target } },
+    ast_edit: { toolName: 'ast_edit', input: { path: target, ops: [{ pat: 'a', out: 'b' }] } },
+    notebook_edit: { toolName: 'notebook_edit', input: { path: target, edits: [] } },
+    rename_file: { toolName: 'lsp', input: { action: 'rename_file', file: first, new_name: target, apply: true } },
+  };
+}
+const p2v015Allowed = (result, label) => assert.notEqual(result?.block, true,
+  `Phase 2 behavior missing: main must write outside runtime without a grant (${label}): ${result?.reason}`);
+function p2v015Denied(result, pattern, label) {
+  assert.equal(result?.block, true, `Phase 2 behavior missing: ${label} must be refused`);
+  assert.match(result.reason, pattern, `Phase 2 behavior missing: ${label} must name the policy: ${result.reason}`);
+  assert.equal(result.input, undefined, `${label}: a refused batch must not be rewritten`);
+}
+
+test('p2-v015: main edits, writes, patches, moves and deletes outside runtime need no grant', t => {
+  const f = p2v015Root(t);
+  const guard = f.guard();
+  const main = f.main();
+  const before = fs.readFileSync(path.join(f.root, 'src/a.py'));
+  const targets = [
+    'src/app.py', 'docs/note.md', 'src/n.ipynb',
+    path.join(f.root, 'src/b.py'),
+    '.agents/orchestration/runtime-archive/keep.json',
+    '.AGENTS/Orchestration/Runtime-Archive/keep.json',
+    'docs/src-alias/c.py',
+  ];
+  for (const target of targets)
+    for (const [label, event] of Object.entries(p2v015Batches(target)))
+      p2v015Allowed(guard.guardWrite(event, main), `${label} ${target}`);
+  // Mixed resolved batches keep both members.
+  p2v015Allowed(guard.guardWrite({ toolName: 'apply_patch',
+    input: { input: p2v015Patch('src/a.py', 'docs/note.md', 'src/d.py') } }, main), 'multi-file patch');
+  // Preview and read operations of the adapters are not mutations.
+  for (const input of [{ action: 'rename', file: 'src/app.py', line: 1, symbol: 'value', new_name: 'v', apply: false },
+    { action: 'code_actions', file: 'src/app.py', line: 1, apply: false },
+    { action: 'references', file: 'src/app.py', line: 1, symbol: 'value' }])
+    p2v015Allowed(guard.guardWrite({ toolName: 'lsp', input }, main), `lsp ${input.action}`);
+  assert.deepEqual(fs.readFileSync(path.join(f.root, 'src/a.py')), before, 'the guard never changes bytes itself');
+});
+
+test('p2-v015: a live non-terminal workflow and a fence do not stop main outside runtime', t => {
+  const f = p2v015Root(t);
+  scopeWorkflow(f, { id: 'wf-p2-v015' });
+  const guard = f.guard();
+  const main = f.main({ ui: undefined, hasUI: false });
+  p2v015Allowed(guard.guardWrite({ toolName: 'write', input: { path: 'src/app.py', content: 'value = 7\n' } }, main),
+    'write beside a running implementer workflow without any grant or UI');
+  p2v015Allowed(guard.guardWrite({ toolName: 'edit',
+    input: { input: p2v015Patch('src/other.py', 'docs/other.md') } }, main), 'patch beside a running workflow');
+});
+
+test('p2-v015: any runtime target of any worktree refuses the whole batch through every alias', t => {
+  const f = p2v015Root(t);
+  const guard = f.guard();
+  const main = f.main();
+  const bytes = fs.readFileSync(path.join(f.root, 'src/a.py'));
+  const runtimeTargets = {
+    'own runtime': `${P2V015_RUNTIME}/wf-x.json`,
+    'case alias': '.AGENTS/Orchestration/RUNTIME/wf-x.json',
+    'nonexistent child': `${P2V015_RUNTIME}/new/deep/child.json`,
+    'absolute own runtime': path.join(f.root, P2V015_RUNTIME, 'wf-x.json'),
+    'linked worktree runtime': path.join(f.linkedRuntime, 'wf-linked.json'),
+    'junction into linked runtime': 'src/rt-alias/wf-linked.json',
+    'junction nonexistent child': 'src/rt-alias/not-yet/child.json',
+  };
+  for (const [name, target] of Object.entries(runtimeTargets))
+    for (const [label, event] of Object.entries(p2v015Batches(target)))
+      p2v015Denied(guard.guardWrite(event, main), /runtime/i, `${label} to ${name}`);
+  // The resolved sibling that merely shares the prefix stays writable in the same shape.
+  for (const [label, event] of Object.entries(p2v015Batches('.agents/orchestration/runtime-archive/keep.json')))
+    p2v015Allowed(guard.guardWrite(event, main), `${label} runtime-archive`);
+  assert.deepEqual(fs.readFileSync(path.join(f.root, 'src/a.py')), bytes);
+  assert.equal(fs.readFileSync(path.join(f.linkedRuntime, 'wf-linked.json'), 'utf8'), '{}\n');
+});
+
+test('p2-v015: main bash with an explicit runtime path is refused and other bash stays open', t => {
+  const f = p2v015Root(t);
+  const guard = f.guard();
+  const main = f.main();
+  const bash = command => guard.guardWrite({ toolName: 'bash', input: { command } }, main);
+  const linkedFile = path.join(f.linkedRuntime, 'wf-linked.json').replaceAll('\\', '/');
+  for (const command of [
+    `printf x > ${P2V015_RUNTIME}/wf-x.json`,
+    `rm -f ${P2V015_RUNTIME}/wf-x.json`,
+    `cp src/a.py ${P2V015_RUNTIME}/new/copy.json`,
+    `sed -i s/a/b/ .AGENTS/ORCHESTRATION/RUNTIME/wf-x.json`,
+    `cd src && mv a.py ../${P2V015_RUNTIME}/moved.json`,
+    `echo x | tee "${linkedFile}"`,
+    `cp src/a.py ${linkedFile}`,
+  ]) p2v015Denied(bash(command), /runtime/i, `bash ${command}`);
+  for (const command of [
+    'git status --short',
+    'python -m unittest discover -s .agents/tests -p test_x.py',
+    `printf x > .agents/orchestration/runtime-archive/out.json`,
+    'printf x > src/a.py',
+    'node --test tests/test_probe.mjs',
+  ]) p2v015Allowed(bash(command), `bash ${command}`);
+});
+
+test('p2-v015: opaque mutations without a bound preview and MCP, xd and IntelliJ wrappers are refused', t => {
+  const f = p2v015Root(t);
+  const guard = f.guard();
+  const main = f.main();
+  const opaque = [
+    ['lsp code_actions apply', { toolName: 'lsp', input: { action: 'code_actions', file: 'src/app.py', line: 1, apply: true, query: 'import' } }],
+    ['lsp rename without preview', { toolName: 'lsp', input: { action: 'rename', file: 'src/app.py', line: 1, symbol: 'value', new_name: 'v' } }],
+    ['mcp intellij rename refactoring', { toolName: 'mcp__intellij_rename_refactoring',
+      input: { pathInProject: 'src/app.py', symbolName: 'value', newName: 'v' } }],
+    ['mcp intellij reformat', { toolName: 'mcp__intellij_reformat_file', input: { path: 'src/app.py' } }],
+    ['xd intellij rename refactoring', { toolName: 'write', input: { path: 'xd://mcp__intellij_rename_refactoring',
+      content: JSON.stringify({ pathInProject: 'src/app.py', symbolName: 'value', newName: 'v' }) } }],
+    ['xd unknown mutating device', { toolName: 'write', input: { path: 'xd://mcp__intellij_execute_run_configuration',
+      content: '{}' } }],
+  ];
+  for (const [label, event] of opaque)
+    p2v015Denied(guard.guardWrite(event, main), /preview|opaque|undetermined|determin/i, label);
+  // An adapter that names its file is judged by the resolved target.
+  p2v015Denied(guard.guardWrite({ toolName: 'mcp__intellij_replace_text_in_file',
+    input: { pathInProject: `${P2V015_RUNTIME}/wf-x.json`, oldText: '{}', newText: '[]' } }, main),
+  /runtime/i, 'mcp intellij replace_text_in_file in runtime');
+  p2v015Denied(guard.guardWrite({ toolName: 'mcp__intellij_create_new_file',
+    input: { pathInProject: 'src/rt-alias/not-yet/new.json', text: '{}' } }, main),
+  /runtime/i, 'mcp intellij create_new_file through a junction into runtime');
+  p2v015Allowed(guard.guardWrite({ toolName: 'mcp__intellij_replace_text_in_file',
+    input: { pathInProject: 'src/app.py', oldText: 'value', newText: 'v' } }, main), 'mcp intellij replace_text_in_file outside runtime');
+  // Read-only adapter calls stay open.
+  for (const event of [
+    { toolName: 'mcp__intellij_get_file_text_by_path', input: { pathInProject: 'src/app.py' } },
+    { toolName: 'mcp__codegraph_explore', input: { query: 'x' } },
+    { toolName: 'write', input: { path: 'xd://mcp__codegraph_explore', content: '{}' } },
+  ]) p2v015Allowed(guard.guardWrite(event, main), `read-only ${event.toolName}`);
+});
+
+test('p2-v015: main cannot reach the internal host through shell, python or bridge entrypoints', t => {
+  const f = p2v015Root(t);
+  const guard = f.guard();
+  const main = f.main();
+  for (const command of [
+    'python .agents/scripts/knowledge_runtime.py --host-server',
+    'python .agents/scripts/knowledge_runtime.py --host-operation inspect',
+    'python -c "import knowledge_operations"',
+    'python -m knowledge_operations',
+    'python .agents/scripts/runtime_state_publication.py',
+    'python .agents/scripts/knowledge_transition.py',
+  ]) p2v015Denied(guard.guardWrite({ toolName: 'bash', input: { command } }, main), /host|bridge|internal/i,
+    `main bash ${command}`);
+  p2v015Denied(guard.guardWrite({ toolName: 'python',
+    input: { code: 'import knowledge_operations\nknowledge_operations.main()' } }, main), /host|bridge|internal/i,
+  'main python import of a host module');
+  p2v015Allowed(guard.guardWrite({ toolName: 'bash',
+    input: { command: 'python .agents/scripts/knowledge_runtime.py --help' } }, main), 'host help text');
+});
+
+test('p2-v015: child writers keep role, scope and bridge limits while main is unrestricted', t => {
+  const f = p2v015Root(t);
+  const guard = f.guard();
+  const impl = scopeChildCtx(f, 'implementer', 'p2v015-impl', f.session('p2v015-impl'));
+  expectScopeBlock(guard.guardWrite({ toolName: 'write', input: { path: 'src/app.py', content: 'x' } }, impl), null,
+    'ungranted implementer write');
+  expectScopeBlock(guard.guardWrite({ toolName: 'write',
+    input: { path: `${P2V015_RUNTIME}/wf-x.json`, content: 'x' } }, impl), null, 'implementer runtime write');
+  expectScopeBlock(guard.guardWrite({ toolName: 'bash',
+    input: { command: 'python -c "import knowledge_operations"' } }, impl), /main host operation/,
+  'implementer host bridge');
+});
+
+// VP-016 / VP-017 / REQ-012 (AC32a, AC32b): without a grant, every writer that main
+// dispatches outside a workflow declares exactly one `TARGETS:` line. The host judges
+// the whole batch at before_subagent_spawn from the text main sent at tool_call, binds
+// role (from `agent`) and exact files per native start/session, and a refusal starts
+// nothing. Grant tools are gone; a tester runs its tests through plain bash.
+const p2v016Files = () => ({
+  ...scopeDefaultFiles(),
+  '.agents/tests/test_a.py': 'import unittest\n',
+  '.agents/plans/demo/spec.md': '# demo spec\n',
+});
+function p2v016Root(t, { workflow = false } = {}) {
+  const f = scopeRoot(t, { files: p2v016Files() });
+  if (workflow) scopeWorkflow(f, { id: 'wf-p2-v016' });
+  return f;
+}
+const p2v016Line = (...refs) => 'TARGETS: ' + refs.join(', ');
+function p2v016Task(agent, line, { eol = '\n', tail = true } = {}) {
+  const rows = ['Assignment body'];
+  for (const row of [].concat(line ?? [])) rows.push(row);
+  if (tail) rows.push('Return a summary');
+  return { agent, task: rows.join(eol) };
+}
+let p2v016Seq = 0;
+// Drives the exact hook order of a native `task` call: tool_call, then one
+// before_subagent_spawn per item. `afterBefore` can alter the caller's task objects.
+async function p2v016Dispatch(f, guard, tasks, { afterBefore } = {}) {
+  const callId = `p2v016-call-${++p2v016Seq}`;
+  const main = f.main({ hasUI: false, ui: undefined });
+  const input = { tasks: tasks.map(task => ({ ...task })) };
+  const before = guard.before({ toolName: 'task', toolCallId: callId, input }, main);
+  afterBefore?.(input);
+  const spawns = [];
+  for (const [index, task] of tasks.entries())
+    spawns.push(await guard.spawn({ parentToolCallId: callId, itemIndex: index, agent: task.agent,
+      invocationKind: 'task' }, main));
+  return { callId, main, before, spawns, input, tasks };
+}
+function p2v016Admitted(d, label) {
+  assert.notEqual(d.before?.block, true,
+    `Phase 2 behavior missing: ${label} must pass tool_call with no grant, UI or marker: ${d.before?.reason}`);
+  for (const [index, spawn] of d.spawns.entries())
+    assert.notEqual(spawn?.block, true,
+      `Phase 2 behavior missing: ${label} item ${index} must be admitted at before_subagent_spawn: ${spawn?.reason}`);
+  const rewritten = JSON.stringify(d.before?.input ?? {});
+  assert.doesNotMatch(rewritten, /DIRECT_SCOPE|PLAN_SCOPE|authorize_scope|verify_scope/,
+    `${label}: the dispatch must not carry grant markers or grant tools`);
+}
+async function p2v016Start(f, guard, d, index, childId) {
+  const role = d.tasks[index].agent, sessionFile = f.session(childId);
+  assert.notEqual(d.spawns[index]?.block, true,
+    `Phase 2 behavior missing: ${role} item ${index} must be admitted before its native start: ${d.spawns[index]?.reason}`);
+  const lifecycle = { parentToolCallId: d.callId, index, status: 'started', agent: role, id: childId, sessionFile };
+  await guard.lifecycle(lifecycle);
+  return { sessionFile, lifecycle, ctx: scopeChildCtx(f, role, childId, sessionFile) };
+}
+const p2v016Write = (guard, child, ref, tool = 'write') =>
+  guard.guardWrite({ toolName: tool, input: { path: ref, content: 'changed\n' } }, child.ctx);
+const p2v016Open = (result, label) => assert.notEqual(result?.block, true,
+  `Phase 2 behavior missing: ${label} must be writable: ${result?.reason}`);
+// A refusal covers the whole batch: no item (not even the valid first writer) starts
+// or writes, and the reason names the item, the cause and how to fix `TARGETS:`.
+function p2v016Refused(f, guard, d, label, { item, reason }) {
+  for (const [index, spawn] of d.spawns.entries())
+    assert.equal(spawn?.block, true,
+      `Phase 2 behavior missing: ${label}: item ${index} must not spawn when any item is invalid`);
+  const verdict = [d.before, ...d.spawns].find(v => v?.block === true);
+  assert.ok(verdict, `Phase 2 behavior missing: ${label} must be refused`);
+  const text = verdict.reason;
+  // A batch-level conflict (live workflow) has no offending item or TARGETS fix.
+  if (item !== null) {
+    assert.match(text, /TARGETS:/, `${label}: refusal must explain how to correct the TARGETS: line: ${text}`);
+    assert.match(text, new RegExp(`\\b(?:item|task)s?\\s*(?:index\\s*)?(?:#|\\[)?\\s*(?:${item}|${item + 1})\\b`, 'i'),
+      `${label}: refusal must identify the offending item: ${text}`);
+  }
+  assert.match(text, reason, `${label}: refusal must give the cause: ${text}`);
+  // Nothing was bound: a child that appears anyway cannot write the valid first target.
+  const stray = scopeChildCtx(f, d.tasks[0].agent, 'p2v016-stray-' + d.callId, f.session('p2v016-stray-' + d.callId));
+  expectScopeBlock(guard.guardWrite({ toolName: 'write', input: { path: 'src/e.py', content: 'x\n' } }, stray), null,
+    `${label}: write after refusal`);
+  assert.equal(fs.readFileSync(path.join(f.root, 'src/e.py'), 'utf8'), 'e = 1\n');
+}
+
+test('p2-v016: a valid main batch with LF TARGETS lines is admitted without grant, UI or marker', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, [
+    p2v016Task('code_reviewer', null),
+    p2v016Task('implementer', p2v016Line('src/a.py', 'src/my file.py')),
+    p2v016Task('tester', p2v016Line('.agents/tests/test_a.py', 'tests/test_probe.mjs')),
+  ]);
+  p2v016Admitted(d, 'valid reader + implementer + tester batch');
+  await p2v016Start(f, guard, d, 0, 'p2v016-reader');
+  await p2v016Start(f, guard, d, 1, 'p2v016-impl');
+  await p2v016Start(f, guard, d, 2, 'p2v016-tester');
+});
+
+test('p2-v016: worker and planner declarations are admitted for their own path kinds', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, [
+    p2v016Task('worker', p2v016Line('docs/note.md')),
+    p2v016Task('planner', p2v016Line('.agents/plans/demo/spec.md')),
+  ]);
+  p2v016Admitted(d, 'worker + planner batch');
+  const worker = await p2v016Start(f, guard, d, 0, 'p2v016-worker');
+  const planner = await p2v016Start(f, guard, d, 1, 'p2v016-planner');
+  p2v016Open(p2v016Write(guard, worker, 'docs/note.md'), 'worker declared file');
+  expectScopeBlock(p2v016Write(guard, worker, 'docs/other.md'), null, 'worker undeclared file');
+  p2v016Open(p2v016Write(guard, planner, '.agents/plans/demo/spec.md'), 'planner declared plan');
+  expectScopeBlock(p2v016Write(guard, planner, 'src/a.py'), null, 'planner production file');
+});
+
+test('p2-v016: readers need no TARGETS line, even beside a live workflow', async t => {
+  const f = p2v016Root(t, { workflow: true });
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, [
+    p2v016Task('code_reviewer', null),
+    p2v016Task('explorer', null),
+  ]);
+  p2v016Admitted(d, 'reader-only batch');
+  const reviewer = await p2v016Start(f, guard, d, 0, 'p2v016-ro-reviewer');
+  expectScopeBlock(p2v016Write(guard, reviewer, 'src/a.py'), null, 'reader write');
+});
+
+test('p2-v016: declared files bind role-correct pinned files; everything else is refused', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, [
+    p2v016Task('implementer', p2v016Line('src/a.py', 'src/my file.py')),
+    p2v016Task('tester', p2v016Line('.agents/tests/test_a.py', 'tests/test_probe.mjs')),
+  ]);
+  p2v016Admitted(d, 'declared batch');
+  const impl = await p2v016Start(f, guard, d, 0, 'p2v016-bind-impl');
+  const tester = await p2v016Start(f, guard, d, 1, 'p2v016-bind-tester');
+  p2v016Open(p2v016Write(guard, impl, 'src/a.py', 'edit'), 'implementer src/a.py');
+  p2v016Open(p2v016Write(guard, impl, 'src/my file.py'), 'implementer new file with a space');
+  p2v016Open(p2v016Write(guard, impl, path.join(f.root, 'src/a.py')), 'implementer absolute declared path');
+  for (const ref of ['src/b.py', '.agents/tests/test_a.py', 'tests/test_probe.mjs', '.agents/orchestration/runtime/x',
+    '.agents/orchestration/runtime/wf-p2-v016-evidence/x.json', 'docs/note.md'])
+    expectScopeBlock(p2v016Write(guard, impl, ref), null, `implementer undeclared ${ref}`);
+  p2v016Open(p2v016Write(guard, tester, '.agents/tests/test_a.py'), 'tester declared test');
+  p2v016Open(p2v016Write(guard, tester, 'tests/test_probe.mjs', 'edit'), 'tester declared mjs test');
+  for (const ref of ['src/a.py', 'tests/test_other.mjs', '.agents/orchestration/runtime/x'])
+    expectScopeBlock(p2v016Write(guard, tester, ref), null, `tester undeclared ${ref}`);
+});
+
+test('p2-v016: a CRLF TARGETS line parses without a stray carriage return', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, [
+    p2v016Task('implementer', p2v016Line('src/a.py', 'src/my file.py'), { eol: '\r\n' }),
+  ]);
+  p2v016Admitted(d, 'CRLF batch');
+  const impl = await p2v016Start(f, guard, d, 0, 'p2v016-crlf');
+  p2v016Open(p2v016Write(guard, impl, 'src/a.py'), 'CRLF first target');
+  p2v016Open(p2v016Write(guard, impl, 'src/my file.py'), 'CRLF last target without a stray CR');
+  expectScopeBlock(p2v016Write(guard, impl, 'src/b.py'), null, 'CRLF undeclared target');
+});
+
+test('p2-v016: a TARGETS glob binds the files that exist at dispatch, not later matches', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, [
+    p2v016Task('implementer', p2v016Line('src/a*.py'), { tail: false }),
+  ]);
+  p2v016Admitted(d, 'glob batch with the line last and unterminated');
+  const impl = await p2v016Start(f, guard, d, 0, 'p2v016-glob');
+  p2v016Open(p2v016Write(guard, impl, 'src/a.py'), 'glob match src/a.py');
+  p2v016Open(p2v016Write(guard, impl, 'src/app.py'), 'glob match src/app.py');
+  f.write('src/ab.py', 'late = 1\n');
+  expectScopeBlock(p2v016Write(guard, impl, 'src/ab.py'), null, 'file created after dispatch that now matches the glob');
+  expectScopeBlock(p2v016Write(guard, impl, 'src/b.py'), null, 'non-matching file');
+});
+
+test('p2-v016: the binding is main\'s declaration from tool_call; later task text and a child redeclaration change nothing', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard,
+    [p2v016Task('implementer', p2v016Line('src/a.py'))],
+    { afterBefore: input => { input.tasks[0].task = p2v016Task('implementer', p2v016Line('src/b.py')).task; } });
+  p2v016Admitted(d, 'declaration captured before the task text changes');
+  const impl = await p2v016Start(f, guard, d, 0, 'p2v016-immutable');
+  p2v016Open(p2v016Write(guard, impl, 'src/a.py'), 'declared target');
+  expectScopeBlock(p2v016Write(guard, impl, 'src/b.py'), null, 'target from rewritten task text');
+  guard.before({ toolName: 'task', toolCallId: 'p2v016-redeclare',
+    input: { tasks: [p2v016Task('implementer', p2v016Line('src/b.py', 'src/c.py'))] } }, impl.ctx);
+  expectScopeBlock(p2v016Write(guard, impl, 'src/b.py'), null, 'target from a child redeclaration');
+  expectScopeBlock(p2v016Write(guard, impl, 'src/c.py'), null, 'second target from a child redeclaration');
+  p2v016Open(p2v016Write(guard, impl, 'src/a.py'), 'declared target after the redeclaration attempt');
+});
+
+test('p2-v016: a swapped session or an unstarted child id inherits no declared target', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/a.py'))]);
+  p2v016Admitted(d, 'declared batch');
+  const impl = await p2v016Start(f, guard, d, 0, 'p2v016-bound');
+  p2v016Open(p2v016Write(guard, impl, 'src/a.py'), 'bound child');
+  const swapped = scopeChildCtx(f, 'implementer', 'p2v016-bound', f.session('p2v016-other-session'));
+  expectScopeBlock(guard.guardWrite({ toolName: 'write', input: { path: 'src/a.py', content: 'x\n' } }, swapped), null,
+    'same child id on a different session file');
+  const stranger = scopeChildCtx(f, 'implementer', 'p2v016-never-started', f.session('p2v016-never-started'));
+  expectScopeBlock(guard.guardWrite({ toolName: 'write', input: { path: 'src/a.py', content: 'x\n' } }, stranger), null,
+    'child id that never had a native start');
+  const wrongRole = scopeChildCtx(f, 'tester', 'p2v016-bound', impl.sessionFile);
+  expectScopeBlock(guard.guardWrite({ toolName: 'write', input: { path: 'src/a.py', content: 'x\n' } }, wrongRole), null,
+    'bound child id and session under another role');
+});
+
+test('p2-v016: a terminal child loses its declared targets (late write)', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/a.py'))]);
+  p2v016Admitted(d, 'declared batch');
+  const impl = await p2v016Start(f, guard, d, 0, 'p2v016-late');
+  p2v016Open(p2v016Write(guard, impl, 'src/a.py'), 'live child');
+  await guard.lifecycle({ ...impl.lifecycle, status: 'completed' });
+  expectScopeBlock(p2v016Write(guard, impl, 'src/a.py'), null, 'write after the child completed');
+  expectScopeBlock(p2v016Write(guard, impl, 'src/my file.py'), null, 'new file after the child completed');
+});
+
+test('p2-v016: a live non-terminal workflow refuses an external writer batch', async t => {
+  const f = p2v016Root(t, { workflow: true });
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, [
+    p2v016Task('implementer', p2v016Line('src/e.py')),
+    p2v016Task('implementer', p2v016Line('src/a.py')),
+  ]);
+  p2v016Refused(f, guard, d, 'writers beside a running v6 workflow', { item: null, reason: /workflow/i });
+});
+
+test('p2-v016: the legacy DIRECT_SCOPE marker is no substitute for a TARGETS line', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, [
+    p2v016Task('implementer', p2v016Line('src/e.py')),
+    p2v016Task('implementer', 'DIRECT_SCOPE 00000000-0000-0000-0000-000000000000 1'),
+  ]);
+  p2v016Refused(f, guard, d, 'marker instead of TARGETS', { item: 1, reason: /missing|without|require|exactly one|TARGETS/i });
+});
+
+const p2v016Errors = [
+  ['a writer without a TARGETS line', () => p2v016Task('implementer', null), /missing|without|no TARGETS|require|exactly one/i],
+  ['two identical TARGETS lines', () => p2v016Task('implementer', [p2v016Line('src/a.py'), p2v016Line('src/a.py')]),
+    /duplicate|more than one|multiple|exactly one|twice|repeated/i],
+  ['a trailing comma', () => p2v016Task('implementer', 'TARGETS: src/a.py,'), /trailing|empty|comma|syntax|malformed|parse/i],
+  ['an empty TARGETS list', () => p2v016Task('implementer', 'TARGETS:'), /empty|no target|at least one|syntax|malformed|parse|missing/i],
+  ['a ../escape.py path', () => p2v016Task('implementer', p2v016Line('../escape.py')), /outside|escape|checkout|traversal|\.\./i],
+  ['an absolute path outside the checkout', f => p2v016Task('implementer', p2v016Line(path.join(f.base, 'outside.py'))),
+    /outside|checkout|absolute/i],
+  ['a runtime path', () => p2v016Task('implementer', p2v016Line('.agents/orchestration/runtime/x')), /runtime/i],
+  ['a tester targeting production src/a.py', () => p2v016Task('tester', p2v016Line('src/a.py')), /role|test/i],
+  ['a tester targeting the src/**.py glob', () => p2v016Task('tester', p2v016Line('src/**.py')), /role|test|glob|pattern|unsupported|syntax/i],
+  ['a tester targeting the unmatched glob src/missing*.py', () => p2v016Task('tester', p2v016Line('src/missing*.py')),
+    /match|exist|role|test|glob/i],
+  ['an implementer targeting the unmatched glob src/missing*.py', () => p2v016Task('implementer', p2v016Line('src/missing*.py')),
+    /match|exist|no file|glob/i],
+  ['an implementer targeting a test file', () => p2v016Task('implementer', p2v016Line('.agents/tests/test_a.py')),
+    /role|test|production|path kind|wrong/i],
+  ['a planner targeting production src/a.py', () => p2v016Task('planner', p2v016Line('src/a.py')), /role|plan|path kind|wrong/i],
+];
+for (const [name, build, reason] of p2v016Errors) {
+  test(`p2-v016: the whole batch is refused for ${name}`, async t => {
+    const f = p2v016Root(t);
+    const guard = f.guard();
+    const d = await p2v016Dispatch(f, guard, [
+      p2v016Task('implementer', p2v016Line('src/e.py')),
+      build(f),
+    ]);
+    p2v016Refused(f, guard, d, name, { item: 1, reason });
+  });
+}
+
+test('p2-v016: authorize_scope is neither a registered tool nor a guard operation', async () => {
+  const names = await p2v016Registered();
+  assert.equal(names.includes('authorize_scope'), false, 'Phase 2 behavior missing: authorize_scope tool must be removed');
+  assert.equal('authorizeScope' in createCoreTaskGuard({}), false, 'Phase 2 behavior missing: grant confirmation entrypoint must be removed');
+  for (const kept of ['create_workflow', 'put_evidence', 'inspect', 'submit', 'operation', 'tester_stage'])
+    assert.ok(names.includes(kept), `${kept} stays a registered host tool`);
+});
+
+async function p2v016Registered() {
+  const { default: gate } = await import('../../.omp/extensions/advisor-reconciliation-gate.mjs');
+  const names = [];
+  gate({ zod: g1ZodStub(), on: () => {}, events: { on: () => {} }, registerTool: tool => names.push(tool.name) });
+  return names;
+}
+
+// TASK-011 / design §6.5(1), §9.1 item 4: the planning admission of the single
+// unsettled workflow keeps the phase 1 rule. The inventory has no workflow-id
+// selector; the host infers the one unsettled owner that reports planner_permitted.
+const P2_PLAN_PKG = '.agents/plans/demo';
+const P2_PLAN_SLOTS = ['spec', 'implementation_plan', 'tasks', 'verification_plan'];
+const p2PlanSlotRefs = (pkg = P2_PLAN_PKG, slots = P2_PLAN_SLOTS) => Object.fromEntries(slots.map(slot =>
+  [slot, `${pkg}/${slot === 'implementation_plan' ? 'implementation-plan' : slot === 'verification_plan' ? 'verification-plan' : slot}.md`]));
+function p2PlanWorkflow(f, options = {}) {
+  return scopeWorkflow(f, { id: 'wf-p2-plan', state: 'QUICK_PLANNING', agent: 'planner', previous: 'QUICK_ANALYSIS',
+    ...options });
+}
+const p2PlanSpec = f => fs.readFileSync(path.join(f.root, `${P2_PLAN_PKG}/spec.md`), 'utf8');
+const P2_PLAN_WINDOW = /workflow|plann|settle|slot|package|plan/i;
+
+test('p2-v016: a planner TARGETS batch matching the live workflow slot refs is admitted and writes its declared plan files', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const refs = p2PlanSlotRefs();
+  p2PlanWorkflow(f, { artifacts: { spec: refs.spec, tasks: refs.tasks } });
+  const before = p2PlanSpec(f);
+  const d = await p2v016Dispatch(f, guard, [
+    p2v016Task('code_reviewer', null),
+    p2v016Task('planner', p2v016Line(refs.spec, refs.tasks)),
+  ]);
+  p2v016Admitted(d, 'planner batch inside the planning window of the one unsettled workflow');
+  await p2v016Start(f, guard, d, 0, 'p2v016-plan-reader');
+  const planner = await p2v016Start(f, guard, d, 1, 'p2v016-planner-window');
+  p2v016Open(p2v016Write(guard, planner, refs.spec), 'planner declared spec slot');
+  p2v016Open(p2v016Write(guard, planner, refs.tasks, 'edit'), 'planner declared tasks slot');
+  expectScopeBlock(p2v016Write(guard, planner, refs.verification_plan), null, 'planner undeclared plan file');
+  expectScopeBlock(p2v016Write(guard, planner, 'src/a.py'), null, 'planner production file');
+  expectScopeBlock(p2v016Write(guard, planner, '.agents/orchestration/runtime/wf-p2-plan.json'), null, 'planner runtime file');
+  assert.equal(p2PlanSpec(f), before);
+});
+
+test('p2-v016: a planner batch is admitted while the workflow names no plan slot yet', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  p2PlanWorkflow(f);
+  const d = await p2v016Dispatch(f, guard, [p2v016Task('planner', p2v016Line(`${P2_PLAN_PKG}/spec.md`))]);
+  p2v016Admitted(d, 'planner batch before any slot is named');
+  const planner = await p2v016Start(f, guard, d, 0, 'p2v016-planner-fresh');
+  p2v016Open(p2v016Write(guard, planner, `${P2_PLAN_PKG}/spec.md`), 'planner declared spec');
+});
+
+test('p2-v016: an implementer writer is refused inside the planning window, with the planner item', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const refs = p2PlanSlotRefs();
+  p2PlanWorkflow(f, { artifacts: { spec: refs.spec } });
+  const before = p2PlanSpec(f);
+  const d = await p2v016Dispatch(f, guard, [
+    p2v016Task('planner', p2v016Line(refs.spec)),
+    p2v016Task('implementer', p2v016Line('src/a.py')),
+  ]);
+  p2v016Refused(f, guard, d, 'implementer beside a planner in the planning window', { item: null, reason: /workflow|settle|planner|writer/i });
+  assert.equal(p2PlanSpec(f), before);
+  assert.equal(fs.readFileSync(path.join(f.root, 'src/a.py'), 'utf8'), 'a = 1\n');
+});
+
+test('p2-v016: a planner batch is refused when the workflow is not in a planner state', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const refs = p2PlanSlotRefs();
+  scopeWorkflow(f, { id: 'wf-p2-plan', state: 'IMPLEMENTATION', agent: 'implementer', artifacts: { spec: refs.spec } });
+  const d = await p2v016Dispatch(f, guard, [p2v016Task('planner', p2v016Line(refs.spec))]);
+  p2v016Refused(f, guard, d, 'planner while planner_permitted is false', { item: null, reason: P2_PLAN_WINDOW });
+  assert.equal(p2PlanSpec(f), '# demo spec\n');
+});
+
+test('p2-v016: a planner batch is refused when the declared slot file differs from the workflow slot ref', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const refs = p2PlanSlotRefs();
+  p2PlanWorkflow(f, { artifacts: { spec: refs.spec } });
+  for (const [label, target] of [['another package', '.agents/plans/other/spec.md'], ['a nested directory', `${P2_PLAN_PKG}/nested/spec.md`]]) {
+    const d = await p2v016Dispatch(f, guard, [p2v016Task('planner', p2v016Line(target))]);
+    p2v016Refused(f, guard, d, `spec slot declared in ${label}`, { item: null, reason: P2_PLAN_WINDOW });
+  }
+  assert.equal(p2PlanSpec(f), '# demo spec\n');
+});
+
+test('p2-v016: a planner batch spread over two packages is refused', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  p2PlanWorkflow(f);
+  for (const [label, tasks] of [
+    ['one item', [p2v016Task('planner', p2v016Line(`${P2_PLAN_PKG}/spec.md`, '.agents/plans/other/tasks.md'))]],
+    ['two items', [p2v016Task('planner', p2v016Line(`${P2_PLAN_PKG}/spec.md`)),
+      p2v016Task('planner', p2v016Line('.agents/plans/other/tasks.md'))]],
+  ]) {
+    const d = await p2v016Dispatch(f, guard, tasks);
+    p2v016Refused(f, guard, d, `planner targets over two packages (${label})`, { item: null, reason: P2_PLAN_WINDOW });
+  }
+  assert.equal(p2PlanSpec(f), '# demo spec\n');
+});
+
+test('p2-v016: a planner batch is refused beside a second unsettled workflow', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const refs = p2PlanSlotRefs();
+  p2PlanWorkflow(f, { artifacts: { spec: refs.spec } });
+  p2PlanWorkflow(f, { id: 'wf-p2-plan-second' });
+  const d = await p2v016Dispatch(f, guard, [p2v016Task('planner', p2v016Line(refs.spec))]);
+  p2v016Refused(f, guard, d, 'planner with two unsettled workflows', { item: null, reason: P2_PLAN_WINDOW });
+  assert.equal(p2PlanSpec(f), '# demo spec\n');
+});
+
+test('p2-v016: a planner batch is refused while the workflow carries a live control', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const refs = p2PlanSlotRefs();
+  p2PlanWorkflow(f, { artifacts: { spec: refs.spec } });
+  f.write('.agents/orchestration/runtime/wf-p2-plan-evidence/core-parent-live.json', '{}\n');
+  const d = await p2v016Dispatch(f, guard, [p2v016Task('planner', p2v016Line(refs.spec))]);
+  p2v016Refused(f, guard, d, 'planner with a live workflow control', { item: null, reason: P2_PLAN_WINDOW });
+  assert.equal(p2PlanSpec(f), '# demo spec\n');
+});
+
+test('p2-v016: a bound planner is refused on its next write once the workflow leaves the planning window', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const refs = p2PlanSlotRefs();
+  p2PlanWorkflow(f, { artifacts: { spec: refs.spec, tasks: refs.tasks } });
+  const d = await p2v016Dispatch(f, guard, [p2v016Task('planner', p2v016Line(refs.spec, refs.tasks))]);
+  p2v016Admitted(d, 'planner batch inside the planning window');
+  const planner = await p2v016Start(f, guard, d, 0, 'p2v016-planner-leaves');
+  p2v016Open(p2v016Write(guard, planner, refs.spec), 'planner write inside the window');
+  scopeWorkflow(f, { id: 'wf-p2-plan', state: 'IMPLEMENTATION', agent: 'implementer',
+    artifacts: { spec: refs.spec, tasks: refs.tasks } });
+  expectScopeBlock(p2v016Write(guard, planner, refs.spec), P2_PLAN_WINDOW, 'planner write after the window closed');
+  // The first refused write revokes the bound planner row, so the second target is refused either by the
+  // window reason (row still live) or by the generic revoked-row reason (read-only agent / declared writer).
+  expectScopeBlock(p2v016Write(guard, planner, refs.tasks, 'edit'), /read-only agent|declared writer|workflow|plann|settle|slot|package|plan/i, 'planner second target after the window closed');
+  assert.equal(p2PlanSpec(f), '# demo spec\n');
+});
+
+const p2v017Commands = [
+  'node --test tests/test_probe.mjs',
+  'python -m unittest discover -s .agents/tests -p test_knowledge_recovery.py -k p1_v007 -v',
+];
+const p2v017Bridges = [
+  'python .agents/scripts/knowledge_runtime.py --host-server',
+  'python -c "import knowledge_operations"',
+  'python -m tester_stage open --workflow-id wf-x',
+];
+
+test('p2-v017: verify_scope is neither a registered tool nor a guard operation', async () => {
+  const names = await p2v016Registered();
+  assert.equal(names.includes('verify_scope'), false, 'Phase 2 behavior missing: verify_scope tool must be removed');
+  assert.equal('verifyScope' in createCoreTaskGuard({}), false, 'Phase 2 behavior missing: verification entrypoint must be removed');
+});
+
+test('p2-v017: a tester admitted by TARGETS runs bounded test commands through bash', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, [
+    p2v016Task('tester', p2v016Line('tests/test_probe.mjs', '.agents/tests/test_a.py')),
+  ]);
+  p2v016Admitted(d, 'tester batch');
+  const tester = await p2v016Start(f, guard, d, 0, 'p2v017-tester');
+  for (const command of p2v017Commands)
+    p2v016Open(guard.guardWrite({ toolName: 'bash', input: { command } }, tester.ctx), `tester bash ${command}`);
+});
+
+test('p2-v017: an admitted tester keeps bridge denial and cannot widen its writes through the test route', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, [
+    p2v016Task('tester', p2v016Line('tests/test_probe.mjs')),
+  ]);
+  p2v016Admitted(d, 'tester batch');
+  const tester = await p2v016Start(f, guard, d, 0, 'p2v017-bound');
+  for (const command of p2v017Bridges)
+    expectScopeBlock(guard.guardWrite({ toolName: 'bash', input: { command } }, tester.ctx), /main host operation/,
+      `tester bash ${command}`);
+  for (const tool of ['create_workflow', 'submit', 'tester_stage'])
+    expectScopeBlock(guard.guardWrite({ toolName: tool, input: { workflow_id: 'wf-x' } }, tester.ctx), null,
+      `tester host tool ${tool}`);
+  for (const ref of ['src/a.py', 'tests/test_other.mjs', '.agents/orchestration/runtime/x'])
+    expectScopeBlock(p2v016Write(guard, tester, ref), null, `tester out-of-scope write ${ref}`);
+  p2v016Open(p2v016Write(guard, tester, 'tests/test_probe.mjs'), 'tester declared test');
+});
+
+test('p2-v017: an undeclared tester still has no bridge or host tool through bash', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const tester = scopeChildCtx(f, 'tester', 'p2v017-undeclared', f.session('p2v017-undeclared'));
+  for (const command of p2v017Bridges)
+    expectScopeBlock(guard.guardWrite({ toolName: 'bash', input: { command } }, tester), /main host operation/,
+      `undeclared tester bash ${command}`);
+  for (const tool of ['create_workflow', 'put_evidence', 'inspect', 'submit', 'operation', 'tester_stage'])
+    expectScopeBlock(guard.guardWrite({ toolName: tool, input: { workflow_id: 'wf-x' } }, tester), /main host operation/,
+      `undeclared tester host tool ${tool}`);
 });

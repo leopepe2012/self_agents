@@ -1,0 +1,16 @@
+# job=unit step=32 name=Test contract fingerprints
+# run:
+python -m unittest discover -s .agents/tests -p "test_contract_fingerprints.py" -v
+# ---
+test_default_set_is_deterministic_and_exact (test_contract_fingerprints.FingerprintTests.test_default_set_is_deterministic_and_exact) ... ok
+test_missing_unsafe_and_empty_inputs_exit_two (test_contract_fingerprints.FingerprintTests.test_missing_unsafe_and_empty_inputs_exit_two) ... ok
+test_one_byte_change_alters_only_that_files_hash (test_contract_fingerprints.FingerprintTests.test_one_byte_change_alters_only_that_files_hash) ... ok
+test_path_argument_lists_only_that_file (test_contract_fingerprints.FingerprintTests.test_path_argument_lists_only_that_file) ... ok
+test_plain_output_has_one_two_space_separated_line_per_file (test_contract_fingerprints.FingerprintTests.test_plain_output_has_one_two_space_separated_line_per_file) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.867s
+
+OK
+
+# exit=0

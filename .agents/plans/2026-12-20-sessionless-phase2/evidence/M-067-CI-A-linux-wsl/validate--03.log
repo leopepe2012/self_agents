@@ -1,0 +1,32 @@
+# job=validate step=3 name=Test active lifecycle routing and documentation hygiene (fast fail)
+# run:
+python -m unittest discover -s .agents/tests -p "test_knowledge_candidate_routing.py" -v
+python -m unittest discover -s .agents/tests -p "test_knowledge_documentation.py" -v
+
+# ---
+test_claim_rejects_duplicate_and_return_without_claim (test_knowledge_candidate_routing.CandidateRoutingTests.test_claim_rejects_duplicate_and_return_without_claim) ... ok
+test_core_epoch_unavailable_during_armed_dispatch (test_knowledge_candidate_routing.CandidateRoutingTests.test_core_epoch_unavailable_during_armed_dispatch) ... ok
+test_normal_core_validator_uses_same_candidate_reader_after_switch (test_knowledge_candidate_routing.CandidateRoutingTests.test_normal_core_validator_uses_same_candidate_reader_after_switch) ... ok
+test_normal_tester_routes_core_when_definition_switches (test_knowledge_candidate_routing.CandidateRoutingTests.test_normal_tester_routes_core_when_definition_switches) ... ok
+test_retired_profile_pilot_and_v5_records_have_no_reader (test_knowledge_candidate_routing.CandidateRoutingTests.test_retired_profile_pilot_and_v5_records_have_no_reader)
+PRE-O-004 / VP-003: only the active unprofiled delivery v6 route and schema are accepted. ... ok
+test_shared_lifecycle_route_matrix_before_and_after_switch (test_knowledge_candidate_routing.CandidateRoutingTests.test_shared_lifecycle_route_matrix_before_and_after_switch) ... ok
+test_slot_is_stable_across_self_loop_and_blocked_resume (test_knowledge_candidate_routing.CandidateRoutingTests.test_slot_is_stable_across_self_loop_and_blocked_resume) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.028s
+
+OK
+test_live_pointers_reach_relocated_documents (test_knowledge_documentation.KnowledgeDocumentationTests.test_live_pointers_reach_relocated_documents) ... ok
+test_no_local_references_to_removed_notes (test_knowledge_documentation.KnowledgeDocumentationTests.test_no_local_references_to_removed_notes) ... ok
+test_release_documents_present (test_knowledge_documentation.KnowledgeDocumentationTests.test_release_documents_present) ... ok
+test_relocated_documents_keep_every_baseline_link_target (test_knowledge_documentation.KnowledgeDocumentationTests.test_relocated_documents_keep_every_baseline_link_target) ... ok
+test_six_maintenance_documents_move_as_a_set_without_old_copies (test_knowledge_documentation.KnowledgeDocumentationTests.test_six_maintenance_documents_move_as_a_set_without_old_copies) ... ok
+test_temporary_notes_removed (test_knowledge_documentation.KnowledgeDocumentationTests.test_temporary_notes_removed) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.050s
+
+OK
+
+# exit=0

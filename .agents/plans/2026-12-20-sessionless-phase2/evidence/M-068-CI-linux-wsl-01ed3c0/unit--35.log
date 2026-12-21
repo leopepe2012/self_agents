@@ -1,0 +1,44 @@
+# job=unit step=35 name=Test context handoff acceptance helper
+# run:
+python -m unittest discover -s .agents/tests -p "test_accept_context_handoff.py" -v
+# ---
+setUpClass (test_accept_context_handoff.AcceptHandoffIntakeFailureTests) ... ERROR
+setUpClass (test_accept_context_handoff.AcceptHandoffMalformedInputTests) ... ERROR
+setUpClass (test_accept_context_handoff.AcceptHandoffSuccessTests) ... ERROR
+
+======================================================================
+ERROR: setUpClass (test_accept_context_handoff.AcceptHandoffIntakeFailureTests)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_accept_context_handoff.py", line 63, in setUpClass
+    target.parent.mkdir(parents=True)
+  File "/usr/lib/python3.12/pathlib.py", line 1313, in mkdir
+    os.mkdir(self, mode)
+FileExistsError: [Errno 17] File exists: '/tmp/tmpq6lrn1vk/ws/.agents'
+
+======================================================================
+ERROR: setUpClass (test_accept_context_handoff.AcceptHandoffMalformedInputTests)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_accept_context_handoff.py", line 63, in setUpClass
+    target.parent.mkdir(parents=True)
+  File "/usr/lib/python3.12/pathlib.py", line 1313, in mkdir
+    os.mkdir(self, mode)
+FileExistsError: [Errno 17] File exists: '/tmp/tmpq895ob7m/ws/.agents'
+
+======================================================================
+ERROR: setUpClass (test_accept_context_handoff.AcceptHandoffSuccessTests)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/chiendao1808/p2ci/.agents/tests/test_accept_context_handoff.py", line 63, in setUpClass
+    target.parent.mkdir(parents=True)
+  File "/usr/lib/python3.12/pathlib.py", line 1313, in mkdir
+    os.mkdir(self, mode)
+FileExistsError: [Errno 17] File exists: '/tmp/tmptmvpj08g/ws/.agents'
+
+----------------------------------------------------------------------
+Ran 0 tests in 0.032s
+
+FAILED (errors=3)
+
+# exit=5
