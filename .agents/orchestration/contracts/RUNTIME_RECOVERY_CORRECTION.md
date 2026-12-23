@@ -27,8 +27,57 @@ Neither `git=rejected` nor `git=integrated` means the delivery was accepted.
   the workflow re-enters a phase (failure route, `BLOCKED` resume, `successor-rewind`) only for work whose head
   is invalidated or stale or that has no result, or when a head becomes stale within the phase (PRE units below).
   Work with an effective fresh head is kept, not rerun. TESTING `production_failure` invalidates the implementation
-  heads within the failure scope, so those works open new occurrences.
+  heads within the [failure scope](#direct-failure-scope), so those works open new occurrences.
 - An occurrence has at most one effective head.
+- `entry_sequence` orders evidence and proves stage entry. It never decides eligibility or resets spend.
+
+### Effective work
+
+Arm, claim, implementation carry and historical replay read one view of current accepted heads. A fresh head
+refuses another attempt with `retry_predecessor_invalid`, also after BLOCKED or under a changed intent. A failed
+newer attempt shadows the older success; it never restores it.
+
+A verified route withdraws only heads older than the result it cites:
+
+| Route | Work whose basis changed |
+|---|---|
+| TESTING `production_failure` → IMPLEMENTATION | Units in the declared failure scope, or the one default work |
+| TESTING `production_failure` → REMEDIATION | Default remediation |
+| CODE_REVIEW `findings_found` → TESTING | Final testing (test-only findings) |
+| CODE_REVIEW `findings_found` → REMEDIATION, or through an approved REMEDIATION_APPROVAL | The approved target: remediation, or testing when test-only |
+| Accepted IMPLEMENTATION or REMEDIATION return → TESTING | Final testing |
+| `tests_passed` → CODE_REVIEW | Review, including an accepted advisor-only review |
+
+An advisor-only findings route counts only with its pinned checkpoint. A new execution plan or approval alone
+opens nothing, and no route reopens PREPARE_CODEBASE. A replaced dependency receipt makes the dependent unit
+stale. Successor invalidation, stale cutoffs and rewind withdraw heads per [correction](#stale-cutoff-and-rewind).
+A retry across intents needs every step between them: the committed `bind`, then its own `plan_revision_ready` or
+`approved` transition, in order and all published before the arm. A missing, undated, reordered or later
+publication at any step refuses. Same-intent retries need none of this.
+
+Replay judges each attempt at its arm publication: preceding results, routes, grants and corrections only, never
+later evidence or today's files. A route without its own transition publication and provenance proves nothing, so
+history from before the log keeps its original restrictions.
+
+### Direct failure scope
+
+With explicit execution units, `production_failure` → IMPLEMENTATION requires `failure_scope` in the ordinary
+decision:
+
+```json
+{"resolution": "EvidencePointer", "intent": "EvidencePointer", "projection_digest": "sha256", "unit_ids": ["TASK-001"]}
+```
+
+- Name exactly the units the verified failed report directly affects, sorted and distinct, and explain why in
+  `rationale`. Ask before publishing when the set is unknown. Dependents follow through their receipts.
+- Cite both pointers in `evidence`: the latest failed TESTING resolution and the current intent.
+- The host derives the works from the implementation aggregate that entered this test. It refuses missing, empty,
+  stale, foreign or extra scope before CAS, and scope on any other route or on a default plan. It proves identity
+  and membership, not the causal judgment.
+- Only named heads leave carry and exit until replaced. Units that cannot carry (a shared path's owners, or a
+  staged plan without `allow_dependency_revalidation`) still need their own replacement, so name them when the
+  failure touches them.
+- Older decisions without scope stay readable. They reopen no explicit unit.
 
 ### Attempt budget and no-start
 
@@ -121,15 +170,55 @@ Git CAS follows [effect recording](#blocking-controls): the receipt and its sett
 
 - `target_seq` is the earliest CAS that created, sealed or accepted the target; `correction_seq` is the
   successor's CAS.
+- Host finalization publishes no resolution pointer. A delivery's `target_seq` is the CAS that carries its boundary
+  and return, or its resolution; a later citation never dates it. `0` means older than the log. A delivery the log
+  armed but never accepted refuses with `successor_target_undated`.
 - Invalidated: the target, business results bound to it (including its atomic group) and the linked
-  delivery or receipt.
+  delivery or receipt. A delivery is bound when one of its own publications (arm through acceptance) sealed the
+  target or used it stale, when it pins the withdrawn evidence, or when it is a later delivery of the corrected
+  receipt's own work.
 - Stale: every use with `target_seq < seq < correction_seq` along the execution line, loops included, for
   evidence, returns, approvals and aggregates only. Controls, provenance, grants, user decisions, budgets and
   facts in the correction's atomic group never go stale.
+- Before live authorization and in replay, the publication groups that carry a correction or settlement must equal those
+  in the postimage of the newest operation not marked `log_unpinned`, and each `invalidate` or `revert` is recomputed
+  from the publications before it. A missing, altered or added group refuses. `cancel` and `recover-lock` do not need
+  this check to pass; an operation committed over groups that differ from a readable postimage is marked `log_unpinned`
+  and never becomes the reference. A revert recorded by `cancel` counts only with a pending effect recorded as `happened`.
+- Trust boundary: the host trusts the runtime state file and operation chain it writes. The guard, not this check, keeps
+  agents from editing them. The comparison catches accidental or partial damage; it is no defence against deliberate edits.
+- Known limits of this check:
+  - Other publication groups are not compared, although they help decide what a correction withdraws.
+  - A `cancel` over an unreadable postimage makes the log it commits the new reference.
+  - The inventory, which admits external writers, reads settlements without this check.
+  - Recording a `happened` revert during `cancel` reads the live log and can fail on an unreadable fact.
+- Withdrawal covers unsuccessful returns too: a withdrawn failure or finding authorizes no transition. A fresh attempt
+  in that phase follows under the normal retry and budget rules, and its result can exit.
+- Publication order alone withdraws nothing. Independent deliveries stay fresh, whichever came first, and refuse a
+  retry with unchanged spend. A dependent of withdrawn work cannot satisfy an exit until it is delivered on the
+  replacement.
 - Host transition `successor-rewind` returns to the earliest of: the phase that created the target, phases with a
   stale use, and approval when its basis is stale. It needs a closed frontier (no open attempt, unrecorded pending
   effect, hold or conflicting fence); otherwise the successor refuses and lists the prerequisite work. It opens
   occurrences only for invalidated or stale work and runs nothing.
+- A re-entered phase exits only on a delivery accepted since the rewind; a withdrawn delivery exits nothing, also
+  without a rewind. If no result of the target phase is bound to the target, its latest accepted one is delivered
+  again; otherwise the phase could neither dispatch nor exit. A rewind to CODE_REVIEW still needs an accepted final
+  test as the latest result: after a later remediation or unsuccessful test only `cancel` leaves it.
+- Rewind into IMPLEMENTATION: [survivors that may carry](./PLANNING_CONTRACT.md#successor-rewind-re-entry) keep their
+  receipt and spend. The default work and units that cannot carry are delivered again.
+- Rewind to an earlier phase: nothing downstream is withdrawn yet. The next accepted exit replaces the basis and
+  withdraws the results built on the old one, phase by phase: a new approval reopens PREPARE_CODEBASE and PRE,
+  `codebase_prepared` reopens PRE and `baseline_ready` reopens IMPLEMENTATION. The routes above then reopen testing
+  and review. Without a published rewind before them these exits reopen nothing.
+  - A plan with execution units, staged or not, cannot be approved again once the closed history holds an
+    IMPLEMENTATION boundary, even one that never started: the plan check refuses with
+    `execution_unit_revision_unsupported`, also when the new plan drops the units. After a rewind to plan approval
+    use `cancel`. Before that boundary the
+    [PRE reapproval](./PLANNING_CONTRACT.md#pre-execution-unit-reapproval) conditions apply. Post-unit remediation
+    reapproval is no way out: it needs a REMEDIATION_APPROVAL entered by review `findings_found`, not by a rewind.
+  - A rebind must name the original aggregate baseline unchanged, so a withdrawn baseline has no replacement: the
+    host refuses to bind it again or to approve over it. Use `cancel`. Replay of retained history does not refuse it.
 
 ## Cancellation and maintenance
 
@@ -158,8 +247,8 @@ When a marker proves a pending effect happened but the host died before the stat
 the actual effect (integrated, reverted, plan committed) at the marker's OID and never run Git again. If checkout,
 index or target files differ from the postimage, add a `checkout_drift` diagnostic with paths and fence those
 paths; never overwrite newer changes or auto-approve a publication proposal. An integrated effect without
-accepted delivery becomes debt that stays with the CANCELLED workflow and is reported to the user. Cancel then
-proceeds normally.
+accepted delivery becomes debt that stays with the CANCELLED workflow, is reported to the user and blocks
+[external writers](#inventory-and-grants) until settled. Cancel then proceeds normally.
 
 ### Writer fences
 
@@ -187,8 +276,11 @@ during cleanup replays for the same attempt.
   read envelope and control files only.
 - A nonterminal workflow in the checkout blocks child grants (DIRECT, planning, verify) for the whole checkout;
   its own `coordination`/`planning` grants are unchanged. A terminal workflow (`COMPLETED`, `CANCELLED`,
-  `DEFERRED`) blocks only resource conflicts with remaining live controls (unreleased writer fence, unrecorded
-  pending effect, delegated writer, lock); with none it blocks nothing.
+  `DEFERRED`) blocks managed claims only on resource conflicts with remaining live controls (unreleased writer
+  fence, unrecorded pending effect, delegated writer, lock).
+- External writer batches (`TARGETS:` items, planner included) are stricter: any such control or open integration
+  debt (`integrated_debt:<attempt>`) leaves a terminal workflow unsettled and refuses the whole batch, whatever its
+  paths and in every linked checkout. A settled terminal workflow blocks nothing.
 - A control whose resources cannot be determined conflicts with everything as `unsupported_live_control` until
   the operator quarantines it. Inventory, resource admission, the scope guard and `inspect` share one classifier.
 
@@ -199,8 +291,8 @@ of retirement cleanup, recording a pending effect, `settle-uncertain-effect`, `r
 `accept-as-is`. `accept-as-is` is the only successor after terminal: it needs open debt on the receipt (including
 `uncertain`), no linked accepted delivery, prior advisory and a separate user decision bound to that receipt. It
 moves the receipt to `kept_as_is` on the checked baseline under CAS and exclusion, without delivery, staleness,
-rewind, Git or reopened business actions. `revert` and `invalidate` are refused after terminal. Unsettled debt of a
-CANCELLED workflow remains a warning and does not block the checkout.
+rewind, Git or reopened business actions. `revert` and `invalidate` are refused after terminal. Until every open debt
+of a terminal workflow is settled this way, it keeps blocking [external writers](#inventory-and-grants).
 
 `release-fence` settles one cause; a resource is free only when every obligation on it is settled.
 
@@ -247,6 +339,12 @@ possible effect is recorded, never voided. Unknown allowed or touched paths are 
 `unsupported_live_control` until quarantined. `inspect` offers a degraded view collecting independent faults as
 `corrupt_refs` with roles; an unreadable state JSON is out of scope.
 
+The anchor does not guarantee cancellation. Among other cases, `cancel` still refuses when:
+
+- the newest operation record is damaged; or
+- a claim is recorded at or behind the damaged operation record and the correction check above passes, because the
+  claim can no longer be matched to its attempt.
+
 ## Multi-unit PRE
 
 - The approved verification plan pins an ordered list of PRE units: `unit_id` (also the `work_id`), vector/check
@@ -261,10 +359,24 @@ possible effect is recorded, never voided. Unknown allowed or touched paths are 
   `inputs` becomes stale on any later PRE write. Input staleness creates no debt and reverts no integrated test; the
   unit reruns on the new baseline and the new result becomes head. Only a user successor creates debt.
 - An optional unit may be `skipped` by a recorded orchestrator decision: an effective result, not a pass, never
-  redispatched.
+  redispatched. Under an unchanged declaration the skip survives later stages and a rewind to PRE, read from the
+  retained PRE exit; withdrawing its decision ends it. The earlier exit still verifies, without opening the withdrawn
+  decision, whose bytes may be damaged.
 - The aggregate holds the vector IDs of required units plus selected optional units, each with exactly one fresh
   result; `baseline_ready` depends only on it. A zero-obligation PRE still needs one tester attempt with an empty
   report and manifest; an empty aggregate is not a delivery by itself.
+- A named unit is its own core work: the boundary carries `pre_unit` with the declaration and its digest, the
+  occurrence and the pre-arm observations of the ordered prefix through the selected unit (prior result or skip
+  pointer and current `inputs` fingerprint). Claim observes them again; replay reads only the retained values.
+- Tester close seals the first observation as `knowledge-pre-unit-observation/v1`. It becomes a head only when the
+  accepted delivery pins it. Without `inputs`, verified write history stales the unit even if the bytes came back.
+- The dispatch names exactly the unit's `test_write_scope`; `[]` permits no write. A declaration outside the approved
+  tester scope refuses whole, never reduced to its approved part. Only a verified
+  [remediation](#integration-debt-and-remediation) narrows it, to exactly its bound receipt paths.
+- Changing the declaration needs an approved plan revision. Unchanged declarations keep their results across it.
+- `baseline_ready` retains the complete aggregate in the transition provenance. Replay requires the ordered
+  declaration and digest of the closing boundary, not a self-consistent substitute. A skip pointer does not prove
+  which unit it skipped. A default PRE needs none of these records, and a named ledger without them proves no result.
 - Planner rule: reuse tests and run them by selector; add tests only for new behavior or named edge cases; keep
   each unit to about 8 vectors or 3 files. TESTING stays a single unit.
 

@@ -555,8 +555,8 @@ class Incident20261208CharacterizationTests(unittest.TestCase):
 
     def test_w00_operational_blocker_is_compared_to_agent_event(self):
         import knowledge_transition as transition
-        state = {"current_state": "IMPLEMENTATION"}
         k = {"intent": {"sha256": "a" * 64}}
+        state = {"current_state": "IMPLEMENTATION", "history": [], "execution": {"project_knowledge": k}}
         boundary = {"slot_id": "slot", "state": "IMPLEMENTATION",
                     "intent_digest": "a" * 64, "dispatch_id": "impl-01"}
         resolution = {"outcome": "accepted"}

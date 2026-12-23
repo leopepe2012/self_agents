@@ -18,13 +18,21 @@ Bind approved capability obligations to the registry snapshot actually pinned at
 - Successful executed or legitimate successfully reused case evidence in an indexed, resolved, accepted-lineage report protects its full case and associated mapping projection, including individual successes in mixed reports. Failed/expected-red PRE, not-executed, provisional or unresolved evidence does not. Later failures never erase protection. Any protected-case semantic edit/removal, including strengthening, refuses by VP ID; add a new case. Unresolvable accepted-success mappings fail closed.
 - Failed/malformed/draft plan receipts refuse before required-field lookup in PLAN_REVIEW, remediation and bind. Successful receipts still recompute exactly. Unreconciled paths are sorted; opaque snapshots disclose unavailable detail rather than guessed paths.
 
+- A verified same-approval direct PRE revision advances one plan digest in the approved manifest, atomically with the intent; [RUNTIME_CONTRACT](../../orchestration/contracts/RUNTIME_CONTRACT.md) ("Direct plan digest") states the rule. Ordinary publication never does. Provenance keeps the pre-bind manifest, and replay derives the later one from it.
+- Replay never trusts a manifest because it is self-consistent. It holds the preimage to the slots of the previous plan check and to the previous effective package, and the derived package to the new slots and every dispatch snapshot. Only an absent field with a sole implementation plan falls back; an explicit null does not. A later explicit approval starts a new package. Ordinary history and owner-only records from before checked slots gain no new proof obligation.
+- A changed-intent retry relies on the committed bind and the transition after it, not on the intent chain alone ([effective work](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#effective-work)).
+
 - Unit plans: activation's `plan_check`, `retain_source`, binding, live `context` and historical provenance use the unprofiled `projection`; there is no profile-selected chain projection. Correction decisions, retry-budget extensions and decision replacement are not publication routes.
 
 ## Reasons and decisions
 
+The direct bind already proves the revision decision and unchanged scope. Without the matching digest, publication would refuse the plan that decision authorizes. A separate pin write could survive a failed bind, so both share one reservation and CAS.
+
 A newly appearing registry changes the approval input, even if the resulting rows look useful. Recovery needs a new workflow ID in an authorized linked worktree, fresh bootstrap, plan check and approval; the old pin is evidence, not mutable configuration. See DEC-004 and DEC-010 in the approved plan.
 
 ## Known pitfalls
+
+A bind that finishes a pending plan publication commits under the resuming operation ID, while its provenance names the reserving one. Match both through the operation records, never by a similar name.
 
 Do not retry by changing the snapshot or treating a conflict as permission to register content. A diagnostic is not approval, a transition authorization or a no-start receipt.
 
@@ -34,6 +42,7 @@ Content-stable stage/unstage is not a scope change, but a control byte/mode edit
 
 - `.agents/scripts/check_knowledge_targets.py`: `bind_intent`, structured finding serialization.
 - `.agents/scripts/knowledge_activation.py`: `plan_check` and binding publication.
+- `.agents/scripts/knowledge_operations.py`: `publish_approval`, `_advance_direct_plan`; `knowledge_provenance.verify` and `_direct_package` replay the derived manifest.
 - `.agents/scripts/knowledge_core.py`: pending admission preflight.
 - `.agents/tests/test_check_knowledge_targets.py`: initial-bind conflict assertions.
 - `.agents/scripts/knowledge_plan_controls.py`: ordinary path and content identity. `knowledge_diagnostics.py` reports unsafe paths without a planner-window recovery route.
@@ -46,6 +55,10 @@ Content-stable stage/unstage is not a scope change, but a control byte/mode edit
 Unrelated registry revisions, capability migrations and general knowledge capture semantics are not changed here.
 
 ## Change history
+
+- [Direct packages rebuilt from checked slots and dated binds](../../plans/2026-12-22-review-remediation/).
+
+- [Direct revision advances the approved plan digest](../../plans/2026-12-22-host-python-phase2-ci/).
 
 - [Retired Harness schedule prerequisite, S chain projection and S publication routes](../../plans/2026-12-20-sessionless-phase2/).
 

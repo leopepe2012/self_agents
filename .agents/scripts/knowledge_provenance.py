@@ -45,6 +45,43 @@ def store(root,workflow,kind,value,*,identity=None):
     return {"ref":ref,"sha256":digest}
 
 
+def _package(approval):
+    """The planning manifest one approval pins; an absent field differs from an explicit null."""
+    return "approved_plan_artifacts" in approval, approval.get("approved_plan_artifacts")
+
+
+def _checked_package(plan,approval):
+    """Manifest of `approval`, held to the slot identities retained by its plan check; None without any.
+
+    Only an absent field with the implementation plan as sole slot falls back to that checked digest.
+    """
+    from knowledge_operations import approved_artifacts
+    if "planning_slots" not in plan:
+        return None
+    slots={slot:entry["path"] for slot,entry in plan["planning_slots"].items()}
+    return approved_artifacts({"artifacts":slots,"approval":approval},plan)
+
+
+def _direct_package(previous,previous_plan,approval,plan):
+    """Package after a direct revision: the previous effective one with only the plan digest advanced.
+
+    None when the preimage or the derived package differs from its checked slots.
+    """
+    from knowledge_operations import advanced_manifest
+    explicit,pinned=_package(approval)
+    try:
+        checked=_checked_package(previous_plan,approval)
+        if (explicit,pinned)!=previous:
+            return None
+        advanced=None
+        if pinned is not None or checked is not None:
+            advanced=advanced_manifest(pinned if explicit else checked,plan)
+            _checked_package(plan,{"approved_plan_artifacts":advanced})
+    except (CheckError,KeyError,TypeError,AttributeError,ValueError):
+        return None
+    return explicit,advanced if explicit else None
+
+
 def capture(root,state,request):
     workflow=state["workflow_id"]
     k=state["execution"]["project_knowledge"]
@@ -178,6 +215,7 @@ def verify(root,state,intents,intent_refs,ordered,records):
     if legacy and (k.get("recovery_authority") or k.get("owner_transfers")):
         binding = _historical_binding(root, state, k)
     values={}
+    package=None
     prior=None
     previous_end=0
     for i,(digest,ref) in enumerate(zip(ordered,refs)):
@@ -348,6 +386,18 @@ def verify(root,state,intents,intent_refs,ordered,records):
                     pointer(root,workflow,retained_evidence_pointer(ptr,retained),json=False,historical=True)
             if len(approval_entries)!=1 and not (not approval_entries and _cancelled_before_approval(root,state)):
                 reject("Historical intent lacks unique ordinary approval transition")
+        if revision:
+            # The pre-bind snapshot stays immutable: it continues the previous effective package, and
+            # every later approval of this intent shows only the one digest its checked plan advanced.
+            # An owner-only record predates checked slots; every later direct revision must retain them.
+            prior_plan=pointer(root,workflow,prior["plan_check"],historical=True)
+            unproven="authorization" in value and not ("planning_slots" in plan and "planning_slots" in prior_plan)
+            package=None if unproven else _direct_package(package,prior_plan,approval,plan)
+            if package is None or any(_package(b["approval_snapshot"])!=package for b,_ in associated):
+                reject("Historical direct revision manifest differs from its authorized digest")
+        else:
+            # An explicit new approval starts its own anchor.
+            package=_package(approval)
         for b,e in associated:
             if (b.get("intent_provenance")!=ref
                     or scope_identity(b["approval_snapshot"])!=scope_identity(approval)):

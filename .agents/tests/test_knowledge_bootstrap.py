@@ -42,6 +42,13 @@ class BootstrapTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        # Publication requires a Git checkout whose runtime evidence is ignored.
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        (self.root / ".git/info/exclude").write_text(".agents/orchestration/runtime/\n", encoding="utf-8")
+        (self.root / "anchor.txt").write_text("fixture\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.root), "add", "anchor.txt"], check=True)
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "-qm", "fixture"], check=True)
         shutil.copytree(ROOT / ".agents/orchestration", self.root / ".agents/orchestration",
                         ignore=shutil.ignore_patterns("runtime"))
         self.ref = ".agents/orchestration/runtime/fixture.json"
@@ -123,13 +130,6 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue((self.root / saved["execution"]["advisor_reconciliation"]["ledger_ref"]).exists())
 
     def linked_worktree(self, name):
-        if not (self.root / ".git").exists():
-            subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-            (self.root / ".git/info/exclude").write_text(".agents/orchestration/runtime/\n", encoding="utf-8")
-            (self.root / "anchor.txt").write_text("fixture\n", encoding="utf-8")
-            subprocess.run(["git", "-C", str(self.root), "add", "anchor.txt"], check=True)
-            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                            "commit", "-qm", "fixture"], check=True)
         linked = self.root / name
         subprocess.run(["git", "-C", str(self.root), "worktree", "add", "--detach", str(linked)],
                        check=True, capture_output=True)

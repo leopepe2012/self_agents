@@ -24,6 +24,8 @@ if str(SCRIPTS) not in sys.path:
 
 from check_knowledge_targets import CheckError, digest_bytes  # noqa: E402
 from knowledge_bootstrap import canonical_bytes  # noqa: E402
+from knowledge_core import CLAIM, REVIEW, attempt_identity  # noqa: E402
+from knowledge_projection import envelope  # noqa: E402
 import knowledge_lifecycle as lifecycle  # noqa: E402
 import knowledge_recovery as recovery  # noqa: E402
 import knowledge_runtime as runtime  # noqa: E402
@@ -41,6 +43,33 @@ def _git(root, *args):
         ["git", "-C", str(root), *args], capture_output=True, text=True,
         encoding="utf-8", check=True)
     return result.stdout
+
+
+def valid_attempt(save, root, workflow, status):
+    """Retain one consistent review boundary, dispatch claim and attempt; return (id, pointer).
+
+    The claim *operation record* is the caller's: omitting it is how a vector targets it.
+    """
+    aid = attempt_identity(workflow, "d-1")
+    boundary = {"contract": REVIEW, "workflow_id": workflow, "attempt_id": aid,
+                "dispatch_id": "d-1", "role": "code_reviewer", "state": "CODE_REVIEW",
+                "slot_id": "b" * 64, "intent_digest": "c" * 64,
+                "approval_snapshot": {"knowledge_approval_ref": "approval"}, "allowed_paths": []}
+    active = save(root, workflow, "boundary.json", boundary)
+    claim = save(root, workflow, "dispatch-claim.json", {
+        "contract": CLAIM, "workflow_id": workflow, "boundary": active,
+        "dispatch_id": "d-1", "intent_digest": boundary["intent_digest"]})
+    attempt = {"workflow_id": workflow, "attempt_id": aid, "dispatch_id": "d-1",
+               "role": "code_reviewer", "phase": "CODE_REVIEW", "slot_id": "b" * 64,
+               "approval_ref": "approval", "operation_id": f"{workflow}:claim-1",
+               "boundary": active, "claim": claim, "baseline": None, "workspace_record": None,
+               "status": status, "allowed_paths": [], "late_events": []}
+    if status == "interrupted":
+        attempt["outcome"] = "interrupted"
+    elif status == "integrated":
+        # A terminal read-only invocation has no Git delta; without this it is also pending integration.
+        attempt["disposition"] = {"disposition": "no_delta"}
+    return aid, save(root, workflow, "attempt.json", attempt)
 
 
 class _Fixture(unittest.TestCase):
@@ -101,6 +130,7 @@ class _Fixture(unittest.TestCase):
         execution = state.setdefault("execution", {})
         if not isinstance(execution.get("project_knowledge"), dict):
             execution["project_knowledge"] = {}
+        execution["project_knowledge"].update(envelope(5))
         return state
 
     def write_state(self, root, workflow, state):
@@ -279,18 +309,10 @@ class InventoryPolicyTests(_Fixture):
                         "workflow_id": workflow, "attempt_id": "missing-attempt"}))
                 else:
                     from knowledge_operations import _request_digest
-                    aid = "a" * 64
                     status = {"outstanding_attempt": "open",
                               "unmatched_claim": "integrated",
                               "interruption_cleanup_pending": "interrupted"}[reason]
-                    attempt = {"workflow_id": workflow, "attempt_id": aid,
-                               "dispatch_id": "d-1", "role": "implementer",
-                               "phase": "IMPLEMENTATION", "host": "e" * 64,
-                               "status": status, "claim": {"ref": "unused", "sha256": "0" * 64},
-                               "allowed_paths": []}
-                    if status == "interrupted":
-                        attempt["outcome"] = "interrupted"
-                    attempt_pointer = self.save(root, workflow, "attempt.json", attempt)
+                    aid, attempt_pointer = valid_attempt(self.save, root, workflow, status)
                     k["attempts"] = {aid: attempt_pointer}
                     if reason != "unmatched_claim":
                         claim_request = {"workflow_id": workflow,
@@ -326,7 +348,8 @@ class InventoryPolicyTests(_Fixture):
                 self.assertTrue(result["unsettled"], result)
                 row = result["workflows"][0]
                 self.assertFalse(row["settled"], row)
-                self.assertIn(reason, row["reasons"], row)
+                # Exactly the targeted control: a broken fixture chain must not stand in for it.
+                self.assertEqual(row["reasons"], [reason], row)
                 self.assertIn("terminal_audit_failed", " ".join(row["warnings"]), row)
 
     def test_cr010_inventory_ignores_known_dirs_and_unknown_dir_breaks_completeness(self):

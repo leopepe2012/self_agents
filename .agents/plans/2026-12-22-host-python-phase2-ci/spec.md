@@ -1,0 +1,23 @@
+# Host Python and Phase 2 CI — fix specification
+
+Revision of [handoff.md](handoff.md), not a replacement. The user approved **order**, not this package: 1 host Python (delivered) → 2 P1, P2 and live defect P3 → 3 stale tests → 4 full CI. Source: `fdcb2b7` CI archive `logs_137357531350.zip`, equivalent `aff7a55` code, bug brief §4/§10, scope/replay explorations and live checkpoint refusals. Baseline `d636f21`; leave the supplied handoff and unrelated `.omp/config.yml` untouched.
+
+```json
+{"planning_trace_version":1,"requirements":[
+  {"id":"REQ-001","disposition":"unchanged","acceptance":"Preserve delivered item 1: Windows starts the base executable directly; OMP parent PID check remains mandatory. Other hosts still use python."},
+  {"id":"REQ-002","disposition":"change_required","acceptance":"P1: admit only eligible retired work without an effective fresh head. Scoped repair, stale dependencies, retest, re-review, verified PRE revision and in-phase stale PRE must work at the same live and retained frontiers. Refuse fresh unaffected work; preserve per-work spend, grants, no-start and independent authority gates."},
+  {"id":"REQ-003","disposition":"change_required","acceptance":"P2: a verified same-approval direct PRE bind atomically replaces only the same implementation plan's digest. Other pins, historical approvals and ordinary publication remain protected; readers and pending recovery use the correct manifest."},
+  {"id":"REQ-004","disposition":"verification_only","acceptance":"Item 3: correct all nine stale-test rows against current contracts, including negative controls, truthful publication observations and Windows-specific fixtures. No production relaxations to satisfy fixtures."},
+  {"id":"REQ-005","disposition":"verification_only","acceptance":"Item 4: all mapped failures and previously unreached steps green on the final revision, including full Windows manual suites. Report actual evidence and gaps, not prototype results."},
+  {"id":"REQ-006","disposition":"change_required","acceptance":"P3: admit only main's exact documented read-only checkpoint forms in DEC-004. Refuse other runtime-naming shell commands in full, including redirections, tee, compounds, inline code, host bridges and unverified phases. Preserve child and external tester restrictions, host-only publication and ordinary non-runtime commands."}
+]}
+```
+
+## PLAN_REVIEW — user decisions
+
+- **DEC-001 (user decision):** adopt a required, immutable, orchestrator-declared direct repair scope for new unit-bearing production failures. For a singleton default target the validated route uniquely determines scope. A pre-existing ambiguous route grants no new authority. No automatic backfill, path guessing or all-units fallback.
+- **DEC-002 (user decision):** adopt the route-specific tester, reviewer and remediation basis rules and retained named-PRE observations in [implementation-plan.md](implementation-plan.md). This extends evidence semantics, not transition topology. Approval of an intent alone cannot resurrect fresh work. Clarify the conflicting planning contract: only shadowing and exit evidence are entry-local, not spend.
+- **DEC-003 (user decision):** make the existing direct revision permission explicit at manifest publication and replay, without extending ordinary approval. Historical snapshots are immutable; verification-plan changes still need separate approval.
+- **DEC-004 (user decision):** decide whether to approve the permanent main-only allowlist in [implementation-plan.md](implementation-plan.md) for TASK-002. The user added P3 to item 2 on 2026-12-22 after the live guard refused scope planning and persisted-state validation. The [interim route](implementation-plan.md#self-hosting-and-recovery) covers only nine read-only `knowledge_runtime.py` phases, not the permanent allowlist. At PLAN_REVIEW, ask the user separately how main may run `validate_runtime_state.py --state`, `validate_subagent_dispatch.py --runtime`, `check_knowledge_targets.py reconcile` and `build_test_execution_plan.py --runtime-state` until the fixed guard is live after restart.
+
+No blocking plan questions. These proposals require explicit package approval before edits. Ask separately before pushing or starting remote CI; withholding permission leaves full verification open. No new host work: `d636f21` was a user-approved bootstrap exception with live session-start evidence, not a failing CI row. CI does not prove the win32 alias path; a virtual environment's base interpreter can differ from the environment interpreter and lack its packages. No changes to CI, profiles, retry limits, cancellation authority or workflow topology.

@@ -116,7 +116,11 @@ function injectExitedHost(g, attemptId, hostIdentity) {
   const actualDomain = attempt.host?.domain;
   assert.ok(actualDomain, 'actual claim host identity must carry its observation domain');
   attempt.host = {...hostIdentity, domain: actualDomain};
-  state.execution.project_knowledge.attempts[attemptId] = g.write(pointer.ref, attempt);
+  // Retained operation records pin the original attempt bytes: add a new record and repoint only the state.
+  const ref = pointer.ref.replace(/core-attempt-[0-9a-f]{64}\.json$/,
+    `core-attempt-${hash(canonical(attempt))}.json`);
+  assert.notEqual(ref, pointer.ref);
+  state.execution.project_knowledge.attempts[attemptId] = g.write(ref, attempt);
   g.write(g.stateRef, state);
 }
 const holderScript = `import sys
@@ -2675,6 +2679,315 @@ test('p2-v015: main bash with an explicit runtime path is refused and other bash
     'printf x > src/a.py',
     'node --test tests/test_probe.mjs',
   ]) p2v015Allowed(bash(command), `bash ${command}`);
+});
+
+// VP-011 / REQ-006 (DEC-004): the only runtime-naming shell commands main may run are the
+// documented read-only checkpoint forms. Inputs are guard events only; nothing is executed.
+const P2V011_STATE = `${P2V015_RUNTIME}/wf-x.json`;
+const P2V011_EVIDENCE = `${P2V015_RUNTIME}/wf-x-evidence`;
+const P2V011_SHA = 'a'.repeat(64);
+const P2V011_RUNTIME_SCRIPT = 'python .agents/scripts/knowledge_runtime.py --root .';
+const p2v011Ev = name => `${P2V011_EVIDENCE}/${name}`;
+const p2v011Phase = (phase, ...rest) =>
+  [P2V011_RUNTIME_SCRIPT, `--state ${P2V011_STATE}`, `--phase ${phase}`, ...rest].join(' ');
+const P2V011_REQUEST = `--core-request ${p2v011Ev('core-request.json')}`;
+const P2V011_PREFLIGHT_OPERATIONS = ['transition-publish', 'ordinary-publish', 'activation-plan',
+  'activation-intent', 'core-prepare', 'core-review-prepare'];
+const P2V011_RECONCILE = 'python .agents/scripts/check_knowledge_targets.py reconcile --contract v2 --root .'
+  + ` --workflow-id wf-x --phase result --intent ${p2v011Ev('intent.json')} --intent-sha256 ${P2V011_SHA}`
+  + ` --dispatch-id dispatch-1 --dispatch-baseline ${p2v011Ev('baseline.json')}`
+  + ` --dispatch-baseline-sha256 ${P2V011_SHA}`;
+const P2V011_BUILD = 'python .agents/scripts/build_test_execution_plan.py --root .'
+  + ` --plan ${p2v011Ev('test-plan.json')} --source-change-ref ${p2v011Ev('implementation-report.md')}`
+  + ` --testing-source-state IMPLEMENTATION --runtime-state ${P2V011_STATE}`
+  + ` --runtime-state-sha256 ${P2V011_SHA}`;
+// Documented optional flags (flag names from the argparse definitions of the three scripts).
+const P2V011_PREVIOUS_RESULT = `--previous-result ${p2v011Ev('previous-result.json')} --previous-result-sha256 ${P2V011_SHA}`;
+const P2V011_SCHEDULE_STATE = `--schedule-state ${P2V011_STATE} --schedule-state-sha256 ${P2V011_SHA}`;
+const P2V011_VERIFICATION_PLAN = '.agents/plans/demo/verification-plan.md';
+const P2V011_IMPACT = `--impact-handoff ${p2v011Ev('impact-handoff.json')}`;
+const P2V011_TRIGGERS = `--trigger-evaluation ${p2v011Ev('trigger-evaluation.json')}`;
+const P2V011_VALIDATE_STATE = `python .agents/scripts/validate_runtime_state.py --state ${P2V011_STATE}`;
+const P2V011_VALIDATE_DISPATCH = 'python .agents/scripts/validate_subagent_dispatch.py --root .'
+  + ` --runtime ${P2V011_STATE} --dispatch ${p2v011Ev('dispatch.json')}`;
+function p2v011Admitted() {
+  const forms = {
+    'scope-plan': p2v011Phase('scope-plan', '--implementation-plan .agents/plans/demo/implementation-plan.md',
+      '--planned-path src/a.py'),
+    'scope-plan repeated paths, controls, staging': p2v011Phase('scope-plan',
+      '--implementation-plan .agents/plans/demo/implementation-plan.md', '--planned-path src/a.py',
+      '--planned-path src/b.py', '--control-path src/app.py', '--control-path src/other.py',
+      `--staging-ref ${p2v011Ev('staging.json')}`),
+    'scope-plan quoted path with a space': p2v011Phase('scope-plan',
+      '--implementation-plan .agents/plans/demo/implementation-plan.md', '--planned-path "docs/my note.md"'),
+    'core-complete': p2v011Phase('core-complete'),
+    'core-history': p2v011Phase('core-history'),
+    'helper validate_runtime_state': P2V011_VALIDATE_STATE,
+    'helper validate_subagent_dispatch': P2V011_VALIDATE_DISPATCH,
+    'helper reconcile': P2V011_RECONCILE,
+    'helper reconcile allow-pending': `${P2V011_RECONCILE} --allow-pending`,
+    'helper reconcile paired previous-result': `${P2V011_RECONCILE} ${P2V011_PREVIOUS_RESULT}`,
+    'helper reconcile paired schedule-state': `${P2V011_RECONCILE} ${P2V011_SCHEDULE_STATE}`,
+    'helper reconcile allow-pending with both pairs': `${P2V011_RECONCILE} --allow-pending ${P2V011_PREVIOUS_RESULT} ${P2V011_SCHEDULE_STATE}`,
+    'helper build_test_execution_plan': P2V011_BUILD,
+    'helper build_test_execution_plan verification-plan-ref': `${P2V011_BUILD} --verification-plan-ref ${P2V011_VERIFICATION_PLAN}`,
+    'helper build_test_execution_plan impact-handoff': `${P2V011_BUILD} ${P2V011_IMPACT}`,
+    'helper build_test_execution_plan trigger-evaluation': `${P2V011_BUILD} ${P2V011_TRIGGERS}`,
+    'helper build_test_execution_plan all optional flags': `${P2V011_BUILD} --verification-plan-ref ${P2V011_VERIFICATION_PLAN} ${P2V011_IMPACT} ${P2V011_TRIGGERS}`,
+    'scope-plan verification-revision': p2v011Phase('scope-plan',
+      '--implementation-plan .agents/plans/demo/implementation-plan.md', '--planned-path src/a.py',
+      `--verification-revision ${p2v011Ev('verification-revision.json')}`),
+    'scope-plan with every optional flag': p2v011Phase('scope-plan',
+      '--implementation-plan .agents/plans/demo/implementation-plan.md', '--planned-path src/a.py',
+      '--control-path src/app.py', `--staging-ref ${p2v011Ev('staging.json')}`,
+      `--verification-revision ${p2v011Ev('verification-revision.json')}`),
+  };
+  for (const phase of ['activation-plan', 'activation-intent', 'core-prepare', 'core-review-prepare'])
+    forms[phase] = p2v011Phase(phase, P2V011_REQUEST);
+  for (const operation of P2V011_PREFLIGHT_OPERATIONS) {
+    forms[`core-request-build ${operation}`] = p2v011Phase('core-request-build', P2V011_REQUEST,
+      `--preflight-operation ${operation}`, `--expected-state-sha256 ${P2V011_SHA}`);
+    forms[`core-request-preflight ${operation}`] = p2v011Phase('core-request-preflight', P2V011_REQUEST,
+      `--preflight-operation ${operation}`);
+  }
+  forms['core-request-preflight amend-staging-schedule'] = p2v011Phase('core-request-preflight',
+    P2V011_REQUEST, '--preflight-operation amend-staging-schedule', `--expected-state-sha256 ${P2V011_SHA}`);
+  return forms;
+}
+// A child root keeps no runtime files: a placeholder state would make the workflow inventory incomplete.
+function p2v011Seed(f, { runtime = true } = {}) {
+  const files = {};
+  if (runtime) files[P2V011_STATE] = '{}\n';
+  for (const name of runtime ? ['core-request.json', 'staging.json', 'intent.json', 'baseline.json',
+    'test-plan.json', 'implementation-report.md', 'dispatch.json', 'verification-revision.json', 'previous-result.json',
+    'impact-handoff.json', 'trigger-evaluation.json'] : []) files[p2v011Ev(name)] = '{}\n';
+  for (const script of ['knowledge_runtime', 'validate_runtime_state', 'validate_subagent_dispatch',
+    'check_knowledge_targets', 'build_test_execution_plan', 'check_stage_clock', 'check_dispatch_return'])
+    files[`.agents/scripts/${script}.py`] = '# fixture\n';
+  files['.agents/plans/demo/implementation-plan.md'] = '# plan\n';
+  files[P2V011_VERIFICATION_PLAN] = '# verification\n';
+  files['docs/my note.md'] = 'note\n';
+  for (const [ref, content] of Object.entries(files))
+    if (!fs.existsSync(path.join(f.root, ref))) f.write(ref, content);
+  return Object.keys(files).map(ref => [ref, fs.readFileSync(path.join(f.root, ref))]);
+}
+const p2v011Unchanged = (f, seeded) => seeded.forEach(([ref, bytes]) =>
+  assert.deepEqual(fs.readFileSync(path.join(f.root, ref)), bytes, `fixture ${ref} must never be changed`));
+
+test('p2-v015: main admits every exact DEC-004 checkpoint command', t => {
+  const f = p2v015Root(t);
+  const seeded = p2v011Seed(f);
+  const guard = f.guard();
+  const main = f.main();
+  const refused = Object.entries(p2v011Admitted())
+    .map(([label, command]) => [label, command, guard.guardWrite({ toolName: 'bash', input: { command } }, main)])
+    .filter(([, , verdict]) => verdict?.block === true)
+    .map(([label, , verdict]) => `${label}: ${verdict.reason}`);
+  assert.deepEqual(refused, [],
+    'Phase 2 behavior missing: main must admit each exact DEC-004 checkpoint command, refused: ' + refused.length);
+  p2v011Unchanged(f, seeded);
+});
+
+test('p2-v015: every near-miss of a DEC-004 checkpoint command is refused as a whole call', t => {
+  const f = p2v015Root(t);
+  const seeded = p2v011Seed(f);
+  const guard = f.guard();
+  const main = f.main();
+  const home = P2V011_RUNTIME_SCRIPT;
+  const history = p2v011Phase('core-history');
+  const absolute = file => path.join(f.root, file).replaceAll('\\', '/');
+  const near = {
+    'arbitrary read of state': `cat ${P2V011_STATE}`,
+    'arbitrary read through python': `python -c "print(open('${P2V011_STATE}').read())"`,
+    'inline python naming the state as an operand': `python -c "pass" ${P2V011_STATE}`,
+    'arbitrary write': `printf x > ${P2V011_STATE}`,
+    'lookalike script': history.replace('knowledge_runtime.py', 'knowledge_runtime_copy.py'),
+    'basename only': history.replace('.agents/scripts/', ''),
+    'wrong cwd': `cd src && ${history}`,
+    'wrong root': history.replace('--root .', '--root src'),
+    'parent root': history.replace('--root .', '--root ..'),
+    'junction state': history.replace(P2V011_STATE, 'src/rt-alias/wf-linked.json'),
+    'case alias state': history.replace(P2V011_STATE, '.AGENTS/Orchestration/RUNTIME/wf-x.json'),
+    'traversal state': history.replace(P2V011_STATE, `src/../${P2V011_STATE}`),
+    'absolute state': history.replace(P2V011_STATE, absolute(P2V011_STATE)),
+    'linked worktree state': history.replace(P2V011_STATE, path.join(f.linkedRuntime, 'wf-linked.json').replaceAll('\\', '/')),
+    'foreign workflow evidence': p2v011Phase('core-prepare', `--core-request ${P2V015_RUNTIME}/wf-other-evidence/core-request.json`),
+    'evidence outside the evidence slot': p2v011Phase('core-prepare', '--core-request docs/my-request.json'),
+    'extra operand': `${history} extra`,
+    'request on a requestless phase': p2v011Phase('core-history', P2V011_REQUEST),
+    'missing root': history.replace(' --root .', ''),
+    'missing phase': history.replace(' --phase core-history', ''),
+    'duplicate phase': `${history} --phase core-complete`,
+    'abbreviated state': history.replace('--state', '--sta'),
+    'abbreviated phase': history.replace('--phase', '--pha'),
+    'abbreviated request': p2v011Phase('core-prepare', P2V011_REQUEST.replace('--core-request', '--core-req')),
+    'unsupported preflight operation': p2v011Phase('core-request-preflight', P2V011_REQUEST,
+      '--preflight-operation core-resolve'),
+    'amend-staging-schedule on build': p2v011Phase('core-request-build', P2V011_REQUEST,
+      '--preflight-operation amend-staging-schedule'),
+    'build with output': `${P2V011_BUILD} --output ${p2v011Ev('draft.json')}`,
+    'build with abbreviated output': `${P2V011_BUILD} --outp ${p2v011Ev('draft.json')}`,
+    'build with shorter abbreviation': `${P2V011_BUILD} --out ${p2v011Ev('draft.json')}`,
+    'state validator candidate mode': `${P2V011_VALIDATE_STATE} --candidate ${p2v011Ev('state.json')}`,
+    'dispatch validator foreign dispatch': P2V011_VALIDATE_DISPATCH.replace(p2v011Ev('dispatch.json'),
+      `${P2V015_RUNTIME}/wf-other-evidence/dispatch.json`),
+    'reconcile for another phase': P2V011_RECONCILE.replace('--phase result', '--phase index'),
+    'reconcile previous-result without its sha': `${P2V011_RECONCILE} --previous-result ${p2v011Ev('previous-result.json')}`,
+    'reconcile previous-result sha without its ref': `${P2V011_RECONCILE} --previous-result-sha256 ${P2V011_SHA}`,
+    'reconcile schedule-state without its sha': `${P2V011_RECONCILE} --schedule-state ${P2V011_STATE}`,
+    'reconcile schedule-state sha without its ref': `${P2V011_RECONCILE} --schedule-state-sha256 ${P2V011_SHA}`,
+    'reconcile foreign previous-result': `${P2V011_RECONCILE} --previous-result ${P2V015_RUNTIME}/wf-other-evidence/previous.json --previous-result-sha256 ${P2V011_SHA}`,
+    'reconcile foreign schedule-state': `${P2V011_RECONCILE} --schedule-state ${P2V015_RUNTIME}/wf-other.json --schedule-state-sha256 ${P2V011_SHA}`,
+    'reconcile abbreviated previous-result': `${P2V011_RECONCILE} --previous-res ${p2v011Ev('previous-result.json')} --previous-result-sha256 ${P2V011_SHA}`,
+    'reconcile duplicate previous-result pair': `${P2V011_RECONCILE} ${P2V011_PREVIOUS_RESULT} ${P2V011_PREVIOUS_RESULT}`,
+    'build runtime-state without its sha': P2V011_BUILD.replace(` --runtime-state-sha256 ${P2V011_SHA}`, ''),
+    'build runtime-state sha without its state': P2V011_BUILD.replace(` --runtime-state ${P2V011_STATE}`, ''),
+    'build foreign impact-handoff': `${P2V011_BUILD} --impact-handoff ${P2V015_RUNTIME}/wf-other-evidence/impact.json`,
+    'build foreign trigger-evaluation': `${P2V011_BUILD} --trigger-evaluation ${P2V015_RUNTIME}/wf-other-evidence/triggers.json`,
+    'build abbreviated impact-handoff': `${P2V011_BUILD} --impact-h ${p2v011Ev('impact-handoff.json')}`,
+    'build duplicate verification-plan-ref': `${P2V011_BUILD} --verification-plan-ref ${P2V011_VERIFICATION_PLAN} --verification-plan-ref ${P2V011_VERIFICATION_PLAN}`,
+    'scope-plan verification-revision outside the evidence slot': p2v011Phase('scope-plan',
+      '--implementation-plan .agents/plans/demo/implementation-plan.md', '--planned-path src/a.py',
+      '--verification-revision docs/my-request.json'),
+    'scope-plan foreign verification-revision': p2v011Phase('scope-plan',
+      '--implementation-plan .agents/plans/demo/implementation-plan.md', '--planned-path src/a.py',
+      `--verification-revision ${P2V015_RUNTIME}/wf-other-evidence/revision.json`),
+    'verification-revision on another phase': p2v011Phase('core-history',
+      `--verification-revision ${p2v011Ev('verification-revision.json')}`),
+    'clock check with a runtime path': `python .agents/scripts/check_stage_clock.py --root . --workflow-id wf-x --json --state ${P2V011_STATE}`,
+    'stdout redirect': `${history} > out.txt`,
+    'attached redirect': `${history} >out.txt`,
+    'append redirect': `${history} >> out.txt`,
+    'stderr redirect': `${history} 2>err.txt`,
+    'input redirect': `${history} < ${p2v011Ev('core-request.json')}`,
+    'pipe to tee': `${history} | tee out.txt`,
+    'semicolon second access': `${history}; cat ${P2V011_STATE}`,
+    'newline second access': `${history}\ncat ${P2V011_STATE}`,
+    'and second access': `${history} && cat ${P2V011_STATE}`,
+    'or second access': `${history} || cat ${P2V011_STATE}`,
+    'command substitution': `echo $(${history})`,
+    'backtick substitution': `echo \`${history}\``,
+    'bash wrapper': `bash -c '${history}'`,
+    'env wrapper': `env ${history}`,
+    'inline code': `python -c "import knowledge_runtime"`,
+    'host server': `${home} --host-server`,
+    'host operation': `${home} --host-operation inspect`,
+  };
+  for (const phase of ['arm', 'resolve', 'commit', 'bootstrap', 'verify', 'core-finalize', 'unknown-phase'])
+    near[`phase ${phase}`] = p2v011Phase(phase);
+  const admitted = Object.entries(near)
+    .filter(([, command]) => guard.guardWrite({ toolName: 'bash', input: { command } }, main)?.block !== true)
+    .map(([label]) => label);
+  assert.deepEqual(admitted, [], 'every near-miss must be refused in full, never admitted');
+  for (const [label, command] of Object.entries(near)) {
+    const verdict = guard.guardWrite({ toolName: 'bash', input: { command } }, main);
+    assert.equal(verdict.input, undefined, `${label}: a refused call must not be rewritten`);
+    assert.match(verdict.reason, /runtime|host|bridge|internal/i, `${label}: the refusal must name the policy`);
+  }
+  // ID-only polling and ordinary non-runtime commands stay open.
+  for (const command of ['python .agents/scripts/check_stage_clock.py --root . --workflow-id wf-x --json',
+    'python .agents/scripts/check_dispatch_return.py --root . --workflow-id wf-x --json', 'git status --short'])
+    p2v015Allowed(guard.guardWrite({ toolName: 'bash', input: { command } }, main), `ordinary ${command}`);
+  p2v011Unchanged(f, seeded);
+});
+
+// A registered worktree nested below the attached checkout: its runtime has no `.agents/...` prefix here.
+function preO010Fixture(t) {
+  const f = p2v015Root(t);
+  const seeded = p2v011Seed(f);
+  f.git(['worktree', 'add', '-q', '-b', 'pre-o-010-nested', path.join(f.root, 'nested')]);
+  const runtime = `nested/${P2V015_RUNTIME}`;
+  for (const ref of [`${runtime}/wf-nested.json`, `${runtime}/wf-nested-evidence/plan.json`, 'nested/src/ordinary.py'])
+    f.write(ref, '{}\n');
+  const guard = f.guard();
+  const main = f.main();
+  const check = command => guard.guardWrite({ toolName: 'bash', input: { command } }, main);
+  const build = plan => P2V011_BUILD.replace(`--plan ${p2v011Ev('test-plan.json')}`, `--plan ${plan}`);
+  const scope = planned => p2v011Phase('scope-plan',
+    '--implementation-plan .agents/plans/demo/implementation-plan.md', `--planned-path ${planned}`);
+  return { f, seeded, runtime, check, build, scope };
+}
+
+test('pre-o-010: nested worktree runtime operands refuse the whole checkpoint call', t => {
+  const { f, seeded, runtime, check, build, scope } = preO010Fixture(t);
+  const hits = {
+    'build --plan nested evidence': build(`${runtime}/wf-nested-evidence/plan.json`),
+    'scope-plan --planned-path nested state': scope(`${runtime}/wf-nested.json`),
+  };
+  const admitted = Object.entries(hits).filter(([, command]) => {
+    const verdict = check(command);
+    return !(verdict?.block === true && verdict.input === undefined
+      && /commands may not name workflow runtime state of any worktree/.test(verdict.reason));
+  }).map(([label]) => label);
+  assert.deepEqual(admitted, [], 'nested runtime operands must refuse the whole call');
+  p2v011Unchanged(f, seeded);
+});
+
+test('REQ-004: a failed worktree inventory refuses the checkpoint call', t => {
+  const { f, seeded, check, scope } = preO010Fixture(t);
+  const command = scope('nested/src/ordinary.py');
+  p2v015Allowed(check(command), 'control with a working inventory');
+  // GIT_CONFIG_COUNT without its key makes `git worktree list` fail for a reason other than "not a repository".
+  const saved = process.env.GIT_CONFIG_COUNT;
+  process.env.GIT_CONFIG_COUNT = '1';
+  try {
+    const verdict = check(command);
+    assert.equal(verdict?.block, true, 'a failed inventory must refuse the checkpoint call');
+    assert.equal(verdict.input, undefined, 'the whole call is refused');
+    // Without the exception the call falls back to the ordinary shell policy, which refuses it for its state operand.
+    assert.match(verdict.reason, /commands may not name workflow runtime state of any worktree/);
+  } finally {
+    if (saved === undefined) delete process.env.GIT_CONFIG_COUNT; else process.env.GIT_CONFIG_COUNT = saved;
+  }
+  p2v015Allowed(check(command), 'the inventory works again');
+  p2v011Unchanged(f, seeded);
+});
+
+test('pre-o-010: ordinary, proposed and designated operands stay admitted beside a nested worktree', t => {
+  const { f, seeded, check, build, scope } = preO010Fixture(t);
+  for (const [label, command] of Object.entries({
+    'designated evidence plan': P2V011_BUILD,
+    'ordinary nested file': build('nested/src/ordinary.py'),
+    'ordinary planned path': scope('nested/src/ordinary.py'),
+    'proposed missing path': scope('nested/src/missing.py'),
+  })) p2v015Allowed(check(command), label);
+  p2v011Unchanged(f, seeded);
+});
+
+test('p2-v015: a declared non-tester writer gains no checkpoint exception', async t => {
+  const f = p2v016Root(t);
+  const seeded = p2v011Seed(f, { runtime: false });
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/a.py'))]);
+  p2v016Admitted(d, 'implementer batch');
+  const writer = await p2v016Start(f, guard, d, 0, 'p2v011-writer');
+  const admitted = Object.entries(p2v011Admitted())
+    .filter(([, command]) => guard.guardWrite({ toolName: 'bash', input: { command } }, writer.ctx)?.block !== true)
+    .map(([form]) => form);
+  assert.deepEqual(admitted, [], 'a declared implementer must never gain the main checkpoint exception');
+  for (const command of p2v017Bridges)
+    expectScopeBlock(guard.guardWrite({ toolName: 'bash', input: { command } }, writer.ctx), /main host operation/,
+      `writer bash ${command}`);
+  p2v011Unchanged(f, seeded);
+});
+
+test('p2-v015: an admitted external tester gains no checkpoint exception and keeps its test commands', async t => {
+  const f = p2v016Root(t);
+  const seeded = p2v011Seed(f, { runtime: false });
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, [p2v016Task('tester', p2v016Line('tests/test_probe.mjs'))]);
+  p2v016Admitted(d, 'tester batch');
+  const tester = await p2v016Start(f, guard, d, 0, 'p2v011-tester');
+  const admitted = Object.entries(p2v011Admitted())
+    .filter(([, command]) => guard.guardWrite({ toolName: 'bash', input: { command } }, tester.ctx)?.block !== true)
+    .map(([form]) => form);
+  assert.deepEqual(admitted, [], 'an admitted tester must never gain the main checkpoint exception');
+  for (const command of p2v017Commands)
+    p2v016Open(guard.guardWrite({ toolName: 'bash', input: { command } }, tester.ctx), `tester bash ${command}`);
+  for (const command of p2v017Bridges)
+    expectScopeBlock(guard.guardWrite({ toolName: 'bash', input: { command } }, tester.ctx), /main host operation/,
+      `tester bash ${command}`);
+  p2v011Unchanged(f, seeded);
 });
 
 test('p2-v015: opaque mutations without a bound preview and MCP, xd and IntelliJ wrappers are refused', t => {

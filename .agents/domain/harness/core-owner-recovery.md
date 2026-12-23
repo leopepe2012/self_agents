@@ -14,6 +14,10 @@ Follow the [recovery procedure](../../orchestration/contracts/RUNTIME_RECOVERY_C
 - After exit Windows and Linux scans follow only chronologically possible parent links. Matches block unless the operator stops them or explicitly accepts risk for exactly that list through the adapter UI. An empty scan means not detected, never proof of cessation.
 - Submit `interrupted` for that attempt with the observed revision and unique operation ID. Only a committed outcome retires the claim without delivery. Keep workspace, delta and evidence, clean only exact matching markers and keep the consumed attempt in the work's [attempt budget](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#attempt-budget-and-no-start). A later occurrence of the same work needs its own arm, claim and workspace. Late callbacks belong to the original.
 - No approval, retry credit, transition, integration or execution-charge exemption follows from interruption.
+- Historical audit judges each attempt with what its arm publication knew: earlier results, routes, grants and corrections. A later grant, invalidation or file change never alters an earlier verdict. A route that lacks its own provenance and publication reopens nothing.
+- A user correction withdraws only results that rest on its target, not everything published later. Its [rewind](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#stale-cutoff-and-rewind) re-enters one phase, which exits only on a new delivery; downstream results fall when that phase's replacement is accepted. Eligible independent units keep receipt and spend.
+- A delivery is dated by the publication that accepted it. Host finalization names boundary and return there, not the resolution, so the first citation of a resolution pointer is not its acceptance.
+- A completed review is retained by the host as an exact, content-addressed input and [published to its slot](../../orchestration/contracts/RUNTIME_CONTRACT.md#review-report-persistence) before finalization. Resolution and replay compare its bytes to the actual return; the file and its name carry no authority.
 - Cancellation is the user-consented host [`cancel` action](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action) from any nonterminal state, not an idle-frontier transition; it uses the same retirement. A writer not proven stopped, or drifted paths, leave a [writer fence](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#writer-fences). Only `release-fence` settles each cause; cancel and interruption release nothing.
 
 ### Emergency snapshot inspection
@@ -28,16 +32,22 @@ Neither outcome assesses the writer or grants authority. Reconcile with `inspect
 
 ## Reasons and decisions
 
+Withdrawing later work by publication order was simpler, but reran independent results and spent their budget. Removing it alone would strand a rewound phase, so carry and basis replacement are part of the same rule.
+
 OMP children may run inside their host. A host exit can leave independent shell jobs alive. A vanished intermediary or detached service can evade a parent scan. The host never kills processes; UI consent accepts residual risk, not a claim that all writers stopped.
 
 ## Known pitfalls
 
 - An interrupted publication can leave marker cleanup pending. Use exact replay or guarded admission of a new occurrence, not manual deletion. Uncertain controls, indexed deliveries or prepared finalization require independent reconciliation.
+- A correction may name evidence that no result of its phase used. That phase then redelivers its latest result; without this it could neither dispatch nor exit.
+- Limits of a rewind: staged plans keep their writer deadline, a dependent needs a real change because zero-delta revalidation belongs to failed tests, and CODE_REVIEW needs an accepted final test as latest result. Where these leave no route, cancel.
 - A launcher can establish its own channel. Server capability checks protect channel integrity, not host authenticity or files from deliberate same-user writes.
 
 ## Entry points
 
 - `.agents/scripts/knowledge_operations.py`: `inspect`, `operation`, `submit`, interruption and marker retirement.
+- `.agents/scripts/knowledge_recovery.py`: `historical`, `historical_stage`; `.agents/scripts/knowledge_core.py`: `reopened_work`, `current_delivery`.
+- `.agents/scripts/knowledge_projection.py`: `cutoff`, `corrected_records`, `effective_works`; `.agents/scripts/knowledge_stage_evidence.py`: `verify_review_report`.
 - `.agents/scripts/knowledge_process.py`: `host_identity`, `liveness`, `scan_descendants`.
 - `.agents/scripts/knowledge_operator_recovery.py` and `knowledge_emergency_status.py`: read-only diagnostics.
 - `.omp/extensions/advisor-reconciliation-gate.mjs`: private decision channel and UI consent.
@@ -47,6 +57,10 @@ OMP children may run inside their host. A host exit can leave independent shell 
 Installed host acceptance, native macOS verification and protection against non-cooperating processes.
 
 ## Change history
+
+- [Correction by dependency, rewind carry, delivery dating and host review reports](../../plans/2026-12-22-review-remediation/).
+
+- [Replay cutoffs for effective work](../../plans/2026-12-22-host-python-phase2-ci/).
 
 - [Moved the recovery procedure into the recovery and correction owner; host cancel and writer fences](../../plans/2026-12-20-sessionless-phase2/).
 

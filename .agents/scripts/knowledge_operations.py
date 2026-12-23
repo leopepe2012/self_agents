@@ -60,8 +60,9 @@ _UNRECEIPTED_REFUSALS = frozenset({"grant-attempt", "non-delivery", "successor",
 # Budget, debt and cross-workflow resource refusals are reported with no state effect, so the
 # same request can succeed unchanged once a grant, settlement, fence release or foreign
 # reconciliation is published (`_resources` raises `resource_fenced` / `unsupported_live_control`).
+# A correction log that differs from its operations gets no receipt either.
 _UNRECEIPTED_CODES = frozenset({"slot_attempts_exhausted", "integrated_debt", "corrupt_control",
-                                "resource_fenced", UNSUPPORTED_LIVE_CONTROL})
+                                "resource_fenced", "successor_correction_invalid", UNSUPPORTED_LIVE_CONTROL})
 # Open integration debt blocks forward progress and admission (design §4.4); retirement,
 # finalization of a pending return, cancellation and BLOCKED stay available.
 _DEBT_BLOCKED = frozenset({"arm", "review-arm", "claim", "complete"})
@@ -225,6 +226,32 @@ def approved_artifacts(state, plan=None):
     return manifest
 
 
+def advanced_manifest(manifest, plan):
+    """The approved manifest with only the checked implementation plan digest replaced."""
+    return [{**entry, "sha256": plan["plan_digest"]} if entry["path"] == plan["plan_ref"] else entry
+            for entry in manifest]
+
+
+def _advance_direct_plan(root, state, payload, plan):
+    """Advance the one plan digest a verified direct revision bind authorizes (contract direct-plan-digest).
+
+    `bind_checked` proved the decision and `bind_fragment` recorded it as `direct_revision`. The old
+    manifest must still equal the previously checked package; `approved_artifacts` then holds every
+    other slot to the new check. Runs on the proposed state, inside the caller's reservation and CAS.
+    """
+    workflow = state["workflow_id"]
+    k, approval = state["execution"]["project_knowledge"], state["approval"]
+    marker = {"decision": payload["revision_decision"], "intent": payload["intent"],
+              "entry_sequence": len(state["history"])}
+    if k.get("direct_revision") != marker or k["intent"] != payload["intent"] or len(k["intent_provenance"]) < 2:
+        raise OperationError("not_authorized", "Digest substitution requires the exact verified direct revision")
+    if "approved_plan_artifacts" not in approval:
+        return
+    previous = core.pointer(root, workflow, k["intent_provenance"][-2])
+    prior = core.pointer(root, workflow, previous["plan_check"])
+    approval["approved_plan_artifacts"] = advanced_manifest(approved_artifacts(state, prior), plan)
+
+
 def publish_approval(root, state, expected, result, *, plan=None):
     """Reserve the Git effect on the preimage, never on an uncommitted approval."""
     workflow = state["workflow_id"]
@@ -254,6 +281,8 @@ def publish_approval(root, state, expected, result, *, plan=None):
     if (not plan or plan.get("workflow_id") != workflow or plan.get("findings") != []
             or not plan.get("planning_slots") or plan.get("outcome") not in core.PASS):
         raise OperationError("invalid_plan_artifacts", "Present the exact checked planning package before publication")
+    if request["action"] == "bind" and "revision_decision" in request["payload"]:
+        _advance_direct_plan(root, state, request["payload"], plan)
     manifest = approved_artifacts(state, plan)
     target = git(root, "symbolic-ref", "-q", "HEAD").stdout.decode().strip()
     base = git(root, "rev-parse", "HEAD").stdout.decode().strip()
@@ -340,6 +369,11 @@ def link_result(root, state, result, *, status="committed", error=None, facts=No
     workflow = state["workflow_id"]
     if request["workflow_id"] != workflow:
         raise CheckError("invalid_request", "Publication crossed workflows")
+    try:
+        pinned = core.corrections_pinned(root, state)
+    except CheckError:
+        # Over damaged controls only cancel starts a new reference: its recovery anchor binds them.
+        pinned = request["action"] == "cancel"
     reservation = None
     if state.get("operation_head"):
         previous = core.pointer(root, workflow, state["operation_head"])
@@ -361,6 +395,9 @@ def link_result(root, state, result, *, status="committed", error=None, facts=No
               "previous": state.get("operation_head")}
     if reservation:
         record["reservation"] = reservation
+    if not pinned:
+        # Recovery and cancel must commit over a differing log, but never vouch for it.
+        record["log_unpinned"] = True
     if status == "pending":
         # The publisher identity lets a later `settle-uncertain-effect` prove that it exited.
         record["publisher"] = _publisher()
@@ -933,7 +970,7 @@ def unreleased_fences(root, workflow, k):
 
 
 def _effective(root, workflow, k):
-    """The fold's effectively settled attempts (None without a log); see `projection.settled`."""
+    """Effectively settled attempts for the read-only view (None without a log); publishers use `core.verified_view`."""
     return projection.settled_attempts(k, lambda pointer: core.pointer(root, workflow, pointer))
 
 
@@ -994,7 +1031,7 @@ def _remediation(root, state, payload):
         raise CheckError("user_decision_used", "Each remediation needs its own user decision")
     if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
         raise CheckError("slot_busy", "At most one remediation of a debt is open at a time")
-    view = projection.fold(k, lambda pointer: core.pointer(root, workflow, pointer))
+    view = core.verified_view(root, state)
     debt = {item["attempt_id"] for item in view["debt"]}
     receipts = [view["receipts"].get(rid) for rid in payload["debt_refs"]]
     if any(receipt is None or receipt["attempt_id"] not in debt for receipt in receipts):
@@ -1580,6 +1617,7 @@ def _reconcile(root, state, payload, reserve):
 def audit_attempts(root, state, records, *, completion=False):
     workflow = state["workflow_id"]
     k = state["execution"]["project_knowledge"]
+    core.verify_corrections(root, state)
     if completion or state["current_state"] == "COMPLETED":
         # A delivery a successor withdrew stays physically accepted but no longer completes its phase.
         # `records` pairs one-to-one, in order, with `boundary_history` (`core.closed`).
@@ -1748,7 +1786,7 @@ def _successor(root, ref, state, request):
         def read(pointer):
             return core.pointer(root, workflow, pointer)
 
-        view = projection.fold(k, read)
+        view = core.verified_view(root, state)
         head = view["heads"].get(projection.head_key(target))
         if head is None:
             raise CheckError("successor_target_unknown",
@@ -2163,6 +2201,7 @@ def _recorded_revert(root, state, pending):
     payload, intent = pending["request"]["payload"], pending["result"]["revert"]
     target = successor_target(payload["target"])
     decision = core.user_decision(root, workflow, payload["user_decision_ref"])
+    # The raw fold: an unverified correction log never blocks cancel.
     view = projection.fold(k, lambda pointer: core.pointer(root, workflow, pointer))
     head = view["heads"].get(projection.head_key(target))
     receipt = view["receipts"].get(target["ref"])
@@ -2456,9 +2495,10 @@ def _publish(root, ref, state, request, host):
         return publish_checked(root, ref, revision)
     if action in _DEBT_BLOCKED or (action == "transition-publish" and payload["target"] not in ("CANCELLED", "BLOCKED")):
         k = state["execution"].get("project_knowledge") or {}
+        view = core.verified_view(root, state)
         debt = projection.open_debt((a for a, _, _ in _attempts(root, workflow, k)),
                                     projection.resolution_outcomes(k, lambda ref: core.pointer(root, workflow, ref)),
-                                    _effective(root, workflow, k))
+                                    None if view is None else set(view["settled"]))
         # The debt a remediation binds never blocks its own arm or claim; any other debt still does.
         bound = (_remediation(root, state, payload) if action == "arm" and "debt_refs" in payload
                  else _bound_attempts(root, state, payload["boundary"]) if action == "claim" else set())

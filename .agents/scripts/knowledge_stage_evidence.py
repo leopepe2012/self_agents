@@ -59,6 +59,10 @@ def verify_stage_artifact_update(root,state,updated,boundary):
         if slot in ("implementation_report","remediation_report"):
             local_legacy_ref(state,ref)
             evidence_bytes(root,ref)
+        elif slot=="review_report" and boundary["role"]=="code_reviewer" and host_review_digest(state["workflow_id"],ref):
+            # Storage of the actual return, never its acceptance; only CODE_REVIEW allows this slot.
+            ignored_runtime_ref(root,state["workflow_id"],ref)
+            verify_host_review_input(evidence_bytes(root,ref),state["workflow_id"],ref)
         else:
             preparation_artifact_pointer(root,state,ref)
         if any(isinstance(v,str) and v.casefold()==ref.casefold()
@@ -655,7 +659,35 @@ def validate_tester_delivery(root,state,raw,*,result=None,event=None):
     return refs
 
 
-def verify_review_report(raw,result):
+def host_review_digest(workflow,ref):
+    """Digest named by a host-retained review input (`put_evidence` hint `review-report`), else None."""
+    match=isinstance(ref,str) and re.fullmatch(re.escape(f".agents/orchestration/runtime/{workflow}-evidence/")
+                                               +r"core-input-review-report-([0-9a-f]{64})\.json",ref)
+    return match[1] if match else None
+
+
+def verify_host_review_input(raw,workflow,ref):
+    """The exact canonical JSON object the host named by its digest."""
+    from knowledge_bootstrap import canonical_bytes
+    value=strict_json(raw,"review report","candidate_stage_evidence_invalid")
+    if (not isinstance(value,dict) or canonical_bytes(value)!=raw
+            or digest_bytes(raw)!=host_review_digest(workflow,ref)):
+        reject("Host review input must be the canonical object its name digests")
+
+
+def verify_review_report(raw,result,workflow,report):
+    """Hold the bytes `raw` of the review pointer `report` to the actual structured return."""
+    ref=report["ref"]
+    if host_review_digest(workflow,ref):
+        from knowledge_bootstrap import canonical_bytes
+        verify_host_review_input(raw,workflow,ref)
+        # Bytes, not parsed values: 1, 1.0 and true compare equal once parsed.
+        if report["sha256"]!=digest_bytes(raw) or raw!=canonical_bytes(result):
+            reject("Persisted review report differs from actual structured return")
+        return
+    # The slot may have been set before the arm, where no output check runs.
+    if ref.split("-evidence/",1)[-1].casefold().startswith("core-"):
+        reject("Review report must be canonical workflow artifact evidence")
     # Keep the canonical report slot. JSON, or exactly one fenced JSON
     # projection in its Markdown, must reproduce the accepted return.
     text=raw.decode("utf-8-sig")

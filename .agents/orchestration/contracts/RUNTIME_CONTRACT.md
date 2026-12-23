@@ -530,7 +530,7 @@ and candidate validity; the orchestrator evaluates semantics. No exit code alone
 | Before mutation | Run ordinary dispatch preflight and tester open where applicable. Run `core-prepare` with `{dispatch,allowed_paths}`; retain baseline and preflight and put their pointers in the boundary. Submit `arm` with dispatch, allowed_paths, baseline, preflight and boundary. |
 | Before reviewer | Run `core-review-prepare` with dispatch pointer, retain readiness and boundary with readiness pointer; submit `review-arm` with dispatch, readiness and boundary. |
 | Dispatch | Submit `claim` with `{boundary,claim}` pointers. Only the fresh claimant can issue one native main task with exact line `KNOWLEDGE_CORE_BOUNDARY <dispatch_id> <boundary_sha256>`. Follow [attempt handling](#attempts-and-writer-routing). |
-| After return | Normally reconcile (integrate), publish ordinary artifact slots, close tester stage where applicable, then submit `finalize-return` with original boundary, raw return and ordinary evidence pointers; add review_report for completed reviewer. Only the [versioned transport](./RESULT_CONTRACT.md#versioned-finalization-projection) may omit deterministic fields. Actual facts remain mandatory. No preliminary index for fresh returns; preserve original acceptance for indexed returns. Never bypass a prepared journal. |
+| After return | Normally reconcile (integrate), publish ordinary artifact slots, close tester stage where applicable, then submit `finalize-return` with original boundary, raw return and ordinary evidence pointers; add review_report for a completed reviewer ([persistence](#review-report-persistence)). Only the [versioned transport](./RESULT_CONTRACT.md#versioned-finalization-projection) may omit deterministic fields. Actual facts remain mandatory. No preliminary index for fresh returns; preserve original acceptance for indexed returns. Never bypass a prepared journal. |
 | Completion | In CODE_REVIEW run `core-complete`, retain its receipt, check applicable advisor obligations and publish COMPLETED atomically with `transition-publish` and the completion pointer. Validate persisted state and `core-history`. |
 
 **Approved plans.** Planner writes only its declared plan files under `.agents/plans/**` in the target checkout,
@@ -603,7 +603,37 @@ Exceptions:
 
 Main declares nothing for its own effects. The core guard's single main-effect classifier allows main's
 edits and commands outside runtime, warns beside a live workflow and refuses any call that names
-workflow runtime state of any worktree. Main reaches the host only through registered host tools.
+workflow runtime state of any worktree, inline code included. The only exception is the closed set of
+[main checkpoint commands](#main-checkpoint-commands). Main reaches the host only through registered host tools.
+
+#### Main checkpoint commands
+
+Main `bash` may run exactly one of these read-only commands per call, from the attached checkout root. Every other
+call that names runtime state is refused whole. Children and external testers gain nothing, and the bridge refusal
+always comes first.
+
+- `python .agents/scripts/knowledge_runtime.py --root . --state <canonical-ref> --phase <phase>` with:
+  - `scope-plan`: `--implementation-plan`, one or more `--planned-path`, optional repeated `--control-path`,
+    `--staging-ref` and `--verification-revision`
+  - `activation-plan`, `activation-intent`, `core-prepare`, `core-review-prepare`: one `--core-request`
+  - `core-complete`, `core-history`: nothing more
+  - `core-request-build`, `core-request-preflight`: `--core-request`, `--preflight-operation` and optional
+    `--expected-state-sha256`. Both accept `transition-publish`, `ordinary-publish`, `activation-plan`,
+    `activation-intent`, `core-prepare` and `core-review-prepare`; only preflight also accepts
+    `amend-staging-schedule`.
+- `python .agents/scripts/validate_runtime_state.py --state <canonical-ref>`
+- `python .agents/scripts/validate_subagent_dispatch.py --root . --runtime <canonical-ref> --dispatch <evidence-ref>`
+- `python .agents/scripts/check_knowledge_targets.py reconcile --contract v2 --root . --workflow-id <id> --phase result`
+  with intent, dispatch baseline and `--dispatch-id`; optional `--allow-pending` and paired previous-result or
+  schedule-state ref and SHA
+- `python .agents/scripts/build_test_execution_plan.py --root .` with values for `--plan`, `--source-change-ref`,
+  `--testing-source-state`, `--runtime-state` and `--runtime-state-sha256`; optional `--verification-plan-ref`,
+  `--impact-handoff` and `--trigger-evaluation`; never `--output`
+
+Write flags in full, as separate words, with literal values; simple quotes around a value are allowed. Wrappers,
+redirections, pipes, compounds, substitutions, comments, unknown or duplicate flags, aliased or absolute paths and
+evidence of another workflow refuse. The commands only print proposals or verdicts: retain them with `put_evidence`
+and publish with `submit`. This is a cooperative literal check, not a sandbox.
 
 ### Attempts and writer routing
 
@@ -706,6 +736,15 @@ content/mode, policy and schedule, and rejects knowledge-declaration changes/sup
 Content-stable index membership is not identity. The later `transition-publish` must use the exact decision
 pinned by the bind. This is recorded orchestrator semantic evaluation, not authenticated proof of unchanged
 expected behavior or public contracts. A verification-plan revision is excluded from this same-approval route.
+
+**Direct plan digest.** That bind also replaces the implementation plan's `sha256` in
+`approval.approved_plan_artifacts` with the newly checked digest, in the same reservation and CAS as the intent.
+The old manifest must still equal the previously checked package. Path, other entries, approval, scope and
+schedule stay unchanged. `ordinary-publish` never substitutes a digest, even while the direct revision is pending.
+Intent provenance keeps the manifest from before the bind. Replay holds it to the slots of the previous plan check,
+derives the later one, and holds that to the new slots and every dispatch snapshot, through successive revisions.
+Only an absent field with a sole implementation plan falls back; null or a missing or changed sibling refuses.
+A later explicit approval starts a new package.
 
 #### Operator diagnostics and producer discovery
 
@@ -1122,6 +1161,24 @@ compare fresh review projection, receipt and completed cycle to proposal. Commit
 projection and completed cycle together. Findings are not ordinary success. Exact lost-ack replay acknowledges
 retained resolution without cycle increment or advisor changes. Settlement neither consumes advisor checkpoint
 nor authorizes transition. Preserve legacy mutation journal shape and separate profile and installed routing guards.
+
+### Review report persistence
+
+The reviewer returns only and main writes no runtime file, so on OMP main stores a completed review in this order:
+
+1. `put_evidence` with `name_hint: "review-report"` and `content` set to the `result` object of the actual return,
+   not its envelope. Identical bytes return the same pointer.
+2. `ordinary-publish` with that `ref` as `artifacts.review_report`, before indexing or finalization.
+3. `finalize-return` with the original raw return, ordinary evidence and the same pointer as `review_report`.
+
+Only an active CODE_REVIEW reviewer boundary admits `core-input-review-report-<sha256>.json`, and only in this slot;
+every other `core-` name stays refused. Slot, resolution and replay require the canonical object its name digests;
+resolution and replay also require exactly the bytes of the returned `result`. The file alone grants nothing. An
+incomplete review stores no report. After an interruption inspect the operation and the slot, then repeat identical
+bytes; once a journal is prepared, resume its exact request and never republish the slot. An allocated
+`review-report.json` or one fenced JSON projection stays valid.
+
+### Publication and holds
 
 **Publication fencing.** Keep pinned writer gates. Core returns use ordinary indexes. New returns need no separate
 index CAS. Journal contract profile and exact candidate row. Historical readers verify retained candidate,

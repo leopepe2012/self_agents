@@ -7,7 +7,7 @@ from check_knowledge_targets import CheckError, changed_paths_v2, strict_v6_git_
 from knowledge_bootstrap import _sync_dir
 from knowledge_lifecycle import inspect_lifecycle, lifecycle_ref
 from knowledge_core import (pointer, closed, context, reconcile, same_reconciliation, MUTATION, REVIEW,
-                            RESOLUTION, PASS, ROLES)
+                            RESOLUTION, PASS, ROLES, effective_pass)
 from check_knowledge_targets import canonical_digest, RECONCILE_CONTRACT
 from knowledge_bootstrap import verify_default_policy
 from workflow_definition import requires_default, TERMINAL
@@ -971,10 +971,19 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
     if resolution.get("review_report"):
         from knowledge_stage_evidence import verify_review_report
         snapshot=next(p["snapshot"] for p in resolution["artifact_snapshots"] if p["original"]==resolution["review_report"])
-        verify_review_report(read(snapshot,json=False),payload["result"])
+        verify_review_report(read(snapshot,json=False),payload["result"],workflow,resolution["review_report"])
     if (boundary["contract"]==MUTATION and boundary.get("tester_plan") and resolution["outcome"]=="accepted"
             and (not receipt.get("tester_delivery") or receipt.get("tester_plan")!=boundary["tester_plan"] or not receipt.get("stage_dependencies"))):
         reject("Historical accepted tester lacks exact plan, delivery or dependencies")
+    if boundary["contract"]==MUTATION and "pre_unit" in boundary:
+        from knowledge_execution_units import pre_sealed
+        snapshot=next(p["snapshot"] for p in resolution["artifact_snapshots"] if p["original"]==boundary["tester_plan"])
+        if read(snapshot).get("pre_units")!=boundary["pre_unit"]["units"]:
+            reject("Historical named PRE unit differs from its pinned execution plan")
+        if resolution["outcome"]=="accepted":
+            pre_sealed(root,workflow,resolution["boundary"],boundary,receipt)
+    elif boundary["contract"]==MUTATION and "pre_unit_observation" in receipt:
+        reject("Historical default PRE result claims a named observation")
     if boundary["contract"]==MUTATION and receipt.get("tester_delivery"):
         snapshots={p["original"]["ref"]:p["snapshot"] for p in resolution["artifact_snapshots"]}
         raw_report=read(snapshots[receipt["tester_delivery"]["ref"]],json=False)
@@ -991,6 +1000,7 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
                 reject("Historical PRE report differs from accepted return")
 
 
+@effective_pass()
 def historical(root, state):
     """Read retained core resolution graph without Git replay.
 
@@ -1073,8 +1083,9 @@ def historical(root, state):
             reject("Historical dispatch references unknown or superseded intent")
         last_rank=rank[digest]
         prior=by_slot.setdefault(boundary["slot_id"],[])
-        from knowledge_core import check_retry_predecessor, check_dispatch_schedule
-        check_retry_predecessor(k, boundary, prior, historical=True, read=lambda p: pointer(root, workflow, p, historical=True))
+        from knowledge_core import check_retry_predecessor, check_dispatch_schedule, reopened_work
+        check_retry_predecessor(k, boundary, prior, historical=True, read=lambda p: pointer(root, workflow, p, historical=True),
+                                reopened=lambda: reopened_work(root, state, boundary, seen, prior, historical=True))
         entry=boundary.get("entry_sequence")
         if type(entry) is not int or entry<last_entry:
             reject("Historical stage entry order differs")

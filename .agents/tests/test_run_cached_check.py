@@ -21,6 +21,7 @@ CMD_RT = f"python {RUNTIME_STATE}"
 
 COPY_TREES = (
     ".agents/orchestration",
+    ".agents/domain",
     ".agents/agent_instructions",
     ".agents/scripts",
     ".claude",

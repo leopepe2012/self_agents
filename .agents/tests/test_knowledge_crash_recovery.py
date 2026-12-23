@@ -476,7 +476,7 @@ class PlanPublicationRecoveryTests(unittest.TestCase):
                                       "--", *fx["plan_paths"]), 0)
         view = operations.inspect(root, workflow, host=host)
         self.assertIn("pending:" + operation_id, view["blockers"])
-        self.assertEqual(view["allowed_actions"], ["ordinary-publish"])
+        self.assertEqual(view["allowed_actions"], ["cancel", "ordinary-publish"])
         self.assertEqual(view["pending_request"]["operation_id"], operation_id)
         state_now = json.loads((root / fx["state_ref"]).read_text(encoding="utf-8"))
         self.assertNotEqual(state_now["approval"].get("status"), "approved")
@@ -520,6 +520,8 @@ class PlanPublicationRecoveryTests(unittest.TestCase):
         self.assertEqual(original["result"]["plan_publication"], intent)
 
     def test_intervening_target_drift_and_unrelated_request_are_refused(self):
+        from knowledge_transition import build_decision
+
         fx = _plan_review_fixture(self)
         root, workflow, host = fx["root"], fx["workflow"], fx["host"]
         candidate, operation_id, _, request = self._crash_after_ref_transaction(fx)
@@ -527,14 +529,21 @@ class PlanPublicationRecoveryTests(unittest.TestCase):
         intent = pending["result"]["plan_publication"]
         view = operations.inspect(root, workflow, host=host)
 
-        # Unrelated action/payload while the plan publication is pending.
+        # Unrelated action/payload while the plan publication is pending: a legal,
+        # non-cancel plan revision with its own genuine decision.
+        review_state = json.loads((root / fx["state_ref"]).read_bytes())
+        revise = fx["pointer_file"](
+            root, fx["folder"] + "revise-decision.json",
+            build_decision(root, review_state, "changes_requested", "QUICK_PLANNING",
+                           {"rationale": "fixture user requested quick plan changes",
+                            "evidence": [fx["checked"]]}))
         before = repository_snapshot(root, fx["state_ref"])
         with self.assertRaises(operations.OperationError) as unrelated:
             _submit(
                 root, workflow, view["revision"], f"{workflow}:unrelated-{uuid.uuid4().hex[:8]}",
                 "transition-publish",
-                {"event": "rejected", "target": "CANCELLED",
-                 "decision": fx["checked"]})
+                {"event": "changes_requested", "target": "QUICK_PLANNING",
+                 "decision": revise})
         self.assertEqual(unrelated.exception.code, "plan_publication_pending")
         self.assertEqual(repository_snapshot(root, fx["state_ref"]), before)
         other_candidate = _approval_candidate(fx, "other-candidate.json")
@@ -561,7 +570,7 @@ class PlanPublicationRecoveryTests(unittest.TestCase):
         self.assertEqual(_git(root, "rev-parse", fx["target_ref"]), drift_oid)
         still = operations.inspect(root, workflow, host=host)
         self.assertIn("pending:" + operation_id, still["blockers"])
-        self.assertEqual(still["allowed_actions"], ["ordinary-publish"])
+        self.assertEqual(still["allowed_actions"], ["cancel", "ordinary-publish"])
 
     def test_crash_before_plan_ref_transaction_leaves_no_git_effect(self):
         fx = _plan_review_fixture(self)
@@ -590,7 +599,7 @@ class PlanPublicationRecoveryTests(unittest.TestCase):
                                    intent["marker"]), 1)
         current = operations.inspect(root, workflow, host=host)
         self.assertIn("pending:" + operation_id, current["blockers"])
-        self.assertEqual(current["allowed_actions"], ["ordinary-publish"])
+        self.assertEqual(current["allowed_actions"], ["cancel", "ordinary-publish"])
         state_now = json.loads(after["state"].decode("utf-8"))
         self.assertNotEqual(state_now["approval"].get("status"), "approved")
         record = json.loads((root / state_now["operation_head"]["ref"]).read_bytes())
@@ -613,20 +622,14 @@ class LockRecoveryTests(unittest.TestCase):
 
     def test_terminal_lock_accepts_only_server_derived_diagnostic_and_recovers(self):
         from knowledge_recovery_control import retained_lock
-        from knowledge_transition import build_decision
         from runtime_state_publication import lock_path
 
         fx = _plan_review_fixture(self)
         root, workflow, host = fx["root"], fx["workflow"], fx["host"]
-        state = json.loads((root / fx["state_ref"]).read_bytes())
-        decision = fx["pointer_file"](
-            root, fx["folder"] + "cancel-decision.json",
-            build_decision(root, state, "rejected", "CANCELLED",
-                           {"rationale": "fixture cancel after terminal CAS",
-                            "evidence": [fx["checked"]]}))
+        decision = _b_decision(root, workflow, "cancel after terminal CAS")
         view = operations.inspect(root, workflow, host=host)
         operation_id = f"{workflow}:cancel-{uuid.uuid4().hex[:8]}"
-        payload = {"event": "rejected", "target": "CANCELLED", "decision": decision}
+        payload = {"user_decision_ref": decision}
         script = r"""
 import json, os, sys
 from pathlib import Path
@@ -634,18 +637,17 @@ scripts, root, workflow, revision, op_id, payload = sys.argv[1:7]
 sys.path.insert(0, scripts)
 import knowledge_operations as operations
 import knowledge_process as process
-import knowledge_transition as transition
-original = transition.replace_locked
+original = operations.replace_locked
 def crash(staged, target, expected):
     original(staged, target, expected)
     os._exit(17)
-transition.replace_locked = crash
+operations.replace_locked = crash
 capability = "a" * 64
 root = Path(root).resolve()
 envelope = {"capability": capability, "root": str(root), "actor": {"kind": "main"},
             "method": "submit", "params": {
                 "workflow_id": workflow, "expected_revision": revision,
-                "operation_id": op_id, "action": "transition-publish",
+                "operation_id": op_id, "action": "cancel",
                 "payload": json.loads(payload)}}
 operations._serve_request(root, process.host_identity(os.getppid()),
                           capability.encode(), json.dumps(envelope).encode("utf-8"))
@@ -661,7 +663,7 @@ operations._serve_request(root, process.host_identity(os.getppid()),
         self.assertEqual(terminal_state["current_state"], "CANCELLED")
         lock = lock_path(root / fx["state_ref"])
         self.assertTrue(lock.is_file())
-        self.assertEqual(json.loads(lock.read_bytes())["operation"], "transition-publish")
+        self.assertEqual(json.loads(lock.read_bytes())["operation"], "cancel")
         crashed_view = operations.inspect(root, workflow, host=host)
         self.assertEqual(crashed_view["allowed_actions"], ["recover-lock"])
         self.assertIn("publication_lock", crashed_view["blockers"])

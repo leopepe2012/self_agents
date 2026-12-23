@@ -343,7 +343,7 @@ export function classifyMainEffect(toolCall,ctx) {
     if(effect.read) return {effect:'allow'};
     root=attachedCoreRoot(ctx);
     if(effect.shell!==undefined) {
-      shellRuntime('main',effect,root,root);
+      if(tool!=='bash' || !checkpointCommand(input,root)) shellRuntime('main',effect,root,root);
       return {effect:'allow'};
     }
     const dirs=runtimeDirs(root);
@@ -400,6 +400,87 @@ function mcpEffect(name,args) {
   if(classifyMcpToolName(id)==='read_only') return {read:true};
   throw Error(`main may not run opaque MCP mutation ${name}: its file effects are undetermined and no bound preview names them`);
 }
+// The closed set of read-only checkpoint commands main may run although they name runtime state
+// (RUNTIME_CONTRACT, Main operations). Every flag is spelled in full; `!` marks a required one,
+// `+` a repeatable one and an empty kind a switch. Anything not listed fails closed.
+const PREVIEWS='transition-publish|ordinary-publish|activation-plan|activation-intent|core-prepare|core-review-prepare';
+const RUNTIME_PHASES={
+  'scope-plan':{'--implementation-plan!':'path','--planned-path!+':'path','--control-path+':'path',
+    '--staging-ref':'evidence','--verification-revision':'evidence'},
+  'activation-plan':{'--core-request!':'evidence'}, 'activation-intent':{'--core-request!':'evidence'},
+  'core-prepare':{'--core-request!':'evidence'}, 'core-review-prepare':{'--core-request!':'evidence'},
+  'core-complete':{}, 'core-history':{},
+  'core-request-build':{'--core-request!':'evidence','--preflight-operation!':PREVIEWS,'--expected-state-sha256':'sha'},
+  'core-request-preflight':{'--core-request!':'evidence','--preflight-operation!':PREVIEWS+'|amend-staging-schedule',
+    '--expected-state-sha256':'sha'},
+};
+const CHECKPOINTS={
+  'validate_runtime_state.py':{'--state!':'state'},
+  'validate_subagent_dispatch.py':{'--root!':'.','--runtime!':'state','--dispatch!':'evidence'},
+  'check_knowledge_targets.py':{'--contract!':'v2','--root!':'.','--workflow-id!':'workflow','--phase!':'result',
+    '--intent!':'evidence','--intent-sha256!':'sha','--dispatch-id!':'id','--dispatch-baseline!':'evidence',
+    '--dispatch-baseline-sha256!':'sha','--allow-pending':'','--previous-result':'evidence','--previous-result-sha256':'sha',
+    '--schedule-state':'state','--schedule-state-sha256':'sha'},
+  'build_test_execution_plan.py':{'--root!':'.','--plan!':'file','--source-change-ref!':'file',
+    '--testing-source-state!':'IMPLEMENTATION|REMEDIATION|TEST_REMEDIATION','--runtime-state!':'state',
+    '--runtime-state-sha256!':'sha','--verification-plan-ref':'path','--impact-handoff':'evidence',
+    '--trigger-evaluation':'evidence'},
+};
+const bashFields=new Set(['command','cwd','workdir','timeout','pty','i','description']);
+/** Whether this whole bash call is exactly one checkpoint command at the attached checkout root.
+ * It reads the raw text, before any segment or quote is discarded: bare or simply quoted literals
+ * separated by spaces only. A cooperative classifier; identity and pins stay with the validators.
+ * Generic operands are checked against every worktree's runtime tree: a nested worktree's runtime
+ * lacks the attached prefix. A failed worktree inventory withholds the exception. */
+function checkpointCommand(input,root) {
+  const command=input.command;
+  if(typeof command!=='string' || Object.keys(input).some(name=>!bashFields.has(name))) return false;
+  const literal=/"([^"$`\\!\r\n]*)"|'([^'\r\n]*)'|[\w./:@+,=-]+/;
+  if(!new RegExp(`^(?:${literal.source})(?: +(?:${literal.source}))*$`).test(command)) return false;
+  const words=[...command.matchAll(new RegExp(literal,'g'))].map(match=>({text:match[1]??match[2]??match[0],bare:!/^["']/.test(match[0])}));
+  const script=/^\.agents\/scripts\/([\w-]+\.py)$/.exec(words[1]?.text)?.[1];
+  if(!words[0].bare || words[0].text!=='python' || !words[1]?.bare || !script) return false;
+  let at=2;
+  if(script==='check_knowledge_targets.py' && !(words[2]?.bare && words[at++].text==='reconcile')) return false;
+  const given=new Map();
+  for(;at<words.length;at++) {
+    const {text:flag,bare}=words[at];
+    if(!bare || !/^--[a-z][a-z0-9-]*$/.test(flag)) return false;
+    const value=flag==='--allow-pending' ? '' : words[++at]?.text;
+    if(value===undefined || value.startsWith('-')) return false;
+    given.set(flag,[...given.get(flag)??[],value]);
+  }
+  const phase=given.get('--phase')?.[0];
+  const form=script==='knowledge_runtime.py' ? Object.hasOwn(RUNTIME_PHASES,phase??'') &&
+    {'--root!':'.','--state!':'state','--phase!':phase,...RUNTIME_PHASES[phase]} : Object.hasOwn(CHECKPOINTS,script) && CHECKPOINTS[script];
+  if(!form) return false;
+  const state=given.get('--state')??given.get('--runtime')??given.get('--runtime-state');
+  const id=given.get('--workflow-id')?.[0]??state?.[0].slice(ROOT.length).replace(/\.json$/,'');
+  if(!/^[A-Za-z0-9_-]{1,80}$/.test(id??'')) return false;
+  const evidenceValue=value=>value.startsWith(evidenceRoot(id)) && Boolean(checked(root,value));
+  let dirs;
+  const pathValue=value=>!runtimePath(value) && !runtimeHit(dirs,checked(root,value),false);
+  const kinds={state:value=>value===ROOT+id+'.json' && Boolean(checked(root,value)), workflow:value=>value===id,
+    evidence:evidenceValue, path:pathValue, file:value=>evidenceValue(value) || pathValue(value),
+    sha:value=>/^[0-9a-f]{64}$/.test(value), id:value=>/^[A-Za-z0-9][\w.:-]*$/.test(value), '':value=>value===''};
+  const valid=(kind,value)=>Object.hasOwn(kinds,kind) ? kinds[kind](value) : kind.split('|').includes(value);
+  const pinned=new Set();
+  try {
+    if(!same(physical(path.resolve(root,input.cwd??input.workdir??'.')),root) ||
+       !fs.existsSync(checked(root,'.agents/scripts/'+script))) return false;
+    dirs=runtimeDirs(root);
+    for(const [entry,kind] of Object.entries(form)) {
+      const flag=entry.replace(/[!+]+$/,''), values=given.get(flag)??[];
+      if(!values.length && entry.includes('!') || values.length>1 && !entry.endsWith('+') ||
+         !values.every(value=>valid(kind,value))) return false;
+      given.delete(flag);
+      // A pin is meaningless without the evidence it names, and that evidence never goes unpinned.
+      if(kind==='sha' && flag!=='--expected-state-sha256' && Boolean(values.length)!==pinned.has(flag.slice(0,-7))) return false;
+      if(values.length) pinned.add(flag);
+    }
+  } catch { return false; }
+  return given.size===0;
+}
 /** The literal shell policy shared by main and an admitted external tester:
  * refuse a command naming runtime state of any worktree, or a mutating command
  * whose working directory (ctx.cwd plus the call's cwd) is runtime state.
@@ -449,8 +530,8 @@ function shellPaths(command,cwds,files) {
     // The shell finds a bare executable on PATH, never in the working directory.
     const exe=/[\\/<>]/.test(words[i]??'/') ? -1 : i;
     for(const [index,word] of words.entries()) {
-      // A quoted word may be an inner command or one path containing spaces.
-      if(/\s/.test(word)) shellPaths(word,cwds,files);
+      // A quoted word may be an inner command, inline code with its own literals, or one path with spaces.
+      if(/[\s'"()]/.test(word)) shellPaths(word,cwds,files);
       if(index===exe) continue;
       for(const piece of word.split(/\d*[<>]+&?/)) for(const part of new Set([piece,...piece.split(/[=,]/)])) {
         if(!part || /^[a-z][\w+.-]*:\/\//i.test(part)) continue;

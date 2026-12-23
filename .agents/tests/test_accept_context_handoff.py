@@ -60,7 +60,7 @@ class AcceptHandoffFixture(unittest.TestCase):
         with (cls.validator_root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
             handle.write("\n.agents/orchestration/runtime/\n")
         target = cls.validator_root / ".agents" / "orchestration"
-        target.parent.mkdir(parents=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(ORCHESTRATION, target, ignore=shutil.ignore_patterns("runtime"))
         (target / "runtime").mkdir()
 

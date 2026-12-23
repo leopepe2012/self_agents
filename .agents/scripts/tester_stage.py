@@ -801,7 +801,7 @@ def open_pre_unit(root, state, plan, workflow_id, unit_id, errors):
     A legacy plan without ``pre_units`` returns no ledger. An empty unit list keeps one
     unit-less tester attempt (zero obligations still need a tester report and manifest).
     """
-    from knowledge_execution_units import pre_units, pre_ledger, pre_next_unit, pre_dispatch
+    from knowledge_execution_units import pre_units, pre_effective, pre_next_unit, pre_dispatch
     from check_knowledge_targets import CheckError
     units, unit_errors = pre_units(plan)
     errors.extend(unit_errors)
@@ -809,8 +809,8 @@ def open_pre_unit(root, state, plan, workflow_id, unit_id, errors):
         if units is None and unit_id is not None:
             errors.append("--unit-id: the PRE plan declares no pre_units")
         return None, None, None
-    ledger = pre_ledger(units, block(state, "dispatch_return").get("pre_units"))
     try:
+        ledger, occurrences = pre_effective(root, state, units, block(state, "dispatch_return").get("pre_units"))
         unit = pre_next_unit(root, units, ledger)
     except (CheckError, OSError, ValueError) as exc:
         errors.append(f"PRE unit inputs unreadable: {exc}")
@@ -822,7 +822,7 @@ def open_pre_unit(root, state, plan, workflow_id, unit_id, errors):
         errors.append("Every PRE unit already has an effective fresh result or recorded skip")
     if errors or unit is None:
         return None, None, ledger
-    identity = pre_dispatch(workflow_id, unit, ledger)
+    identity = pre_dispatch(workflow_id, unit, ledger, occurrences.get(unit["unit_id"]))
     view = {**identity, **{key: unit[key] for key in ("vector_ids", "selector", "test_write_scope", "required")}}
     return identity, view, ledger
 
@@ -837,9 +837,10 @@ def close_pre_unit(root, state, candidate, delivered):
     """Record the closed unit's post-integration observation; returns ``(closed unit, aggregate)``.
 
     The observation is taken after the unit's own integrated delta, so that delta never
-    stales it. A repeated close of the same occurrence keeps the first observation.
+    stales it. A repeated close of the same occurrence keeps the first observation. A
+    named core boundary seals it as evidence, which its accepted delivery then pins.
     """
-    from knowledge_execution_units import pre_units, pre_ledger, pre_inputs_sha256, pre_aggregate
+    from knowledge_execution_units import pre_units, pre_ledger, pre_inputs_sha256, pre_aggregate, seal_pre_unit
     returned = candidate["execution"]["dispatch_return"]
     plan = load_json_object(root / state["artifacts"][PLAN_SLOT[PRE_STATE]])
     units, errors = pre_units(plan)
@@ -860,6 +861,13 @@ def close_pre_unit(root, state, candidate, delivered):
                 "checkout_oid": git_head(root),
                 "inputs_sha256": pre_inputs_sha256(root, unit.get("inputs")),
                 "publication_seq": k.get("publication_seq", 0)}}
+            active = k.get("outstanding_boundary")
+            if active:
+                from knowledge_core import pointer
+                boundary = pointer(root, state["workflow_id"], active)
+                if "pre_unit" in boundary:
+                    result["sealed"] = seal_pre_unit(root, state["workflow_id"], active, boundary,
+                                                     result["observation"])
             ledger["results"] = {**ledger["results"], unit["unit_id"]: result}
         closed = {**current, "observation": result["observation"]}
     returned["pre_units"] = ledger
@@ -1316,7 +1324,8 @@ def skip_unit_stage(args: argparse.Namespace) -> int:
         emit(output)
         return 1
 
-    from knowledge_execution_units import pre_units, pre_ledger, pre_aggregate
+    from knowledge_execution_units import pre_units, pre_effective, pre_aggregate, withdrawn_heads
+    from knowledge_projection import head_key
     from check_knowledge_targets import CheckError, evidence_bytes
     plan_ref = (state.get("artifacts") or {}).get(PLAN_SLOT[PRE_STATE])
     plan = load_json_object(root / plan_ref) if is_workspace_path(plan_ref) else None
@@ -1339,7 +1348,13 @@ def skip_unit_stage(args: argparse.Namespace) -> int:
         evidence_bytes(root, pointer["ref"], pointer["sha256"])
     except (CheckError, OSError, ValueError) as exc:
         return failed([f"--decision-ref: {exc}"])
-    ledger = pre_ledger(units, block(state, "dispatch_return").get("pre_units"))
+    try:
+        ledger, _ = pre_effective(root, state, units, block(state, "dispatch_return").get("pre_units"))
+        withdrawn = withdrawn_heads(root, state)
+    except (CheckError, OSError, ValueError) as exc:
+        return failed([f"PRE unit evidence unreadable: {exc}"])
+    if head_key({"kind": "evidence", "ref": pointer}) in withdrawn:
+        return failed(["--decision-ref: a correction withdrew this decision; record a new one"])
     row = {"unit_id": unit["unit_id"], "vector_ids": unit["vector_ids"], "decision_ref": pointer}
     prior = next((item for item in ledger["skipped"] if item["unit_id"] == unit["unit_id"]), None)
     if prior is not None and prior != row:

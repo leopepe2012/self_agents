@@ -110,7 +110,11 @@ class CandidateRoutingTests(unittest.TestCase):
             {"sequence": 3, "from_state": "IMPLEMENTATION", "to_state": "BLOCKED"},
             {"sequence": 4, "from_state": "BLOCKED", "to_state": "IMPLEMENTATION"}])
         self.assertEqual(core.logical_slot(state, "a"*64), slot)
-        self.assertNotEqual(core.logical_slot(state, "b"*64), slot)
+        # An intent revision keeps the work, so its spend; only the unit separates works.
+        self.assertEqual(core.logical_slot(state, "b"*64), slot)
+        units = {unit: core.logical_slot(state, "a"*64, execution_unit_id=unit, role="implementer") for unit in ("task-1", "task-2")}
+        self.assertEqual(len(set(units.values()) | {slot}), 3)
+        self.assertEqual(core.logical_slot(state, "b"*64, execution_unit_id="task-1", role="implementer"), units["task-1"])
         state["history"][3]["sequence"] = 8
         with self.assertRaises(CheckError):
             core.logical_slot(state, "a"*64)

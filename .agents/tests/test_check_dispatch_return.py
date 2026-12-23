@@ -155,6 +155,63 @@ class DeliveredTests(DispatchReturnTestCase):
         self.assertIn("superseded", verdict["recommendation"].lower())
 
 
+class PreTokenSpellingTests(DispatchReturnTestCase):
+    """PRE-O-017 / VP-011: the PRE scalar is compared decoded, never by prefix."""
+
+    def check_lines(self, *lines: str) -> subprocess.CompletedProcess:
+        self.write_state(build_state("PRE_IMPLEMENT_TESTING", dispatch_return=dispatch_return_block("tok-2")))
+        body = "".join(f"  {line}\n" for line in lines)
+        self.write_evidence("pre-test-report.md", f"```yaml\npre_test_report:\n  status: ready\n{body}```\n")
+        return self.run_check()
+
+    def test_pre_o_017_current_token_spellings_deliver(self) -> None:
+        for spelling in ("tok-2", "'tok-2'", '"tok-2"', "tok-2 # cycle", "'tok-2' # cycle", '"tok-2"  # cycle'):
+            with self.subTest(spelling=spelling):
+                result = self.check_lines(f"cycle_token: {spelling}")
+                self.assertEqual(self.verdict(result)["verdict"], "delivered", result.stdout)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_pre_o_017_old_missing_or_malformed_tokens_never_deliver(self) -> None:
+        with self.subTest(case="quoted prior token"):
+            report = self.check_lines('cycle_token: "tok-1"')
+            self.assertEqual(self.verdict(report)["verdict"], "stale_leftover", report.stdout)
+        cases = {"missing": [], "conflicting": ["cycle_token: tok-2", "cycle_token: tok-1"],
+                 "unclosed": ['cycle_token: "tok-2'], "junk suffix": ["cycle_token: tok-2 junk"],
+                 "junk after quote": ['cycle_token: "tok-2" junk'],
+                 "malformed plus valid": ["cycle_token: tok-2", 'cycle_token: "tok-2'],
+                 "suffixed plus valid": ["cycle_token: tok-2", "cycle_token: tok-2 junk"]}
+        for label, lines in cases.items():
+            with self.subTest(case=label):
+                result = self.check_lines(*lines)
+                self.assertNotEqual(self.verdict(result)["verdict"], "delivered", result.stdout)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertEqual(json.loads(self.state_path.read_text(encoding="utf-8"))
+                                 ["execution"]["dispatch_return"]["cycle_token"], "tok-2")
+
+    def check_fences(self, *bodies: str) -> subprocess.CompletedProcess:
+        self.write_state(build_state("PRE_IMPLEMENT_TESTING", dispatch_return=dispatch_return_block("tok-2")))
+        self.write_evidence("pre-test-report.md", "".join(
+            f"```yaml\npre_test_report:\n  status: ready\n{body}```\n" for body in bodies))
+        return self.run_check()
+
+    def test_cr_015_a_tokenless_fence_beside_a_valid_one_never_delivers(self) -> None:
+        token = "  cycle_token: tok-2\n"
+        for label, bodies in (("tokenless first", ("", token)), ("tokenless last", (token, ""))):
+            with self.subTest(order=label):
+                result = self.check_fences(*bodies)
+                self.assertNotEqual(self.verdict(result)["verdict"], "delivered", result.stdout)
+                self.assertEqual(result.returncode, 3, result.stderr)
+        result = self.check_fences(token, token)
+        self.assertEqual(self.verdict(result)["verdict"], "delivered", result.stdout)
+
+    def test_pre_o_017_json_token_comparison_is_unchanged(self) -> None:
+        self.write_state(build_state("TESTING", dispatch_return=dispatch_return_block("tok-2")))
+        self.write_evidence("test-report.json", {"cycle_token": "'tok-2'"})
+        self.assertEqual(self.verdict(self.run_check())["verdict"], "stale_leftover")
+        self.write_evidence("test-report.json", {"cycle_token": "tok-2"})
+        self.assertEqual(self.verdict(self.run_check())["verdict"], "delivered")
+
+
 class WaitingTests(DispatchReturnTestCase):
     def test_in_progress_fresh_sidecar(self) -> None:
         self.write_state(build_state("TESTING", dispatch_return=dispatch_return_block("tok-5")))

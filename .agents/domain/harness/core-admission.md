@@ -9,7 +9,7 @@ Keep bounded core work progressing or return an honest BLOCKED outcome without f
 - Any main can `inspect` by workflow ID. `submit` checks revision and current guards. The same operation ID and public request replay the original result, never another launch. After reply loss use `operation`. The ID locates evidence, not permission.
 - `create_workflow` materializes a pristine template; submit `bootstrap-publish` before dispatch. Use `put_evidence` for immutable inputs and `tester_stage` for stage writes. The private server protects channel integrity, not launcher authenticity.
 - [OMP scoped admission](../../orchestration/contracts/RUNTIME_CONTRACT.md#omp-scoped-admission): each external writer item carries one `TARGETS:` line, validated for the whole batch at first spawn and pinned to its started child. Any unsettled v6 workflow across linked worktrees refuses the batch.
-- Planner declares its package files under `.agents/plans/` and writes without an attempt. Main's own effects need no declaration; runtime paths are refused. Host publication commits only approved bytes in `approval.approved_plan_artifacts`; only a sole implementation plan may fall back to `plan_check`. The knowledge-intent `bind` checks the plan digest.
+- Planner declares its package files under `.agents/plans/` and writes without an attempt. Main's own effects need no declaration; runtime paths are refused except in the closed set of read-only [main checkpoint commands](../../orchestration/contracts/RUNTIME_CONTRACT.md#main-checkpoint-commands), matched as a whole command. Every other path operand is checked against the runtime of all registered worktrees, also one nested in the checkout, and a failed inventory refuses. No child or external tester has that exception. Host publication commits only approved bytes in `approval.approved_plan_artifacts`; only a sole implementation plan may fall back to `plan_check`. The knowledge-intent `bind` checks the plan digest.
 - Claim reserves one attempt with workflow, dispatch, slot, boundary, approval, role, phase, host PID/start and baseline. Overlapping open paths block across workflows. Only a fresh reservation permits the exact spawn. Admission, actual child start and terminal must agree. The child-session digest is provenance, not authority.
 - Each managed writer attempt gets a linked Git root. Check edits and writes against live attempt, phase, role and approved paths. Implementer owns production, tester tests, reviewer no writes. A nested worker needs a separate `delegated-writer` reservation and unchanged parent bytes on reserved paths. Only a verified completed handback can change the parent workspace; its branch does not advance.
 - Terminal freezes a commit. Validate the whole delta against current role and scope, then integrate the checked OID by target-base CAS or explicitly reject it. Keep unrelated staged, unstaged and untracked paths; block intersecting dirtiness or changed plan bytes. Host worktrees preserve bytes across CRLF and filter settings. Later edits cannot change a frozen tree. Reconcile pending Git effects before further publication.
@@ -18,7 +18,11 @@ Keep bounded core work progressing or return an honest BLOCKED outcome without f
 - Exact native started/terminal replay is a no-op before current-claim checks, even after settlement. Conflicting replay refuses without replacing the originals or recreating live markers.
 - Each approved `work_id` (one per implementation or PRE unit) has its own [attempt budget](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#attempt-budget-and-no-start); a new occurrence never resets it and only a recorded user grant extends it. Retries never use an unreserved dispatch ID; there is no POST retry-ordinal exception, and POST never settles pending knowledge.
 - Admission, transition, PRE aggregation and completion read one [effective projection](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#effective-projection). `git=integrated` is not delivery: an integrated snapshot without accepted delivery is [integration debt](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#integration-debt-and-remediation) and blocks forward transition, completion and later admission until settled.
-- A terminal workflow permits only [terminal maintenance](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#terminal-maintenance). Its remaining fences, pending effects and locks conflict only with intersecting resources; a nonterminal workflow blocks child grants for the checkout ([inventory](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#inventory-and-grants)).
+- A fresh accepted head refuses another attempt. Only the [verified routes](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#effective-work) reopen work: a declared failure scope for explicit units, a changed test, review or remediation basis, a superseded dependency receipt, a user correction or a stale named PRE unit. Prepare, claim, unit carry and replay share this view, and replay stops at the attempt's own arm publication.
+- A changed intent never admits a retry by itself: each revision step needs its dated bind and then its own authorizing transition before the arm.
+- A named PRE unit writes exactly the paths it declares, `[]` included, and a declaration outside the tester approval refuses whole. Its exit covers the declaration of the closing boundary. Which optional unit a skip decision meant is not provable from retained pointers.
+- An exit needs a delivery that no correction withdrew and, after a rewind, one accepted in the new entry. Carried unit results alone never exit.
+- A terminal workflow permits only [terminal maintenance](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#terminal-maintenance). Its remaining fences, pending effects, delegated writers and locks block managed claims only on intersecting resources. External writer batches are refused whole, whatever their paths, while such a control or open integration debt remains. A nonterminal workflow blocks child grants for the checkout ([inventory](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#inventory-and-grants)).
 - Runtime-evidence Git membership is reused only inside an explicit bounded pass: `check_knowledge_targets.evidence_membership_pass()` opens a context-local pass keyed by resolved root and workflow; nested entries share it and the outermost exit discards it. The first membership query for a key primes the pass with one `git ls-files` under the runtime prefix and one batched `git check-ignore --stdin`; a ref absent at priming gets one live `check-ignore -q`, memoized for the rest of the pass. Outside a pass every `ignored_runtime_ref` call stays live. Inside a pass, membership is the state Git reported at the pass's first query for that key; the filesystem check (`optional_regular_path`) and `closed()` content/lineage verification are never cached. Inline binding/control-file checks in `knowledge_lifecycle.current_binding` and `knowledge_recovery_control.control_ref` stay live per call.
 
 - Every profile with a bound schedule refuses unscheduled pending PRE dispatches before baseline capture at prepare/arm and again at claim. Reserve retry IDs before approval; IMPLEMENTATION/REMEDIATION and existing no-schedule semantics remain. Reservations never increase slot/attempt limits.
@@ -41,7 +45,15 @@ Keep bounded core work progressing or return an honest BLOCKED outcome without f
 
 CAS and immutable observations prevent an admission error from being mistaken for proof that execution never began. A rejected return is retired as non-delivery and any rerun is a new occurrence within the work budget, rather than a repair in place, so no new execution evidence is manufactured.
 
+Main declares the failure scope because only a reader of the failed report can judge cause. The host proves identity and membership, so an inferred or blanket scope cannot rerun fresh work.
+
 ## Known pitfalls
+
+Staging admits work twice: the logical schedule answers for the work, then the physical retry rule still vetoes. A stage that logical staging allows again can therefore be refused as a retry; check both before planning a repair.
+
+Never read an empty or partly approved scope as "no unit limit"; falling back to the role scope once let a read-only unit write a sibling's files.
+
+A named PRE ledger in `dispatch_return` only selects the next unit. It proves no result without the accepted boundary and its sealed observation; default PRE history needs neither.
 
 Quiesce workflows and launchers before authorized replacement. BLOCKED does not settle work. Locked bootstrap refuses control drift; a partial retry snapshot prevents ordinary fallback on the same ID.
 
@@ -59,7 +71,9 @@ Install compatible readers and writers together. Restart OMP at a settled fronti
 - `knowledge_operations.py` and `knowledge_snapshot.py`: host operations, attempt history, approval publication, linked roots and CAS integration.
 - `knowledge_worktree.py`, `knowledge_bootstrap.py`, `knowledge_recovery_control.py`, `knowledge_indexed_hold.py`: workflow markers, bootstrap, recovery and indexed holds.
 - `knowledge_core.py`, `knowledge_recovery.py`, `knowledge_transition.py`, `knowledge_transition_history.py`: retry, refusal, settlement and historical validation.
-- `knowledge-core-task-guard.mjs`: lazy identity, isolation and native replay.
+- `knowledge_projection.py`: publication log and fold, `effective_works`, `corrected_records`, `transition_seqs`; `knowledge_core.effective_work` and `reopened_work` supply the verified facts.
+- Named PRE units: `knowledge_execution_units.py` (`pre_unit_fields`, `verify_pre_rows`, `pre_sealed`, `pre_exit_proof`).
+- `knowledge-core-task-guard.mjs`: lazy identity, isolation, native replay and `checkpointCommand`.
 - `knowledge-scope-guard.mjs`: external writer `TARGETS:` declarations, batch admission, child pinning and checkout conflicts.
 - `tester_stage.py`: tester open/close and cycle-token validation.
 - `knowledge_lifecycle.py`: admission, start, terminal and veto verification.
@@ -78,6 +92,10 @@ Installed acceptance, restart and profile activation are separate work. R0 is st
 Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/commit/3d12569c9918861fec68c4692475c36cda099a18): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
+
+- [Exact named PRE scope and exit, dated revision retries, current-entry exits and nested runtime operands](../../plans/2026-12-22-review-remediation/).
+
+- [Effective work, declared failure scope, named PRE identity and main checkpoint commands](../../plans/2026-12-22-host-python-phase2-ci/).
 
 - [Per-work attempt budgets, effective projection, integration debt and terminal maintenance](../../plans/2026-12-20-sessionless-phase2/).
 

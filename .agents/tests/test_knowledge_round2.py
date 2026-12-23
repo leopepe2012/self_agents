@@ -34,6 +34,8 @@ from check_knowledge_targets import (  # noqa: E402
 )
 from knowledge_activation import bind_checked, plan_check  # noqa: E402
 from knowledge_bootstrap import canonical_bytes, fragment  # noqa: E402
+from knowledge_projection import envelope as projection_envelope  # noqa: E402
+from inventory_cr010_vectors import valid_attempt  # noqa: E402
 import knowledge_activation as activation  # noqa: E402
 import knowledge_bootstrap as bootstrap  # noqa: E402
 import knowledge_core as core  # noqa: E402
@@ -1066,6 +1068,7 @@ class InventoryAuditBoundaryTests(unittest.TestCase):
         execution = state.setdefault("execution", {})
         if not isinstance(execution.get("project_knowledge"), dict):
             execution["project_knowledge"] = {}
+        execution["project_knowledge"].update(projection_envelope(5))
         return state
 
     def _write_state(self, root, workflow, state, workflow_name="wf_feature_development"):
@@ -1115,17 +1118,13 @@ class InventoryAuditBoundaryTests(unittest.TestCase):
         # Unmatched claim and outstanding attempt.
         workflow = "wf-attempt-controls"
         state = self._template()
-        aid = "a" * 64
-        attempt = self._pointer(root, workflow, "attempt.json", {
-            "workflow_id": workflow, "attempt_id": aid, "status": "open"})
+        aid, attempt = valid_attempt(self._pointer, root, workflow, "open")
         state["execution"]["project_knowledge"]["attempts"] = {aid: attempt}
         self._write_state(root, workflow, state)
         # Interruption cleanup pending with its original claim record.
         workflow = "wf-interruption"
         state = self._template()
-        attempt = self._pointer(root, workflow, "attempt.json", {
-            "workflow_id": workflow, "attempt_id": aid, "status": "interrupted",
-            "outcome": "interrupted"})
+        aid, attempt = valid_attempt(self._pointer, root, workflow, "interrupted")
         claim_request = {"workflow_id": workflow, "operation_id": f"{workflow}:claim-1",
                          "action": "claim", "expected_revision": "a" * 64, "payload": {}}
         claim = self._pointer(root, workflow, "claim.json", {
@@ -1573,6 +1572,71 @@ class SessionlessSuccessorTests(unittest.TestCase):
                          "the creator phase must be rebuilt even when the target had no use")
         self.assertEqual(self.state(fx)["current_state"], first["phase"])
         self.assertEqual(self.ledger(fx)[:len(publications)], publications)
+
+
+class CorrectedDeliveryMembershipTests(unittest.TestCase):
+    """VP-003: a correction withdraws only deliveries bound to it; later independent uses do not bind."""
+
+    def corrected(self, *, a_accepts_sealed):
+        import knowledge_projection as projection
+        store, item = {}, {}
+        def put(value):
+            raw = canonical_bytes(value)
+            ref = "fixture/" + hashlib.sha256(raw).hexdigest() + ".json"
+            store[ref] = value
+            return {"ref": ref, "sha256": hashlib.sha256(raw).hexdigest()}
+        log = projection.envelope(5)
+        sealer = put({"kind": "result", "body": "co-sealed evidence"})
+        decisions = []
+        # B seals the evidence first; A's whole delivery is published afterwards.
+        for name in ("b", "a"):
+            item[name] = put({"dispatch_id": name, "attempt_id": name, "slot_id": name,
+                              "state": "IMPLEMENTATION", "outcome": "accepted"})
+            accept = [{"kind": "boundary", "ref": item[name]}, {"kind": "return", "ref": put({"dispatch": name})}]
+            if name == "b":
+                projection.append(None, log, "fixture:arm-b", "0" * 64, "IMPLEMENTATION",
+                                  [{"kind": "boundary", "ref": item[name]}])
+                projection.append(None, log, "fixture:accept-b", "0" * 64, "IMPLEMENTATION",
+                                  accept + [{"kind": "ordinary_evidence", "ref": sealer}])
+            else:
+                if a_accepts_sealed:
+                    accept = accept + [{"kind": "ordinary_evidence", "ref": sealer}]
+                projection.append(None, log, "fixture:accept-a", "0" * 64, "IMPLEMENTATION", accept)
+            decisions.append({"kind": "decision", "ref": put({"dispatch": name})})
+        # A later independent reference to the sealed evidence, outside every delivery.
+        projection.append(None, log, "fixture:exit", "0" * 64, "TESTING",
+                          [decisions[0], {"kind": "evidence", "ref": sealer}])
+        resolution = {"outcome": "accepted"}
+        read = lambda ref: store.get(ref["ref"], resolution)
+        log["boundary_history"] = [item["a"], item["b"]]
+        records = [(store[item[name]["ref"]], {"outcome": "accepted", "boundary": item[name]})
+                   for name in ("a", "b")]
+        return projection, put, log, records, read
+
+    def correct(self, projection, put, log, records, read, *, stale_seqs):
+        sealed = put({"kind": "result", "body": "co-sealed evidence"})
+        head = projection.fold(log, read)["heads"][projection.head_key({"kind": "evidence", "ref": sealed})]
+        self.assertEqual(head["seq"], 2, "B's accepting publication dates the sealed evidence")
+        seq = len(log["publications"]) + 1
+        stale, _ = projection.cutoff(log, [sealed], head["seq"], seq)
+        self.assertEqual([row["publication_seq"] for row in stale], stale_seqs)
+        projection.append(None, log, "fixture:correct", "0" * 64, "IMPLEMENTATION", [{"kind": "successor", "ref": put({
+            "contract": projection.SUCCESSOR_CONTRACT, "kind": "invalidate",
+            "target": {"kind": "evidence", "ref": sealed},
+            "publication_seq": seq, "target_seq": head["seq"], "invalidated": [], "stale": stale})}])
+        return projection.corrected_records(log, records, read)
+
+    def test_an_independent_later_publication_does_not_bind_its_delivery(self):
+        projection, put, log, records, read = self.corrected(a_accepts_sealed=False)
+        self.assertEqual(self.correct(projection, put, log, records, read, stale_seqs=[4]), {1},
+                         "B sealed it; A's later delivery and the later reference do not bind A")
+        projection.fold(log, read)
+
+    def test_a_delivery_using_the_sealed_evidence_is_withdrawn(self):
+        projection, put, log, records, read = self.corrected(a_accepts_sealed=True)
+        self.assertEqual(self.correct(projection, put, log, records, read, stale_seqs=[3, 4]), {0, 1},
+                         "A's own later publication used the evidence stale, so A is withdrawn too")
+        projection.fold(log, read)
 
 
 class SessionlessResourceConflictTests(unittest.TestCase):

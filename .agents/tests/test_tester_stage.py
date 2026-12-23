@@ -344,12 +344,20 @@ class OpenTests(CoreStageFixture):
         self.assertNotIn("last_verdict", returned)
         self.assertEqual(state["metadata"]["updated_at"], self.now)
 
-        # DEC-003: only stage_clock, dispatch_return and metadata.updated_at differ from the input state.
+        # DEC-003: open appends exactly one publication; apart from it, only stage_clock,
+        # dispatch_return and metadata.updated_at differ from the input state.
+        old_k = before["execution"]["project_knowledge"]
+        new_k = state["execution"]["project_knowledge"]
+        self.assertEqual(new_k["publication_seq"], old_k["publication_seq"] + 1)
+        self.assertEqual(len(new_k["publications"]), len(old_k["publications"]) + 1)
+        self.assertEqual(new_k["publications"][:len(old_k["publications"])], old_k["publications"])
         expected, actual = copy.deepcopy(before), copy.deepcopy(state)
         for data in (expected, actual):
             data["metadata"].pop("updated_at", None)
             data.setdefault("execution", {}).pop("stage_clock", None)
             data["execution"].pop("dispatch_return", None)
+            data["execution"]["project_knowledge"].pop("publication_seq")
+            data["execution"]["project_knowledge"].pop("publications")
         self.assertEqual(actual, expected)
 
         envelope = json.loads(self.envelope_path.read_text(encoding="utf-8"))
@@ -1107,6 +1115,40 @@ class ActiveV6OwnershipTests(StageFixture):
         self.assertNotRegex(result.stdout, r'"(?:passed|accepted|tests_passed)"')
 
 
+class PreCloseTokenSpellingTests(CoreStageFixture):
+    """PRE-O-017 / VP-011: the host PRE close accepts every current scalar spelling."""
+
+    CAPTURE = "pre_close_pre_implement_testing"
+
+    def close_with(self, spelling):
+        self.snapshot()
+        token = self.state["execution"]["dispatch_return"]["cycle_token"]
+        report = self.evidence / "pre-test-report.md"
+        line = f"  cycle_token: {token}\n".encode()
+        raw = report.read_bytes()
+        self.assertEqual(raw.count(line), 1, "fixture PRE report must carry the recorded cycle once")
+        report.write_bytes(raw.replace(line, f"  cycle_token: {spelling.format(token)}\n".encode()))
+        before = report.read_bytes()
+        result, output = self.run_stage("close")
+        return report, before, result, output
+
+    def test_pre_o_017_quoted_current_token_closes(self):
+        for spelling in ("{}", "'{}'", '"{}"', "{} # cycle", "'{}' # cycle", '"{}" # cycle'):
+            with self.subTest(spelling=spelling):
+                report, before, result, output = self.close_with(spelling)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(output["delivered"], output)
+                self.assertEqual(report.read_bytes(), before)
+
+    def test_pre_o_017_quoted_prior_or_malformed_token_never_closes(self):
+        for spelling in ('"prior-cycle"', '"{}', "{} junk"):
+            with self.subTest(spelling=spelling):
+                report, before, result, output = self.close_with(spelling)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse(output["delivered"], output)
+                self.assertEqual(report.read_bytes(), before)
+
+
 class HostBoundaryTests(CoreStageFixture):
     CAPTURE = "pre_open_testing"
 
@@ -1407,6 +1449,8 @@ class PreUnitVectorTests(CoreStageFixture):
     UNIT_FIELD = "pre_unit"
     AGGREGATE_FIELD = "pre_aggregate"
     TEST_FILE = ".agents/tests/p2_pre_unit_t.py"
+    # The one approved tester path: `deliver` dispatches it, so a delivered unit must declare exactly it.
+    DELIVERY_SCOPE = "tests/test_refund.py"
     FIXTURE_FILE = ".agents/tests/fixtures/p2_pre_unit_f.txt"
     OTHER_FILE = ".agents/tests/fixtures/p2_pre_unit_other.txt"
 
@@ -1677,7 +1721,7 @@ class PreUnitVectorTests(CoreStageFixture):
         self.write_input(self.TEST_FILE, "# unit U1 test\n")
         self.write_input(self.FIXTURE_FILE, "fixture v1\n")
         self.install_units([
-            self.unit("U1", ["PRE-O-001"], inputs=[self.TEST_FILE, self.FIXTURE_FILE], scope=[self.TEST_FILE]),
+            self.unit("U1", ["PRE-O-001"], inputs=[self.TEST_FILE, self.FIXTURE_FILE], scope=[self.DELIVERY_SCOPE]),
             self.unit("U2", ["PRE-O-002"], inputs=[self.OTHER_FILE])])
         closed = self.dispatched_close("U1")
         observation = closed["observation"]
@@ -1700,7 +1744,7 @@ class PreUnitVectorTests(CoreStageFixture):
         return closed
 
     def test_p2_v014_unit_without_declared_inputs_is_stale_after_any_later_write(self):
-        self.install_units([self.unit("U1", ["PRE-O-001"], inputs=None, scope=[self.TEST_FILE]),
+        self.install_units([self.unit("U1", ["PRE-O-001"], inputs=None, scope=[self.DELIVERY_SCOPE]),
                             self.unit("U2", ["PRE-O-002"], inputs=[self.OTHER_FILE])])
         self.dispatched_close("U1")
         self.write_input("docs/p2-any-later-write.txt", "written after the observation\n")
@@ -1708,7 +1752,7 @@ class PreUnitVectorTests(CoreStageFixture):
 
     def test_p2_v014_recorded_skip_is_not_a_pass_and_the_aggregate_has_one_fresh_result_per_vector(self):
         self.write_input(self.TEST_FILE, "# unit U1 test\n")
-        self.install_units([self.unit("U1", ["PRE-O-001"], inputs=[self.TEST_FILE], scope=[self.TEST_FILE]),
+        self.install_units([self.unit("U1", ["PRE-O-001"], inputs=[self.TEST_FILE], scope=[self.DELIVERY_SCOPE]),
                             self.unit("U2", ["PRE-O-002"], required=False)])
         token = self.open_unit()["cycle_token"]
         pointer = self.decision()
@@ -1731,7 +1775,7 @@ class PreUnitVectorTests(CoreStageFixture):
 
     def test_p2_v014_required_unit_without_a_result_keeps_the_aggregate_incomplete(self):
         self.write_input(self.TEST_FILE, "# unit U1 test\n")
-        self.install_units([self.unit("U1", ["PRE-O-001"], inputs=[self.TEST_FILE], scope=[self.TEST_FILE]),
+        self.install_units([self.unit("U1", ["PRE-O-001"], inputs=[self.TEST_FILE], scope=[self.DELIVERY_SCOPE]),
                             self.unit("U2", ["PRE-O-002"], inputs=[self.OTHER_FILE])])
         aggregate = self.surface(self.close_unit(), self.AGGREGATE_FIELD, "PRE aggregate")
         self.assertEqual(aggregate["vector_ids"], ["PRE-O-001", "PRE-O-002"])

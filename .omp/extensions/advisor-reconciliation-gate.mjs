@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { attachedCoreRoot, createCoreTaskGuard, workflowIds } from '../../.agents/scripts/knowledge-core-task-guard.mjs';
@@ -20,7 +20,11 @@ const toolResult=(details,isError=false)=>({details,content:[{type:'text',text:J
 
 function openChannel(root) {
   const capability=randomBytes(32).toString('hex');
-  const child=spawn('python',['-u',script,'--host-server'],{cwd:root,windowsHide:true,stdio:['pipe','pipe','ignore']});
+  // The WindowsApps alias re-launches the interpreter as a child, so getppid() would name the alias, not OMP.
+  const python=process.platform==='win32'
+    ? execFileSync('python',['-c','import sys;print(sys._base_executable)'],{encoding:'utf8',windowsHide:true}).trim()
+    : 'python';
+  const child=spawn(python,['-u',script,'--host-server'],{cwd:root,windowsHide:true,stdio:['pipe','pipe','ignore']});
   const queue=[];
   const exited=new Promise(resolve=>child.once('close',resolve));
   let closed=false;

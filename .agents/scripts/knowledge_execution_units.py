@@ -545,7 +545,8 @@ def post_unit_revision(root, state, previous_ref, previous_plan_ref, old_intent,
     if not prefix or exit_value.get("resolution") != k["boundary_history"][len(prefix)-1]:
         reject("Post-unit revision aggregate uses a different resolution frontier")
     aggregate_proof = aggregate(root,{**state,"history":history[:exit_index],"current_state":"IMPLEMENTATION"},
-                                old_plan,prefix,previous_ref["sha256"],historical=True)
+                                old_plan,prefix,previous_ref["sha256"],historical=True,
+                                before=_exit_frontier(k,history,exit_index))
     if not aggregate_proof or exit_value.get("execution_unit_aggregate") != aggregate_proof:
         reject("Post-unit revision implementation aggregate differs from retained evidence")
     if not historical:
@@ -761,7 +762,7 @@ def slot_arguments(boundary):
     if "execution_unit_id" not in boundary:
         if BOUNDARY_FIELDS.intersection(boundary):
             reject("Partial execution unit boundary identity")
-        return {}
+        return {"pre_unit_id": boundary["pre_unit"]["unit_id"]} if "pre_unit" in boundary else {}
     if boundary.get("slot_version") != 2:
         reject("Explicit unit boundary requires slot version 2")
     return {"execution_unit_id": boundary["execution_unit_id"], "role": boundary["role"]}
@@ -961,11 +962,23 @@ def implementation_entry(state):
                  and item["from_state"] not in ("IMPLEMENTATION", "BLOCKED")), None)
 
 
+def _exit_frontier(k, history, index):
+    """Publication sequence of the ordinary transition at history position `index`; 0 when undated."""
+    from knowledge_projection import transition_seqs
+    return transition_seqs(k, history[:index + 1]).get(history[index]["sequence"], 0)
+
+
 def post_repair_entry(state):
     entry = implementation_entry(state)
     if entry and entry["from_state"] == "TESTING" and entry.get("event") == "production_failure":
         return entry
     return None
+
+
+def carries_unstaged(plan):
+    """Whether units may keep a completion across a rewind: no schedule and no declared shared owner."""
+    return not plan.get("unit_staging_candidate") and not any(
+        unit.get("handover_paths") for unit in by_id(plan).values())
 
 
 def repair_intent_eligible(plan):
@@ -1082,7 +1095,8 @@ def _repair_proof(root,state,plan,records,intent_digest,*,historical):
     if not original or exit_value.get("resolution")!=k["boundary_history"][len(original)-1]:
         reject("Logical POST repair aggregate uses a different resolution frontier")
     prior_state={**state,"history":history[:exit_index],"current_state":"IMPLEMENTATION"}
-    proof=aggregate(root,prior_state,plan,original,intent_digest,historical=True)
+    proof=aggregate(root,prior_state,plan,original,intent_digest,historical=True,
+                    before=_exit_frontier(k,history,exit_index))
     if (not proof or proof!=exit_value.get("execution_unit_aggregate")
             or not proof.get("knowledge_writer_receipt")):
         reject("Logical POST repair aggregate differs from retained writer proof")
@@ -1268,24 +1282,26 @@ def dependency_closure(units, ids):
 
 
 def completion_record(state, plan, records, intent_digest, uid):
-    """Select current evidence, or a prior completion on an actual POST repair entry.
+    """Select current evidence, or a prior completion on an actual POST repair or rewind entry.
 
     Disjoint units under the same intent and mapping may carry on the unstaged or explicitly
-    enabled debt-free staged POST route; a shared owner never carries. Any new attempt shadows
-    the prior completion, even if unsuccessful. This is evidence reuse, not retry or stage authority.
+    enabled debt-free staged POST route, and on an unstaged `successor-rewind`; a shared owner never
+    carries. Any new attempt shadows the prior completion, even if unsuccessful. This is evidence
+    reuse, not retry or stage authority: `satisfied_receipts` still requires the effective head.
     The work identity is stable across stage entries, so records of this work are split by
     `entry_sequence`: only those of the current entry select directly; earlier ones carry
-    solely under the POST repair rules above.
+    solely under the rules above.
     """
     from knowledge_core import logical_slot
     unit=by_id(plan)[uid]
     slot=logical_slot(state,intent_digest,execution_unit_id=uid,role=unit["role"])
-    entry=implementation_entry(state)["sequence"]
+    opened=implementation_entry(state)
+    entry=opened["sequence"]
     work=[(b,e) for b,e in records if b["slot_id"]==slot]
     matches=[(b,e) for b,e in work if b["entry_sequence"]>=entry]
-    staged=bool(plan.get("unit_staging_candidate"))
-    if (not matches and post_repair_entry(state)
-            and (not staged or staged_repair_enabled(plan)) and not handover_hops(plan)):
+    if not matches and (carries_unstaged(plan) if opened.get("successor") else
+            post_repair_entry(state) and not handover_hops(plan)
+            and (not plan.get("unit_staging_candidate") or staged_repair_enabled(plan))):
         matches=[(b,e) for b,e in work
                  if b.get("intent_digest")==intent_digest
                  and type(b.get("entry_sequence")) is int and 1<=b["entry_sequence"]<entry]
@@ -1337,12 +1353,19 @@ def verify_unit_edits(root, state, boundary, receipt, actual, records, *, histor
 
 
 def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, historical=False,
-                       target_unit=None, active_boundary=None):
-    """Resolve mandatory/dependency closure from committed immutable results only."""
-    from knowledge_core import pointer
+                       target_unit=None, active_boundary=None, before=None):
+    """Resolve mandatory/dependency closure from committed immutable results only.
+
+    A head that a declared failure scope or a correction withdrew satisfies nothing until it is
+    replaced. `before` is the publication frontier of a replayed exit; a replayed dispatch reads its own.
+    """
+    from knowledge_core import effective_work, pointer, verify_corrections
     from knowledge_result_lineage import committed_pointer, committed_payload
     units=by_id(plan)
     wanted=dependency_closure(units,ids)
+    if wanted:
+        # The shortcut below relies on the absence of a correction, so the log is verified first.
+        verify_corrections(root, state)
     workflow = state["workflow_id"]
     schedule = None
     if plan.get("unit_staging_candidate"):
@@ -1351,9 +1374,21 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
     result = {}
     selected = {}
     repair_proofs = {}
+    works = None
+    k = (state.get("execution") or {}).get("project_knowledge") or {}
+    if wanted and (post_repair_entry(state) or any(
+            fact["kind"] == "successor" for group in k.get("publications") or [] for fact in group["facts"])):
+        if historical and before is None and active_boundary is not None:
+            from knowledge_projection import publication_frontier
+            before = publication_frontier(k, active_boundary["dispatch"])
+        works = effective_work(root, state, records, before=before)
     for uid in sorted(wanted):
         unit = units[uid]
         b,e=completion_record(state,plan,records,intent_digest,uid)
+        if works is not None:
+            head = works[b["slot_id"]]["head"]
+            if head is None or records[head][0]["dispatch_id"] != b["dispatch_id"]:
+                reject("Required execution unit is not satisfied: "+uid)
         selected[uid]=b
         if (b.get("execution_unit_id") != uid or b.get("intent_digest") != intent_digest
                 or b.get("execution_unit_projection_digest") != plan["execution_unit_projection"]["units_digest"]
@@ -1441,6 +1476,9 @@ def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, 
             reject("Shared implementation path requires its approved implementation owner")
         if "execution_unit_id" in dispatch:
             reject("Explicit dispatch unit has no approved implementation mapping")
+        if state["current_state"] == PRE_UNIT_STATE and dispatch.get("agent") == "tester":
+            return pre_unit_fields(root, state, scope, records, intent_digest, retained=active_boundary,
+                                   historical=historical, remediation_paths=remediation_paths)
         return {}
     uid = dispatch.get("execution_unit_id")
     if not isinstance(uid, str) or uid not in units:
@@ -1485,16 +1523,21 @@ def verify_boundary(root, state, plan, dispatch, boundary, records, *, historica
                                active_boundary=None if live else boundary,
                                armed_before=boundary.get("unit_before") if live else None,
                                remediation_paths=_remediation_paths(root, state, plan, boundary, historical))
-    if {k: boundary[k] for k in BOUNDARY_FIELDS if k in boundary} != expected:
+    if {k: boundary[k] for k in (*BOUNDARY_FIELDS, "pre_unit") if k in boundary} != expected:
         reject("Boundary differs from approved execution unit identity or dependencies")
 
 
 def _remediation_paths(root, state, plan, boundary, historical):
-    """Bound receipt-path union of a unit boundary narrower than its unit, else None.
+    """Bound receipt-path union of a unit or named PRE boundary narrower than its unit, else None.
 
     Claim, resolution and historical replay read the committed, validated remediation arm
     of this exact boundary; any other narrowed boundary keeps the full-unit refusal.
     """
+    if "pre_unit" in boundary:
+        if boundary.get("allowed_paths") == _pre_scope(boundary["pre_unit"], state["approval"]):
+            return None
+        from knowledge_operations import remediation_scope
+        return remediation_scope(root, state, boundary, historical=historical)
     uid = boundary.get("execution_unit_id")
     unit = by_id(plan).get(uid) if isinstance(uid, str) else None
     if state["current_state"] != "IMPLEMENTATION" or unit is None or boundary.get("allowed_paths") == unit["paths"]:
@@ -1641,12 +1684,22 @@ def partial_unit_frontier(root,state):
             "revision_authorized":False,"transition_authorized":False}
 
 
-def aggregate(root, state, plan, records, intent_digest, *, historical=False):
+def aggregate(root, state, plan, records, intent_digest, *, historical=False, before=None):
     units = by_id(plan)
     if not units:
         return None
     required = [uid for uid, unit in units.items() if unit["required"]]
-    evidence = satisfied_receipts(root, state, plan, records, intent_digest, required, historical=historical)
+    evidence = satisfied_receipts(root, state, plan, records, intent_digest, required, historical=historical,
+                                  before=before)
+    entry = implementation_entry(state)
+    if entry.get("successor"):
+        # Carried results alone never exit: a required unit, or the optional one the correction withdrew,
+        # is delivered in this entry. Only a withdrawn result can have been delivered twice.
+        accepted = [(b["execution_unit_id"], b["entry_sequence"] >= entry["sequence"]) for b, e in records
+                    if b.get("execution_unit_id") and e["outcome"] == "accepted"]
+        earlier = {uid for uid, current in accepted if not current}
+        if not any(current and (uid in evidence or uid in earlier) for uid, current in accepted):
+            reject("Implementation exit after a correction requires a current unit delivery")
     proof = {"projection_digest": plan["execution_unit_projection"]["units_digest"],
              "intent_digest": intent_digest, "unit_receipts": evidence}
     if plan.get("unit_staging_candidate"):
@@ -1676,10 +1729,14 @@ def aggregate(root, state, plan, records, intent_digest, *, historical=False):
 # --- PRE units: (PRE_IMPLEMENT_TESTING, tester), separate from implementation units ---
 # The PRE execution plan pins an ordered ``pre_units`` list. The ledger lives in
 # ``execution.dispatch_return.pre_units`` and records one observation per closed
-# occurrence; freshness is always recomputed on the current checkout.
+# occurrence; freshness is always recomputed on the current checkout. In core
+# delivery that ledger only selects the next unit: heads come from accepted named
+# boundaries, their sealed close observation and the pre-arm fingerprints each
+# boundary pins, so a replay never reads today's files.
 PRE_UNIT_STATE = "PRE_IMPLEMENT_TESTING"
 PRE_UNIT_FIELDS = frozenset({"unit_id", "vector_ids", "selector", "test_write_scope", "required"})
 PRE_UNIT_OPTIONAL = frozenset({"inputs"})
+PRE_OBSERVATION_CONTRACT = "knowledge-pre-unit-observation/v1"
 # Control and Git metadata never belong to a unit's observable inputs.
 PRE_EXCLUDED = frozenset({".git", ".agents/orchestration/runtime"})
 _GLOB = re.compile(r"[*?\[]")
@@ -1819,6 +1876,60 @@ def pre_ledger(units, prior):
     return {"units_digest": digest, "results": {}, "skipped": []}
 
 
+def withdrawn_heads(root, state):
+    """Head keys a verified correction withdrew, with its publication; none without a publication log."""
+    from knowledge_core import verified_view
+    view = verified_view(root, state, historical=True)
+    return view["invalidated"] if view else {}
+
+
+def _pre_exit_skips(root, state, units, records):
+    """Skip rows of the latest PRE exit, verified at its own frontier; none once the declaration changed."""
+    from knowledge_core import pointer
+    from knowledge_projection import transition_seqs
+    digest = canonical_digest(units)
+    last = next((b for b, _ in reversed(records) if b["state"] == PRE_UNIT_STATE), {})
+    if (last.get("pre_unit") or {}).get("units_digest") != digest:
+        return []
+    history, k = state["history"], state["execution"]["project_knowledge"]
+    index = next((i for i in reversed(range(len(history)))
+                  if (history[i]["from_state"], history[i]["event"]) == (PRE_UNIT_STATE, "baseline_ready")), None)
+    if index is None:
+        return []
+    position = sum(bool(entry.get("ordinary_decision")) for entry in history[:index])
+    refs = k.get("transition_provenance") or []
+    provenance = (pointer(root, state["workflow_id"], refs[position], historical=True)
+                  if position < len(refs) else {})
+    if provenance.get("entry") != history[index]:
+        reject("Retained PRE exit differs from its transition provenance")
+    value = provenance.get("pre_unit_aggregate")
+    if value is None or value["units_digest"] != digest:
+        return []
+    prefix = [row for row in records if row[0]["entry_sequence"] <= index]
+    verify_pre_rows(root, {**state, "history": history[:index], "current_state": PRE_UNIT_STATE,
+                           "approval": prefix[-1][0]["approval_snapshot"]}, value, prefix,
+                    before=transition_seqs(k, history).get(history[index]["sequence"], 0), complete=True)
+    return [{"unit_id": unit["unit_id"], "vector_ids": unit["vector_ids"], "decision_ref": row["skip"]}
+            for unit, row in zip(units, value["observations"]) if row["skip"] is not None]
+
+
+def _pre_skip_ledger(root, state, units, prior, records):
+    """The unit ledger with its effective skips only.
+
+    Opening TESTING replaces the live ledger; its skips then come from the retained PRE exit. A skip
+    whose decision a correction withdrew counts in neither.
+    """
+    ledger = pre_ledger(units, prior)
+    if not isinstance(prior, dict):
+        ledger["skipped"] = _pre_exit_skips(root, state, units, records)
+    if ledger["skipped"]:
+        from knowledge_projection import head_key
+        withdrawn = withdrawn_heads(root, state)
+        ledger["skipped"] = [row for row in ledger["skipped"]
+                             if head_key({"kind": "evidence", "ref": row["decision_ref"]}) not in withdrawn]
+    return ledger
+
+
 def pre_work_id(workflow, unit_id):
     return [workflow, "tester", PRE_UNIT_STATE, unit_id]
 
@@ -1837,12 +1948,16 @@ def pre_next_unit(root, units, ledger):
     return None
 
 
-def pre_dispatch(workflow, unit, ledger):
-    """Identity of the next occurrence; an unclosed retry keeps the same occurrence."""
+def pre_dispatch(workflow, unit, ledger, occurrence=None):
+    """Identity of the next occurrence; an unclosed retry keeps the same occurrence.
+
+    `occurrence` is the one derived from core records; without them the ledger decides.
+    """
     work = pre_work_id(workflow, unit["unit_id"])
     result = ledger["results"].get(unit["unit_id"])
-    return {"unit_id": unit["unit_id"], "work_id": work,
-            "occurrence_id": [work, result["occurrence"] + 1 if result else 1]}
+    if occurrence is None:
+        occurrence = result["occurrence"] + 1 if result else 1
+    return {"unit_id": unit["unit_id"], "work_id": work, "occurrence_id": [work, occurrence]}
 
 
 def pre_aggregate(root, units, ledger):
@@ -1882,9 +1997,256 @@ def require_pre_aggregate(root, state):
     if errors:
         raise CheckError("pre_aggregate_incomplete", "; ".join(errors))
     returned = state["execution"].get("dispatch_return") or {}
-    value = pre_aggregate(root, units, pre_ledger(units, returned.get("pre_units")))
+    ledger, _ = pre_effective(root, state, units, returned.get("pre_units"))
+    value = pre_aggregate(root, units, ledger)
     missing = [vector for vector in value["vector_ids"] if len(value["results"].get(vector, [])) != 1]
     if missing:
         raise CheckError("pre_aggregate_incomplete",
                          "PRE aggregate lacks exactly one fresh result for: " + ", ".join(missing))
+    return value
+
+
+# --- Named PRE units in core delivery (contract effective-work) ---
+
+
+def _pre_unit(value):
+    return next(unit for unit in value["units"] if unit["unit_id"] == value["unit_id"])
+
+
+def _reject_pre_scope(value, detail=""):
+    reject("Named PRE dispatch scope must equal the approved write scope of unit " + value["unit_id"] + detail)
+
+
+def _pre_scope(value, approval):
+    """Write paths the dispatched unit declares, `[]` included; its dispatch must name exactly these.
+
+    A declaration outside the tester approval is refused whole, never reduced to its approved part.
+    """
+    approved = {path for key in ("approved_verification_scope", "approved_remediation_verification_scope")
+                for path in approval.get(key) or []}
+    declared = sorted(_pre_unit(value)["test_write_scope"])
+    foreign = [path for path in declared if path not in approved]
+    if foreign:
+        _reject_pre_scope(value, "; it declares unapproved paths: " + ", ".join(foreign))
+    return declared
+
+
+def seal_pre_unit(root, workflow, active, boundary, observation):
+    """Retain the first post-integration observation of one armed named unit; returns its pointer."""
+    from knowledge_provenance import store
+    return store(root, workflow, "pre-unit-observation", _pre_seal(workflow, active, boundary, observation))
+
+
+def _pre_seal(workflow, active, boundary, observation):
+    unit = boundary["pre_unit"]
+    return {"contract": PRE_OBSERVATION_CONTRACT, "workflow_id": workflow, "boundary": active,
+            "cycle_token": boundary["tester_cycle_token"], "unit_id": unit["unit_id"],
+            "occurrence": unit["occurrence"], "units_digest": unit["units_digest"],
+            "vector_ids": _pre_unit(unit)["vector_ids"], "observation": observation}
+
+
+def pre_sealed(root, workflow, active, boundary, receipt):
+    """Observation an accepted named delivery pins; anything else is no head."""
+    from knowledge_core import pointer
+    value = pointer(root, workflow, receipt.get("pre_unit_observation"), historical=True)
+    observation = value.get("observation")
+    if (not isinstance(observation, dict) or set(observation) != {"checkout_oid", "inputs_sha256", "publication_seq"}
+            or value != _pre_seal(workflow, active, boundary, observation)):
+        reject("Accepted named PRE result lacks its exact sealed close observation")
+    return value
+
+
+def _pre_wrote(root, workflow, k, boundary, resolution):
+    """Whether one closed attempt is proven to have written: its verified delta or its integration receipt."""
+    from knowledge_core import pointer
+    from knowledge_result_lineage import committed_pointer
+    if resolution.get("return") is not None:
+        ref = committed_pointer(root, workflow, boundary, resolution, "diagnostic", historical=True)
+        if pointer(root, workflow, ref, historical=True).get("actual_changed_paths"):
+            return True
+    ref = (k.get("attempts") or {}).get(boundary.get("attempt_id"))
+    receipt = pointer(root, workflow, ref, historical=True).get("receipt") if ref else None
+    return bool(receipt and pointer(root, workflow, receipt, historical=True).get("paths"))
+
+
+def _pre_slot(state, unit):
+    from knowledge_core import logical_slot
+    return logical_slot(state, None, pre_unit_id=unit["unit_id"])
+
+
+def _pre_heads(root, state, units, records, before=None):
+    """Effective accepted result per unit: its sealed pointer and record, and whether PRE wrote after it."""
+    from knowledge_core import effective_work, pointer
+    workflow, k = state["workflow_id"], state["execution"]["project_knowledge"]
+    works = effective_work(root, state, records, before=before)
+    heads = {}
+    for unit in units:
+        index = works.get(_pre_slot(state, unit), {}).get("head")
+        if index is None:
+            continue
+        boundary, resolution = records[index]
+        receipt = pointer(root, workflow, resolution["receipt"], historical=True)
+        value = pre_sealed(root, workflow, resolution["boundary"], boundary, receipt)
+        # Without declared inputs any later PRE write stales the result, even if the bytes came back.
+        written = unit.get("inputs") is None and any(
+            b["state"] == PRE_UNIT_STATE and _pre_wrote(root, workflow, k, b, e) for b, e in records[index + 1:])
+        heads[unit["unit_id"]] = {"sealed": receipt["pre_unit_observation"], "value": value, "written": written}
+    return heads
+
+
+def _pre_settled(row, head, digest):
+    """Skipped, or fresh: same declaration, no later write and the fingerprint its close sealed."""
+    return row["skip"] is not None or (
+        head is not None and not head["written"] and head["value"]["units_digest"] == digest
+        and head["value"]["observation"]["inputs_sha256"] == row["inputs_sha256"])
+
+
+def _pre_occurrence(state, unit, records):
+    from knowledge_projection import opens_occurrence
+    slot = _pre_slot(state, unit)
+    prior = [(b, e) for b, e in records if b["slot_id"] == slot]
+    if not prior:
+        return 1
+    boundary, resolution = prior[-1]
+    visited = [entry["to_state"] for entry in state["history"][boundary["entry_sequence"]:]]
+    return boundary["pre_unit"]["occurrence"] + opens_occurrence(
+        PRE_UNIT_STATE, resolution["outcome"] == "accepted", visited)
+
+
+def _pre_observe(root, state, units, records, skips, *, complete=False):
+    """Host-computed rows on this checkout, up to the first open unit or over every unit."""
+    digest = canonical_digest(units)
+    heads = _pre_heads(root, state, units, records)
+    decisions = {row["unit_id"]: row["decision_ref"] for row in skips}
+    rows = []
+    for unit in units:
+        head, skip = heads.get(unit["unit_id"]), decisions.get(unit["unit_id"])
+        rows.append({"unit_id": unit["unit_id"], "result": (head or {}).get("sealed"), "skip": skip,
+                     "inputs_sha256": None if skip else pre_inputs_sha256(root, unit.get("inputs"))})
+        if not complete and not _pre_settled(rows[-1], head, digest):
+            break
+    return {"units": units, "units_digest": digest, "observations": rows}
+
+
+def verify_pre_rows(root, state, value, records, *, before=None, complete=False):
+    """Judge pinned observations against the sealed results of their own frontier, never today's files.
+
+    A dispatch covers the ordered prefix through the first unit without a fresh result or recorded
+    skip; a `complete` exit covers every unit and leaves none open. A skip decision withdrawn after
+    the frontier `before` still counts there but is never opened: its bytes may be quarantined.
+    """
+    from knowledge_core import pointer
+    from knowledge_projection import head_key
+    units, rows = value["units"], value["observations"]
+    if (canonical_digest(units) != value["units_digest"] or not rows
+            or [row["unit_id"] for row in rows] != [unit["unit_id"] for unit in units[:len(rows)]]):
+        reject("Named PRE observations differ from their unit declaration")
+    heads = _pre_heads(root, state, units, records, before)
+    withdrawn = withdrawn_heads(root, state) if any(row.get("skip") is not None for row in rows) else {}
+    settled = []
+    for unit, row in zip(units, rows):
+        head = heads.get(unit["unit_id"])
+        if (set(row) != {"unit_id", "result", "skip", "inputs_sha256"} or row["result"] != (head or {}).get("sealed")
+                or (row["skip"] is None) != isinstance(row["inputs_sha256"], str)
+                or (row["skip"] is not None and unit["required"])):
+            reject("Named PRE observation differs from its retained result or skip: " + unit["unit_id"])
+        if row["skip"] is not None:
+            correction = withdrawn.get(head_key({"kind": "evidence", "ref": row["skip"]}))
+            if correction is None:
+                pointer(root, state["workflow_id"], row["skip"], json=False, historical=True)
+            elif before is None or correction < before:
+                reject("Named PRE observation rests on a withdrawn skip decision: " + unit["unit_id"])
+        settled.append(_pre_settled(row, head, value["units_digest"]))
+    if complete:
+        if len(rows) != len(units) or not all(settled):
+            reject("Named PRE exit lacks a fresh result or recorded skip for every unit")
+        return
+    if not all(settled[:-1]) or rows[-1]["unit_id"] != value["unit_id"]:
+        reject("Named PRE dispatch must select the first missing or stale unit")
+    if settled[-1]:
+        raise CheckError("retry_predecessor_invalid", "PRE unit already has a fresh result or recorded skip: "
+                         + value["unit_id"])
+    if value["occurrence"] != _pre_occurrence(state, _pre_unit(value), records):
+        reject("Named PRE occurrence differs from its retained attempts")
+
+
+def pre_unit_fields(root, state, scope, records, intent_digest, *, retained=None, historical=False,
+                    remediation_paths=None):
+    """Named PRE identity of a tester dispatch with its pinned pre-arm observations; {} for a default PRE.
+
+    Arm and claim observe the live ledger and checkout. Settlement and replay pass the `retained`
+    boundary, because its own delta has changed the files since.
+    """
+    from knowledge_core import pointer
+    from knowledge_projection import publication_frontier
+    execution = state.get("execution") or {}
+    returned = execution.get("dispatch_return") or {}
+    value = before = None
+    if retained is not None:
+        value = retained.get("pre_unit")
+        before = publication_frontier(execution["project_knowledge"], retained["dispatch"]) if historical else None
+    elif isinstance(returned.get("pre_units"), dict):
+        from knowledge_stage_evidence import tester_plan
+        units, errors = pre_units(pointer(root, state["workflow_id"], tester_plan(root, state)))
+        if errors or units is None:
+            reject("Named PRE units changed after open: " + "; ".join(errors or ["pre_units removed"]))
+        if units:
+            value = _pre_observe(root, state, units, records,
+                                 _pre_skip_ledger(root, state, units, returned["pre_units"], records)["skipped"])
+            current = returned.get("pre_unit") or {}
+            value["unit_id"] = value["observations"][-1]["unit_id"]
+            value["occurrence"] = _pre_occurrence(state, _pre_unit(value), records)
+            if [current.get("unit_id"), (current.get("occurrence_id") or [None])[-1]] != [
+                    value["unit_id"], value["occurrence"]]:
+                reject("Opened PRE unit is no longer the next one; open the tester stage again")
+    # Another declaration under the same intent would relabel closed work as new work.
+    digest = None if value is None else value["units_digest"]
+    if any(b["state"] == PRE_UNIT_STATE and b.get("intent_digest") == intent_digest
+           and (b.get("pre_unit") or {}).get("units_digest") != digest for b, _ in records):
+        reject("Changing the PRE unit declaration requires an approved plan revision")
+    if value is None:
+        return {}
+    verify_pre_rows(root, state, value, records, before=before)
+    declared = _pre_scope(value, state["approval"])
+    # Only a verified nonempty receipt union inside the declaration may narrow it (design §4.4).
+    narrowed = remediation_paths is not None
+    if (not isinstance(scope, list) or sorted(scope) != (remediation_paths if narrowed else declared)
+            or (narrowed and not (remediation_paths and set(remediation_paths) <= set(declared)))):
+        _reject_pre_scope(value)
+    return {"pre_unit": value}
+
+
+def pre_effective(root, state, units, prior):
+    """The unit ledger with core results taken only from accepted named heads, and the next occurrences.
+
+    Without a named core boundary (a non-core stage, a default or a legacy PRE) its results are unchanged.
+    """
+    k = (state.get("execution") or {}).get("project_knowledge") or {}
+    records = []
+    if k.get("boundary_history"):
+        from knowledge_core import closed
+        records = closed(root, state["workflow_id"], k)
+    ledger = _pre_skip_ledger(root, state, units, prior, records)
+    if not any("pre_unit" in boundary for boundary, _ in records):
+        return ledger, {}
+    ledger["results"] = {
+        uid: {"occurrence": head["value"]["occurrence"], "vector_ids": head["value"]["vector_ids"],
+              "observation": head["value"]["observation"], "sealed": head["sealed"]}
+        for uid, head in _pre_heads(root, state, units, records).items()
+        if not head["written"] and head["value"]["units_digest"] == ledger["units_digest"]}
+    return ledger, {unit["unit_id"]: _pre_occurrence(state, unit, records) for unit in units}
+
+
+def pre_exit_proof(root, state):
+    """Retained aggregate of a named PRE exit; None when the closing dispatch named no unit."""
+    from knowledge_core import closed
+    k = state["execution"]["project_knowledge"]
+    records = closed(root, state["workflow_id"], k)
+    if not records or "pre_unit" not in records[-1][0]:
+        return None
+    units = records[-1][0]["pre_unit"]["units"]
+    skips = _pre_skip_ledger(root, state, units, state["execution"]["dispatch_return"].get("pre_units"),
+                             records)["skipped"]
+    value = _pre_observe(root, state, units, records, skips, complete=True)
+    verify_pre_rows(root, state, value, records, complete=True)
     return value

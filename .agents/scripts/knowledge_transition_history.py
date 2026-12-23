@@ -1,9 +1,11 @@
 """Staged ordinary transition provenance, without replay of today's workflow model."""
 from __future__ import annotations
 import copy
+import re
 
 from check_knowledge_targets import CheckError, canonical_digest
-from knowledge_core import pointer, ROLES, logical_slot
+from knowledge_core import pointer, ROLES, logical_slot, current_delivery, verify_corrections
+from knowledge_projection import transition_seqs
 from knowledge_provenance import store
 from workflow_definition import default_history_required
 
@@ -39,6 +41,8 @@ def provenance_value(state,result,request,audit):
         value["review_plan_check"]=audit["review_plan_check"]
     if audit.get("execution_unit_aggregate") is not None:
         value["execution_unit_aggregate"]=audit["execution_unit_aggregate"]
+    if audit.get("pre_unit_aggregate") is not None:
+        value["pre_unit_aggregate"]=audit["pre_unit_aggregate"]
     return value
 
 
@@ -77,6 +81,18 @@ def validate_decision(d, workflow, entry, *, strict, new_write=False):
                 or any(d.get(k) is not None for k in ("cancel_confirmation", "operational_blocker",
                     "admission_refusal", "recovery_resolution", "advisor_check", "advisor_concern_ids"))):
             reject("Advisor completion decision is exclusive to review_accepted completion")
+    if "failure_scope" in d:
+        scope=d["failure_scope"]
+        if (entry["from_state"],entry["event"],entry["to_state"])!=("TESTING","production_failure","IMPLEMENTATION"):
+            reject("Failure scope applies only to a production failure returning to IMPLEMENTATION")
+        if (not isinstance(scope,dict) or set(scope)!={"resolution","intent","projection_digest","unit_ids"}
+                or any(scope[key] not in d["evidence"] for key in ("resolution","intent"))
+                or not isinstance(scope["projection_digest"],str)
+                or not re.fullmatch(r"[0-9a-f]{64}",scope["projection_digest"])
+                or not isinstance(scope["unit_ids"],list) or not scope["unit_ids"]
+                or any(not isinstance(uid,str) for uid in scope["unit_ids"])
+                or scope["unit_ids"]!=sorted(set(scope["unit_ids"]))):
+            reject("Failure scope requires cited resolution and intent, the projection digest and sorted distinct unit IDs")
     if new_write and "completion" in d:
         reject("completion belongs to the transition request, not the ordinary decision")
     if entry["to_state"]!="PLAN_REVIEW":
@@ -197,6 +213,85 @@ def verify_entry(root,state,i,ref,*,strict,historical,new_write=False,retained=N
     return d,v
 
 
+def verify_failure_scope(root,state,i,decision,resolution,intent,plan):
+    """Direct repair scope of the production failure at history position `i` (contract effective-work).
+
+    The declared units must be completed units of the aggregate that entered the failed test, under
+    the same intent and projection. The host proves identity and membership; which units the failure
+    affects stays the orchestrator's recorded judgment.
+    """
+    scope=decision["failure_scope"]
+    history=state["history"]
+    ordinary=[j for j,h in enumerate(history[:i]) if h.get("ordinary_decision")]
+    refs=state["execution"]["project_knowledge"].get("transition_provenance",[])
+    exit_index=next((j for j in reversed(ordinary) if (history[j]["from_state"],history[j]["to_state"])
+                     ==("IMPLEMENTATION","TESTING")),None)
+    projection=plan.get("execution_unit_projection")
+    if exit_index is None or len(refs)<len(ordinary) or not projection:
+        reject("Failure scope requires explicit units and their retained implementation exit")
+    value=pointer(root,state["workflow_id"],refs[ordinary.index(exit_index)],historical=True)
+    aggregate=value.get("execution_unit_aggregate") or {}
+    if (value.get("entry")!=history[exit_index] or scope["resolution"]!=resolution or scope["intent"]!=intent
+            or value.get("intent")!=intent or scope["projection_digest"]!=projection["units_digest"]
+            or aggregate.get("projection_digest")!=projection["units_digest"]
+            or not set(scope["unit_ids"])<=set(aggregate.get("unit_receipts",{}))):
+        reject("Failure scope differs from the failed test, its intent or the completed implementation aggregate")
+
+
+def verify_advisor_route(root,workflow,d,v):
+    """An advisor-only findings route stands on its pinned checkpoint, never on the flag alone."""
+    advisor=v.get("advisor")
+    pinned=pointer(root,workflow,d["advisor_check"],historical=True)
+    if (d["advisor_check"] not in d["evidence"] or not isinstance(advisor,dict)
+            or advisor.get("workflow_id")!=workflow or advisor.get("problems")!=[]
+            or advisor.get("status")!="needs_resolution" or pinned.get("outstanding")!=advisor.get("outstanding")
+            or d.get("advisor_concern_ids")!=advisor.get("outstanding")):
+        reject("Historical advisor remediation evidence differs")
+
+
+def verify_retained_entry(root,state,i,records):
+    """Decision and provenance of one ordinary entry, read as retained evidence."""
+    history=state["history"]
+    refs=state["execution"]["project_knowledge"].get("transition_provenance",[])
+    position=sum(bool(h.get("ordinary_decision")) for h in history[:i])
+    if not history[i].get("ordinary_decision") or position>=len(refs):
+        reject("Route lacks its retained transition provenance")
+    from knowledge_result_lineage import committed_evidence_map
+    retained=committed_evidence_map(root,state["workflow_id"],
+                                    [(b,e) for b,e in records if b["entry_sequence"]<=i],historical=True)
+    return verify_entry(root,state,i,refs[position],strict=default_history_required(),historical=True,retained=retained)
+
+
+def verify_route(root,state,i,records):
+    """What one opening route proves: `(index of its cited resolution or None, declared unit IDs or None)`."""
+    d,v=verify_retained_entry(root,state,i,records)
+    h=state["history"][i]
+    source,event=h["from_state"],h["event"]
+    if source not in CORE:
+        return None,None
+    workflow=state["workflow_id"]
+    resolutions=state["execution"]["project_knowledge"]["boundary_history"]
+    eligible=[j for j,(b,_) in enumerate(records) if b["entry_sequence"]<=i]
+    if not eligible or v.get("resolution")!=resolutions[eligible[-1]]:
+        reject("Route does not cite the latest resolution of its stage")
+    b,e=records[eligible[-1]]
+    if b["state"]!=source or b["intent_digest"]!=(v.get("intent") or {}).get("sha256") or e.get("return") is None:
+        reject("Route differs from the resolved stage and intent")
+    from knowledge_result_lineage import committed_payload
+    payload,issues=committed_payload(root,workflow,b,e,historical=True)
+    advisor_only=event=="findings_found" and "advisor_check" in d
+    if advisor_only:
+        verify_advisor_route(root,workflow,d,v)
+    if issues or (payload.get("proposed_event")!=event and not (
+            advisor_only and payload.get("proposed_event")=="review_accepted" and e["outcome"]=="accepted")):
+        reject("Route differs from the ordinary return it applies")
+    if "failure_scope" not in d:
+        return eligible[-1],None
+    verify_failure_scope(root,state,i,d,v["resolution"],v["intent"],
+                         pointer(root,workflow,v["plan_check"],historical=True))
+    return eligible[-1],tuple(d["failure_scope"]["unit_ids"])
+
+
 def verify_appended(root,state,result,request,audit,ref,*,strict):
     """Reject malformed candidate provenance before the state CAS."""
     history=result["history"]
@@ -219,6 +314,7 @@ def verify_rewind(root,state,i,*,historical=True):
 
     The entry must continue the chain, cite exactly one published `successor` fact of this
     workflow, and move to the `rewind_to` that record pinned from the phase it was taken in.
+    `verify_corrections` proves the record itself.
     """
     from knowledge_projection import SUCCESSOR_CONTRACT
     workflow=state["workflow_id"]
@@ -232,6 +328,8 @@ def verify_rewind(root,state,i,*,historical=True):
     published=[g for g in (state["execution"]["project_knowledge"].get("publications") or [])
                if {"kind":"successor","ref":ref} in g["facts"]]
     record=pointer(root,workflow,ref,historical=historical)
+    if len(published)==1:
+        verify_corrections(root,state,before=published[0]["publication_seq"]+1)
     if (len(published)!=1 or record.get("contract")!=SUCCESSOR_CONTRACT
             or record.get("kind") not in ("invalidate","revert") or record.get("rewind_to")!=h["to_state"]
             or record.get("publication_seq")!=published[0]["publication_seq"]
@@ -305,6 +403,7 @@ def verify(root,state,intents,records):
     resolutions=k.get("boundary_history",[])
     from knowledge_result_lineage import committed_evidence_map,committed_payload
     retained=committed_evidence_map(root,workflow,records,historical=True)
+    seqs=transition_seqs(k,history)
     for (i,h),ref in zip(entries,refs):
         d,v=verify_entry(root,state,i,ref,strict=strict,historical=True,retained=retained)
         source,event,target=h["from_state"],h["event"],h["to_state"]
@@ -374,11 +473,24 @@ def verify(root,state,intents,records):
                 from knowledge_execution_units import aggregate
                 plan=pointer(root,workflow,v["plan_check"],historical=True) if v.get("plan_check") else {}
                 proof=aggregate(root,{**state,"history":history[:i],"current_state":source},plan,
-                                [records[j] for j in eligible],b["intent_digest"],historical=True)
+                                [records[j] for j in eligible],b["intent_digest"],historical=True,
+                                before=seqs.get(h["sequence"],0))
                 if v.get("execution_unit_aggregate")!=proof:
                     reject("Historical implementation aggregate differs from retained unit completion")
             elif "execution_unit_aggregate" in v:
                 reject("Unexpected execution unit aggregate on non-implementation transition")
+            if source=="PRE_IMPLEMENT_TESTING" and event=="baseline_ready" and "pre_unit" in b:
+                from knowledge_execution_units import verify_pre_rows
+                if not isinstance(v.get("pre_unit_aggregate"),dict):
+                    reject("Historical named PRE exit lacks its retained aggregate")
+                # The aggregate only proves itself; which units had to be covered is the closing dispatch's.
+                if any(v["pre_unit_aggregate"].get(key)!=b["pre_unit"][key] for key in ("units","units_digest")):
+                    reject("Historical named PRE exit declaration differs from closing boundary")
+                verify_pre_rows(root,{**state,"history":history[:i],"current_state":source,"approval":b["approval_snapshot"]},
+                                v["pre_unit_aggregate"],[records[j] for j in eligible],
+                                before=seqs.get(h["sequence"],0),complete=True)
+            elif "pre_unit_aggregate" in v:
+                reject("Unexpected named PRE aggregate on this transition")
             from knowledge_artifact_history import rejected_return,verify_blocked_route
             if e["outcome"] in ("not_started","interrupted") or rejected_return(e):
                 if rejected_return(e):
@@ -389,6 +501,9 @@ def verify(root,state,intents,records):
                 continue
             if d.get("recovery_resolution") is not None or e.get("return") is None:
                 reject("Historical ordinary transition substitutes recovery evidence")
+            if not current_delivery(root,{**state,"history":history[:i],"current_state":source},
+                                    [records[j] for j in eligible],before=seqs.get(h["sequence"],0)):
+                reject("Historical transition exits on a withdrawn or earlier-entry delivery")
             payload,issues=committed_payload(root,workflow,b,e,historical=True)
             advisor_route=source=="CODE_REVIEW" and event=="findings_found" and "advisor_check" in d
             if issues or (payload.get("proposed_event")!=event and not (advisor_route and payload.get("proposed_event")=="review_accepted" and e["outcome"]=="accepted")):
@@ -410,9 +525,10 @@ def verify(root,state,intents,records):
                 if not isinstance(advisor,dict) or advisor.get("workflow_id")!=workflow or advisor.get("status") not in allowed or advisor.get("problems")!=[]:
                     reject("Historical advisor check differs from review route")
             if advisor_route:
-                pinned=pointer(root,workflow,d["advisor_check"],historical=True)
-                if d["advisor_check"] not in d["evidence"] or not isinstance(advisor,dict) or advisor.get("status")!="needs_resolution" or pinned.get("outstanding")!=advisor.get("outstanding") or d.get("advisor_concern_ids")!=advisor.get("outstanding"):
-                    reject("Historical advisor remediation evidence differs")
+                verify_advisor_route(root,workflow,d,v)
+            if "failure_scope" in d:
+                verify_failure_scope(root,state,i,d,p,v["intent"],
+                                     pointer(root,workflow,v["plan_check"],historical=True))
             if target=="COMPLETED" and (e["outcome"]!="accepted" or v.get("completion")!=k.get("completion")):
                 reject("Historical terminal transition lacks accepted review/completion")
         elif v.get("resolution") is not None:

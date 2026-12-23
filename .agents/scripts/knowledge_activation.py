@@ -352,6 +352,14 @@ def authorize_direct_revision(root, state, request, old, checked):
     return decision_ref
 
 
+def require_effective_baseline(root, state, baseline):
+    """Refuse new authority over an aggregate baseline the user withdrew; replay never asks this."""
+    from knowledge_execution_units import withdrawn_heads
+    from knowledge_projection import head_key
+    if head_key({"kind": "evidence", "ref": baseline}) in withdrawn_heads(root, state):
+        reject("Withdrawn aggregate baseline cannot be bound again; cancel the workflow")
+
+
 def bind_checked(root, state, request):
     """Produce intent only from checked plan and recorded ordinary approval."""
     from knowledge_request_validation import validate_request
@@ -361,6 +369,8 @@ def bind_checked(root, state, request):
         reject("Binding requires planning/approval state")
     if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim") or k.get("plan_control_window"):
         reject("Unresolved boundary blocks intent binding")
+    baseline = request["baseline"]
+    require_effective_baseline(root, state, baseline)
     plan_ptr = request["plan_check"]
     if default_live_enabled() and state["current_state"]=="PLAN_REVIEW":
         last=state.get("history",[])[-1:]
@@ -410,7 +420,6 @@ def bind_checked(root, state, request):
                 or approval_ref==previous_intent["approval_ref"] or "revision_decision" in request):
             reject("Explicit unit revision requires new explicit approval at checked "+required_state)
         unit_revision_approval(root,workflow,plan,approval)
-    baseline = request["baseline"]
     baseline_value = pointer(root, workflow, baseline)
     previous = k.get("intent")
     if previous:

@@ -11,7 +11,7 @@ from check_knowledge_targets import CheckError, digest_bytes, evidence_bytes, ig
 from knowledge_bootstrap import canonical_bytes, _temporary, _sync_dir
 from knowledge_candidate_validation import candidate_errors
 from knowledge_core import (context, closed, pointer, logical_slot, ROLES, PASS, complete, same_reconciliation,
-                            require_progress, quarantine_scope, QUARANTINED)
+                            require_progress, quarantine_scope, QUARANTINED, current_delivery)
 from workflow_definition import (requires_default, TERMINAL, default_live_enabled, reject_retired_knowledge,
                                  state_model_name, state_model_states, state_model_edges)
 from runtime_state_publication import (state_lock, replace_locked, read_expected_state,
@@ -68,7 +68,8 @@ def current_return(root, state, event, *, advisor_route=False):
     if (boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"], **slot_arguments(boundary))
             or boundary["state"] != state["current_state"]
             or boundary["intent_digest"] != k["intent"]["sha256"]
-            or resolution["outcome"] in ("not_started","interrupted") or resolution.get("return_disposition")=="rejected"):
+            or resolution["outcome"] in ("not_started","interrupted") or resolution.get("return_disposition")=="rejected"
+            or not current_delivery(root, state, records)):
         reject("Latest resolution does not belong to current stage slot")
     from knowledge_result_lineage import committed_pointer, committed_payload
     payload, issues = committed_payload(root,workflow,boundary,resolution)
@@ -206,7 +207,7 @@ def build_decision(root,state,event,target,fields):
     _retired_refusal(state["execution"]["project_knowledge"])
     _,guard=transition_edge(root,state,event,target)
     allowed={"rationale","evidence","plan_check","approval_ref","advisor_check",
-             "advisor_concern_ids","advisor_decision","recovery_resolution","admission_refusal","entry_sequence","cancel_confirmation","operational_blocker"}
+             "advisor_concern_ids","advisor_decision","recovery_resolution","admission_refusal","entry_sequence","cancel_confirmation","operational_blocker","failure_scope"}
     if not isinstance(fields,dict) or set(fields)-allowed:
         reject("Decision draft requires explicit ordinary fields, not identity or completion overrides")
     if "advisor_decision" in fields and (state["execution"].get("advisor_reconciliation") or {}).get("completion_profile")!="advisor-completion/v1":
@@ -296,7 +297,7 @@ def proposal(root, state, request, *, audit=None):
     if target not in ("BLOCKED","CANCELLED"):
         # Design §4.4: debt or a pending integrated return blocks every forward move, so a
         # direct or preflight proposal never approves what the publisher refuses.
-        require_progress(root,workflow,k)
+        require_progress(root,state)
     if target == "BLOCKED" and (not isinstance(state["execution"].get("blocker"), dict)
             or state["execution"]["blocker"].get("resume_target") != source):
         reject("Record execution.blocker with ordinary-publish before BLOCKED publication")
@@ -336,6 +337,11 @@ def proposal(root, state, request, *, audit=None):
         original=pointer(root,workflow,last[0]["ordinary_decision"])
         if original.get("plan_check")!=k.get("plan_check") or not k.get("plan_check"):
             reject("Bound approval must use the exact plan check presented for review")
+    if source in ("PLAN_REVIEW","REMEDIATION_APPROVAL") and event=="approved" and k.get("intent"):
+        # A baseline first published in this phase is withdrawn without a rewind.
+        from knowledge_activation import require_effective_baseline
+        intent=pointer(root,workflow,k["intent"])
+        require_effective_baseline(root,state,{"ref":intent["baseline_ref"],"sha256":intent["baseline_digest"]})
     if "explicit_user" in guard:
         approval = state["approval"]
         ref_key, status_key = {
@@ -359,6 +365,17 @@ def proposal(root, state, request, *, audit=None):
             reject("Production failure route differs from testing source")
     if target in CORE:
         context(root, state)
+    if source == "TESTING" and event == "production_failure":
+        checked = pointer(root, workflow, k["plan_check"])
+        if target == "IMPLEMENTATION" and checked.get("execution_unit_projection"):
+            # Explicit units: only main's declared direct scope may reopen work (contract effective-work).
+            if "failure_scope" not in decision:
+                reject("Declare failure_scope: name the units the verified failure directly affects, or clarify first")
+            from knowledge_transition_history import verify_failure_scope
+            verify_failure_scope(root,state,len(state["history"]),decision,
+                                 (k.get("boundary_history") or [None])[-1],k["intent"],checked)
+        elif "failure_scope" in decision:
+            reject("Failure scope requires explicit execution units; a default target already names its one work")
     if source=="PLAN_REVIEW" and event=="approved":
         from knowledge_stage_evidence import preparation_targets
         targets=preparation_targets(root,state)
@@ -510,8 +527,11 @@ def proposal(root, state, request, *, audit=None):
     if source == "PRE_IMPLEMENT_TESTING" and event == "pre_testing_blocked":
         result["testing"]["pre_implementation"]["status"] = "blocked"
     if source == "PRE_IMPLEMENT_TESTING" and event == "baseline_ready":
-        from knowledge_execution_units import require_pre_aggregate
+        from knowledge_execution_units import require_pre_aggregate, pre_exit_proof
         require_pre_aggregate(root, state)
+        proof = pre_exit_proof(root, state)
+        if proof is not None:
+            audit["pre_unit_aggregate"] = proof
         result["testing"]["pre_implementation"]["status"] = "baseline_ready"
     if target == "TESTING" and source in ("IMPLEMENTATION","REMEDIATION"):
         result["testing"]["source_state"] = source
@@ -592,10 +612,19 @@ def validate_host_cancel(root, state):
     Cancel needs no policy, intent or approval (design §6.1). With a null policy the
     knowledge reader (which starts from the canonical policy pointer) cannot run, so that
     candidate gets structural validation plus the exact check of its host cancel entry.
+    The same holds when the correction log does not verify: cancel stays the way out, and
+    every later authorization or audit still refuses that log.
     """
+    from knowledge_core import verify_corrections
     from knowledge_transition_history import verify_host_cancel
     target=root/f".agents/orchestration/runtime/{state['workflow_id']}.json"
-    if state["execution"]["project_knowledge"].get("policy") is None:
+    readable=state["execution"]["project_knowledge"].get("policy") is not None
+    if readable:
+        try:
+            verify_corrections(root,state)
+        except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError):
+            readable=False
+    if not readable:
         validate(root,state,target,knowledge=False)
         verify_host_cancel(root,state,len(state["history"])-1,historical=False)
     else:

@@ -140,7 +140,7 @@ def armed_operations_fixture(case, capture="armed_implementation"):
     import tempfile
     from test_knowledge_candidate_integration import core_lifecycle_captures, remove_git_dir
     captures = core_lifecycle_captures()
-    root = Path(tempfile.mkdtemp(prefix="p1-operations-"))
+    root = Path(tempfile.mkdtemp(prefix="p1-operations-")).resolve()
     case.addCleanup(remove_git_dir, root)
     shutil.copytree(captures[capture], root, dirs_exist_ok=True)
     runtime = root / ".agents" / "orchestration" / "runtime"
@@ -454,14 +454,20 @@ class StatePublicationTests(unittest.TestCase):
         from unittest.mock import patch
         import knowledge_transition as publisher
         from knowledge_bootstrap import canonical_bytes
+        from knowledge_operations import _scaffold_authority
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp)
+            # 8.3 TEMP aliases must not differ from the canonical checkout the guards compare against.
+            root=Path(tmp).resolve()
             ref=".agents/orchestration/runtime/w.json"
             target=root/ref
             target.parent.mkdir(parents=True)
             original=canonical_bytes({"workflow_id":"w","current_state":"TESTING"})
             target.write_bytes(original)
             calls=[]
+            def publish(expected):
+                # The fixture authority binds one revision per call, as a separate caller would.
+                with _scaffold_authority(root):
+                    return publisher.publish(root,ref,expected,{})
             def race(root,ref,expected,request,*,update):
                 calls.append(expected)
                 raw=target.read_bytes()+b"\n"
@@ -474,7 +480,7 @@ class StatePublicationTests(unittest.TestCase):
                 # the same operation. None gets a fresh automatic retry budget.
                 for call in range(3):
                     with self.subTest(call=call), self.assertRaises(StateConflictError) as stopped:
-                        publisher.publish(root,ref,digest(target.read_bytes()),{})
+                        publish(digest(target.read_bytes()))
                     self.assertEqual(len(calls),call+1)
                     self.assertEqual(stopped.exception.publication_retry_count,0)
                     self.assertEqual(stopped.exception.publication_retry_stop,"durable_retry_budget_unverified")
@@ -489,7 +495,7 @@ class StatePublicationTests(unittest.TestCase):
             unknown=StateConflictError("unproved",expected=expected,observed=expected)
             with patch.object(publisher,"_publish",side_effect=unknown) as attempt:
                 with self.assertRaises(StateConflictError) as stopped:
-                    publisher.publish(root,ref,expected,{})
+                    publish(expected)
             attempt.assert_called_once()
             self.assertEqual(stopped.exception.publication_retry_stop,"unproved_precommit")
             self.assertEqual(stopped.exception.publication_retry_count,0)
@@ -498,7 +504,7 @@ class StatePublicationTests(unittest.TestCase):
             no_progress.publication_precommit=True
             with patch.object(publisher,"_publish",side_effect=no_progress) as attempt:
                 with self.assertRaises(StateConflictError) as stopped:
-                    publisher.publish(root,ref,expected,{})
+                    publish(expected)
             attempt.assert_called_once()
             self.assertEqual(stopped.exception.publication_retry_stop,"no_progress_or_unobserved_change")
             self.assertEqual(stopped.exception.publication_retry_count,0)

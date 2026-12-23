@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import {
   loadWorkflowRuntime, loadLedger, newLedger, registerInventory, saveLedger
 } from '../scripts/advisor-reconciliation-core.mjs';
 import { run } from '../scripts/advisor-reconcile.mjs';
+import { dispatchCheckpointVerdict } from '../scripts/advisor-reconciliation-enforcement.mjs';
 import { workflowInventory } from '../scripts/advisor-session.mjs';
 
 function fixture(t, { mode = 'checkpoint', advisor = true, git = true, workflowId = 'STAGE_3' } = {}) {
@@ -199,6 +201,51 @@ test('accepted reviewer reconciles once; non-review dispatch after clean receipt
   const before=fs.readFileSync(f.ledgerFile);
   assert.equal(run(['reconcile','--root',f.root,'--workflow-id',f.workflowId]).status,'already_reconciled');
   assert.deepEqual(fs.readFileSync(f.ledgerFile),before);
+});
+
+test('pre-o-018: advisor binds the host-retained review input by its exact ref and digest',t=>{
+  const f=fixture(t);nativeReview(f);
+  // Produce ref and bytes through the host's own put-evidence publication, never by hand.
+  fs.writeFileSync(path.join(f.root,'.gitignore'),'.agents/orchestration/runtime/\n');
+  fs.writeFileSync(path.join(f.root,'.agents/orchestration/runtime',`${f.workflowId}.json`),JSON.stringify({
+    workflow_id:f.workflowId,workflow_name:'wf_bug_resolving',workflow_definition_version:6,current_state:'CODE_REVIEW',
+    execution:{project_knowledge:{mode:'knowledge-v2',adoption_ref:'workflow-definition:6/default-knowledge-v2'}}}));
+  const host=spawnSync(process.env.PYTHON || 'python', ['-c',
+    'import json,sys; from pathlib import Path; import knowledge_operations as o, knowledge_process as p;'+
+    'root=Path(sys.argv[1]).resolve(); w=sys.argv[2];'+
+    'cap="a"*64; env={"capability":cap,"root":str(root),"actor":{"kind":"main"},"method":"put-evidence",'+
+    '"params":{"workflow_id":w,"name_hint":"review-report","content":{"review_findings":[]}}};'+
+    'r=o._serve_request(root,p.host_identity(__import__("os").getppid()),cap.encode(),json.dumps(env).encode());'+
+    'print(json.dumps(r["result"]))', f.root, f.workflowId],
+    { cwd: path.resolve('.'), encoding: 'utf8', env: { ...process.env, PYTHONPATH: path.resolve('.agents/scripts') } });
+  assert.equal(host.status, 0, host.stderr);
+  const hosted = JSON.parse(host.stdout);
+  const bytes = fs.readFileSync(path.join(f.root, hosted.ref));
+  assert.equal(hosted.ref, `.agents/orchestration/runtime/${f.workflowId}-evidence/core-input-review-report-${hosted.sha256}.json`);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), hosted.sha256);
+  assert.deepEqual(JSON.parse(bytes.toString('utf8')), { review_findings: [] });
+  const sha = hosted.sha256, ref = hosted.ref;
+  f.runtime.artifacts.review_report=ref;
+  f.runtime.execution.review_cycle=1;f.saveRuntime();
+  assert.equal(run(['reconcile','--root',f.root,'--workflow-id',f.workflowId]).status,'reconciled');
+  const ledger=fs.readFileSync(f.ledgerFile,'utf8');
+  assert.ok(ledger.includes(ref),'the receipt names the retained input');
+  assert.ok(ledger.includes(sha),'the receipt pins its digest');
+});
+
+test('pre-o-019: replacing the retained review bytes fails the advisor checkpoint',t=>{
+  const f=fixture(t);nativeReview(f);
+  const content='{"review_findings":[]}';
+  const sha=createHash('sha256').update(content).digest('hex');
+  const ref=`.agents/orchestration/runtime/${f.workflowId}-evidence/core-input-review-report-${sha}.json`;
+  fs.writeFileSync(path.join(f.root,ref),content);
+  f.runtime.artifacts.review_report=ref;
+  f.runtime.execution.review_cycle=1;f.saveRuntime();
+  run(['reconcile','--root',f.root,'--workflow-id',f.workflowId]);
+  const problems=()=>dispatchCheckpointVerdict(f.root,loadLedger(f.root,f.workflowId),f.runtime).problems;
+  assert.deepEqual(problems(),[]);
+  fs.writeFileSync(path.join(f.root,ref),'{"review_findings":["replaced"]}');
+  assert.ok(problems().includes('review_report_stale'),problems().join(','));
 });
 
 test('material unresolved concern does not veto dispatch or established remediation route',t=>{

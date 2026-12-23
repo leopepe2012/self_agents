@@ -549,11 +549,16 @@ disjoint non-staged units may carry a committed prior completion under the
 same exact intent and projection. The original slot and retained receipt are
 verified; current file freshness and the entire dependency-receipt closure
 remain mandatory. Any attempt in the new entry shadows prior completion.
+Units named in the decision's
+[failure scope](./RUNTIME_RECOVERY_CORRECTION.md#direct-failure-scope) never
+carry; they need a replacement.
 A newer dependency receipt invalidates downstream completion using an older
-dependency receipt, requiring a new eligible delivery. Attempt accounting
-remains per approved stage entry and unit; no failed current attempt can be
-hidden by falling back to old success. The normal current-entry stage guard
-still needs an actual successful return before aggregate advancement.
+dependency receipt, requiring a new eligible delivery. Charged attempts,
+ordinals and grants are cumulative per approved work across all entries and
+occurrences; only an approved new generation starts separate spend. Shadowing
+and exit evidence are entry-local: no failed current attempt can be hidden by
+falling back to old success, and the normal current-entry stage guard still
+needs an actual successful return before aggregate advancement.
 Shared and logical-staged re-entry inheritance remains fail-closed outside S; their
 ownership/debt carry-forward requires a dedicated lineage policy. On S a shared
 predecessor completion may carry across a proven POST re-entry, staged or not,
@@ -566,3 +571,18 @@ identities in the pinned sparse dispatch baseline before arm (rather than
 discovering a missing file identity after mutation). Every S unit boundary also
 pins a tagged `unit_before` identity (regular file or verified absence) for each
 writable unit path; a sparse baseline omission is never read as absence.
+
+#### Successor rewind re-entry
+
+After a published `successor-rewind` into IMPLEMENTATION, a unit keeps its
+completion only when it is the current accepted head, its paths are disjoint
+from every other owner, the plan is unstaged, and intent, projection and
+dependency receipts are unchanged. Current file freshness still applies.
+Shared, staged and changed-intent completions never carry; their units are
+delivered again where ordinary admission permits it. A staged plan keeps its
+writer deadline, so an earlier unit cannot run again after a writer attempt:
+cancel or start separately approved work. This route grants no zero-delta
+revalidation, staged repair or migration.
+Exit still needs a current accepted return: from a required unit, or from the
+optional unit that the correction withdrew. Carried results alone never exit.
+See [stale cutoff and rewind](./RUNTIME_RECOVERY_CORRECTION.md#stale-cutoff-and-rewind).

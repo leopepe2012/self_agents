@@ -210,7 +210,7 @@ test('p1-v001: another main session inspects and continues by workflow ID withou
   assert.equal(fs.existsSync(path.join(f.runtimeDir, '.knowledge-core-worktree-lease.json')), false);
 });
 
-test('p1-v012: Windows case alias reopens workflow without selection', async t => {
+test('p1-v012: Windows case alias reopens workflow without selection', { skip: process.platform !== 'win32' && 'case aliases exist only on Windows' }, async t => {
   const f = freshWorkflowFixture(t, ['P1_ALIAS']);
   for (const name of ['inspect', 'advisor_checkpoint_bind', 'knowledge_core_bind', 'knowledge_core_release', 'workflow_session_detach',
     'knowledge_dispatch_arm']) {
@@ -231,7 +231,7 @@ test('p1-v012: Windows case alias reopens workflow without selection', async t =
   assert.deepEqual(fs.readFileSync(runtime), before);
   const sessionDir = path.join(f.root, '.agents', 'orchestration', 'runtime', '.advisor-sessions');
   assert.equal(fs.existsSync(sessionDir), false, 'reopening through a case alias must not create a selection journal');
-  const workflow = fs.readFileSync(path.resolve(new URL('../../.github/workflows/agent-contracts.yml', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), 'utf8');
+  const workflow = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'agent-contracts.yml'), 'utf8');
   assert.match(workflow, /Windows case alias reopens workflow without selection/,
     'Windows selector must run the new sessionless reopen canary');
   assert.doesNotMatch(workflow, /Windows case alias preserves advisor detach selection across reopen/,

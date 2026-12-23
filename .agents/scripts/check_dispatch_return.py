@@ -43,7 +43,7 @@ DEFAULT_SLO_MINUTES = {"PRE_IMPLEMENT_TESTING": 30, "TESTING": 20}
 DEFAULT_STALENESS_MINUTES = 10
 MAX_WAIT_SECONDS = 300
 FENCE_RE = re.compile(r"^```[^\n]*\n.*?^```", re.MULTILINE | re.DOTALL)
-TOKEN_RE = re.compile(r"^\s{0,4}cycle_token:\s*<?([^\s>]+)", re.MULTILINE)
+TOKEN_RE = re.compile(r"^[ ]{0,4}cycle_token:(.*)$", re.MULTILINE)
 
 
 def parse_timestamp(value: Any, field: str, warnings: list[str], errors: list[str]) -> datetime | None:
@@ -66,18 +66,30 @@ def parse_timestamp(value: Any, field: str, warnings: list[str], errors: list[st
 def extract_pre_report_token(md_text: str) -> str | None:
     """Cycle token from the fenced YAML block containing ``pre_test_report:``.
 
-    Permissive by design: no fenced ``pre_test_report:`` block, no
-    ``cycle_token`` line, or multiple conflicting values all yield ``None``
-    (never a delivery claim). File mtimes are not consulted.
+    The whole same-line value is decoded with the scalar grammar of the PRE
+    report. No fenced ``pre_test_report:`` block, any such block without a
+    ``cycle_token`` line, conflicting values or any malformed value yield
+    ``None`` (never a delivery claim). File mtimes are not consulted.
     """
-    found: list[str] = []
+    from check_knowledge_targets import scalar
+
+    unique: set[str] = set()
     for fence in FENCE_RE.findall(md_text):
-        if re.search(r"^\s{0,4}pre_test_report:", fence, re.MULTILINE):
-            found.extend(TOKEN_RE.findall(fence))
-    unique = {value.strip() for value in found}
-    if len(unique) == 1:
-        return unique.pop()
-    return None
+        if not re.search(r"^\s{0,4}pre_test_report:", fence, re.MULTILINE):
+            continue
+        values = TOKEN_RE.findall(fence)
+        if not values:
+            return None
+        for value in values:
+            try:
+                token, rest = scalar(value)
+            except ValueError:
+                return None
+            # A value follows whitespace, and only a separated comment may follow the value.
+            if not value[0].isspace() or (rest.strip() and not re.match(r"\s+#", rest)):
+                return None
+            unique.add(token)
+    return unique.pop() if len(unique) == 1 else None
 
 
 def resolve_budget(state: dict[str, Any], state_name: str) -> dict[str, Any]:

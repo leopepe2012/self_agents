@@ -13,6 +13,7 @@ Validate canonical fenced PRE Markdown and final JSON report evidence before tes
 - Preseal validation stays before delivery revision/snapshot/state publication. Current-cycle identity, manifest coverage, failure classification and evidence checks continue through the existing validator, not a parallel acceptance path.
 - Every `not_executed` observation needs a stated nonblank readiness-exception reason. This semantic refusal names `pre_test_report.observations[<i>].reason` without a grammar line number.
 - Final failure file/artifact/stack-trace refs are exact paths. C0/DEL identifies the field/index and `U+XXXX`; nonexistent `file:line[:column]` with an existing regular file prefix is refused. Cite locations in probable cause or log excerpt, never trim a ref.
+- `check_dispatch_return.py` compares the decoded PRE `cycle_token`, so plain, single- and double-quoted spellings with an optional separated comment are one token. A missing, conflicting or malformed value in any matching fence never delivers, even beside a valid one. It judges liveness only; close still applies the full grammar. JSON report and sidecar tokens compare as strings.
 - There is no tester return correction. A malformed or unsupported report is refused at close and keeps the original cycle token; a substituted cycle token never delivers. Never edit, execute tests for or invent evidence in a refused report.
 
 - Delivery sealing uses `tester_report_evidence_paths`. It collects PRE observation and non-null blocker evidence; final case evidence, origin evidence, failure stack-trace/file/artifact refs. The manifest is pinned separately; report dependency pointers are resolved in sorted order and rechecked before seal CAS. `tester_cycle_bindings` projects current-cycle identity only. Typed declarations do not grant runtime reuse. Require ordinary same-instance freshness.
@@ -24,10 +25,13 @@ Original incident reports used unsupported structures and produced generic parse
 
 The offset-aware fence iterator is additive: existing fenced_parts consumers retain their original two-value output.
 
+The checker reuses the report's own scalar decoder. A second token grammar once kept the quotes and cost a valid report its attempt.
+
 ## Known pitfalls
 
 - Quote text containing YAML punctuation. Plain null outside manifest_ref is invalid; omit absent optional fields instead. Nested execution_summary mappings are not flat observations.
 - A second PRE block is refused at its opening fence; an unclosed PRE fence names the opening fence. Line numbers are not offsets within the selected YAML block.
+- Never match a token by prefix or pattern: a cut-off value such as `tok-2 junk` would then deliver.
 - PRE ready means baseline readiness, not passing final behavior. Expected-red readiness and deferred assertions never satisfy final TESTING.
 
 ## Entry points
@@ -35,6 +39,7 @@ The offset-aware fence iterator is additive: existing fenced_parts consumers ret
 - `.agents/scripts/knowledge_stage_evidence.py`: pre_projection, yaml_scalar, yaml_ids, verify_pre_report, verify_final_report, tester_report_evidence_paths, validate_tester_delivery.
 - `.agents/scripts/check_knowledge_targets.py`: fenced_parts_with_offsets, fenced_parts, scalar, mapping_field, parse_fields.
 - `.agents/scripts/tester_stage.py`: close preseal consumer and cycle-token check.
+- `.agents/scripts/check_dispatch_return.py`: extract_pre_report_token, compute_verdict.
 - `.agents/scripts/knowledge_delivery_revision.py`: sealed delivery revision links.
 - `.agents/tests/test_pre_report_diagnostics.py` and `fixtures/pre_incident_n4/pre-test-report.md`: tester-owned diagnostics and original incident evidence.
 
@@ -45,6 +50,8 @@ General YAML support, installed runner behavior and unrelated historical report 
 Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/commit/3d12569c9918861fec68c4692475c36cda099a18): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
+
+- [Decoded cycle-token comparison](../../plans/2026-12-22-review-remediation/).
 
 - [Retired Harness and S return correction and S raw-versus-effective results](../../plans/2026-12-20-sessionless-phase2/).
 
