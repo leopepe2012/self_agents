@@ -1465,7 +1465,7 @@ def _interrupt(root, state, payload, host):
     if probe["liveness"]["status"] != "exited" or probe["scan"]["status"] == "unknown":
         provider = attempt["host"]["domain"]["provider"]
         remedy = {
-            "windows": "Restore Windows CIM process observation in the original domain",
+            "windows": "Restore Windows native process observation in the original domain",
             "linux": "Restore Linux /proc observation in the original boot and PID namespace",
             "darwin": "macOS cannot scan descendants; interruption remains blocked even after host exit",
         }

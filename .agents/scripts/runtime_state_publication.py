@@ -193,18 +193,11 @@ def publication_guard(target,*,create=True):
     guard=guard_path(target)
     if guard.is_symlink():
         raise OSError("Unsafe publication guard")
-    if create and not guard.exists():
-        try:
-            with guard.open("xb") as handle:
-                handle.write(uuid.uuid4().hex.encode("ascii"))
-                handle.flush()
-                os.fsync(handle.fileno())
-            sync_dir(guard.parent)
-        except FileExistsError:
-            pass
-    if not guard.is_file() or guard.is_symlink():
+    # exists() first: a peer may create the guard between the two checks.
+    if (guard.exists() or not create) and not guard.is_file():
         raise OSError("Publication guard is missing or unsafe")
-    with guard.open("r+b") as handle:
+    extra=(os.O_CREAT if create else 0)|getattr(os,"O_NOFOLLOW",0)
+    with open(guard,"r+b",opener=lambda path,flags:os.open(path,flags|extra,0o666)) as handle:
         try:
             if os.name=="nt":
                 import msvcrt
@@ -216,12 +209,20 @@ def publication_guard(target,*,create=True):
         except OSError as exc:
             raise FileExistsError("Cooperating publication guard is held") from exc
         try:
-            handle.seek(0)
-            token=handle.read().decode("ascii")
-            if not re.fullmatch(r"[0-9a-f]{32}",token):
-                raise OSError("Publication guard identity is malformed")
             if guard.is_symlink() or os.fstat(handle.fileno()).st_ino!=guard.stat().st_ino:
                 raise OSError("Publication guard identity changed")
+            handle.seek(0)
+            raw=handle.read()
+            if create and not raw:
+                # Only the lock holder completes a new or crash-emptied guard.
+                raw=uuid.uuid4().hex.encode("ascii")
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+                sync_dir(guard.parent)
+            token=raw.decode("ascii")
+            if not re.fullmatch(r"[0-9a-f]{32}",token):
+                raise OSError("Publication guard identity is malformed")
             yield token
         finally:
             if os.name=="nt":

@@ -8,6 +8,67 @@ sys.path.insert(0, str(SCRIPTS))
 from check_knowledge_targets import CheckError
 
 
+@unittest.skipUnless(sys.platform == "win32", "native Windows process list")
+class WindowsProcessRowsTests(unittest.TestCase):
+    def test_rows_keep_the_cim_contract_for_the_current_process(self):
+        import os
+        import subprocess
+        import knowledge_process as process
+
+        rows = process._windows_rows()
+
+        for row in rows:
+            self.assertEqual(set(row), {"ProcessId", "ParentProcessId", "CreationDate"})
+            self.assertIs(type(row["ProcessId"]), int)
+            self.assertIs(type(row["ParentProcessId"]), int)
+            self.assertTrue(row["CreationDate"] is None or
+                            (type(row["CreationDate"]) is str and row["CreationDate"].isdecimal()), row)
+        current = [row for row in rows if row["ProcessId"] == os.getpid()]
+        self.assertEqual(len(current), 1)
+        self.assertEqual(current[0]["ParentProcessId"], os.getppid())
+        # Host identities retained from the earlier CIM observer must still match.
+        powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        cim = subprocess.run(
+            [powershell, "-NoProfile", "-NonInteractive", "-Command",
+             f"(Get-CimInstance Win32_Process -Filter 'ProcessId={os.getpid()}')"
+             ".CreationDate.ToUniversalTime().Ticks.ToString([cultureinfo]::InvariantCulture)"],
+            check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+        self.assertEqual(current[0]["CreationDate"], cim)
+
+    def test_failed_native_query_is_process_unknown_not_a_partial_list(self):
+        import os
+        from unittest.mock import patch
+        import knowledge_process as process
+        query = process._nt_query()
+
+        def filled_then_denied(*args):
+            query(*args)
+            return -0x3FFFFFDE  # STATUS_ACCESS_DENIED with a buffer that already holds rows
+
+        with patch.object(process, "_nt_query", return_value=filled_then_denied):
+            with self.assertRaises(CheckError) as refused:
+                process.host_identity(os.getpid())
+        self.assertEqual(refused.exception.code, "process_unknown")
+
+    def test_too_small_buffer_is_grown_and_queried_again(self):
+        import os
+        from unittest.mock import patch
+        import knowledge_process as process
+        query, sizes = process._nt_query(), []
+
+        def too_small_once(information, buffer, size, length):
+            sizes.append(size)
+            if len(sizes) == 1:
+                return -0x3FFFFFFC  # STATUS_INFO_LENGTH_MISMATCH
+            return query(information, buffer, size, length)
+
+        with patch.object(process, "_nt_query", return_value=too_small_once):
+            rows = process._windows_rows()
+        self.assertEqual(len(sizes), 2)
+        self.assertGreater(sizes[1], sizes[0])
+        self.assertIn(os.getpid(), {row["ProcessId"] for row in rows})
+
+
 class SessionlessProcessObservationTests(unittest.TestCase):
     def require_process_module(self):
         import importlib

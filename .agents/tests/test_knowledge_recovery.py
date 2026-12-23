@@ -764,6 +764,8 @@ class SessionlessAttemptLifecycleTests(unittest.TestCase):
         from test_runtime_state_publication import OperationsHost, require_operations_module
         module = require_operations_module(self)
         root, workflow, state_ref = self._shared_armed_fixture()
+        # The refusal exists only where Git ignores executable bits; Linux defaults to true.
+        self._git_at(root, "config", "core.filemode", "false")
         host = OperationsHost(root)
         setup = self._open_parent_for_delegation(module, root, workflow, state_ref, host)
         parent_path, worker_path = self._delegated_production_paths(setup["boundary"])
@@ -791,6 +793,7 @@ class SessionlessAttemptLifecycleTests(unittest.TestCase):
                          original_worker)
 
         parent_root, parent_workflow, parent_state = self._shared_armed_fixture()
+        self._git_at(parent_root, "config", "core.filemode", "false")
         parent_host = OperationsHost(parent_root)
         parent_setup = self._open_parent_for_delegation(
             module, parent_root, parent_workflow, parent_state, parent_host)
@@ -827,6 +830,34 @@ class SessionlessAttemptLifecycleTests(unittest.TestCase):
         self.assertIn({"path": parent_reserved, "code": "parent_changed"},
                       parent_rejected["reasons"])
         self.assertEqual(parent_candidate.read_bytes(), original_parent)
+
+    @unittest.skipIf(sys.platform == "win32", "needs a filesystem with real executable bits")
+    def test_p1_v008_delegated_handback_integrates_worker_executable_bit_when_git_tracks_modes(self):
+        from test_runtime_state_publication import OperationsHost, require_operations_module
+        module = require_operations_module(self)
+        root, workflow, state_ref = self._shared_armed_fixture()
+        self._git_at(root, "config", "core.filemode", "true")
+        host = OperationsHost(root)
+        setup = self._open_parent_for_delegation(module, root, workflow, state_ref, host)
+        worker_path = self._delegated_production_paths(setup["boundary"], count=1)[0]
+        params = {
+            "workflow_id": workflow, "attempt_id": setup["attempt_id"],
+            "parent_id": setup["child_id"], "child_id": setup["child_id"] + ".worker",
+            "parent_tool_call_id": "nested-call", "allowed_paths": [worker_path],
+        }
+        nested = Path(host_writer(
+            root, {**params, "status": "reserve"}, host=host)["workspace"])
+        nested_file = nested / worker_path
+        nested_file.parent.mkdir(parents=True, exist_ok=True)
+        nested_file.write_bytes(b"worker executable mode\n")
+        nested_file.chmod(0o755)
+
+        handback = host_writer(root, {**params, "status": "completed"}, host=host)
+
+        self.assertEqual(handback["disposition"], "integrated", handback)
+        installed = setup["parent_workspace"] / worker_path
+        self.assertEqual(installed.read_bytes(), b"worker executable mode\n")
+        self.assertTrue(installed.stat().st_mode & 0o100, "executable bit must survive the handback")
 
     def test_p1_v007_interrupted_retires_only_its_attempt_and_replacement_keeps_late_callback_original(self):
         import copy

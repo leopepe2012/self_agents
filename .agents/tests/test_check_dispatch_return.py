@@ -430,6 +430,26 @@ class RefusalAndErrorTests(DispatchReturnTestCase):
         self.assertEqual(result.returncode, 1)
         self.assertTrue(any("negative sidecar age" in error for error in self.verdict(result)["errors"]))
 
+    def test_sidecar_written_within_the_current_second_is_in_progress(self) -> None:
+        # tester_stage truncates --now to whole seconds; updated_at may keep microseconds.
+        self.write_state(build_state("TESTING", dispatch_return=dispatch_return_block("tok-23")))
+        self.write_evidence("cycle-state.json",
+                            {**sidecar("tok-23"), "updated_at": "2026-10-24T12:00:00.999999+00:00"})
+        result = self.run_check()
+        self.assertEqual(result.returncode, 3, result.stdout)
+        verdict = self.verdict(result)
+        self.assertEqual(verdict["verdict"], "in_progress")
+        self.assertTrue(verdict["sidecar"]["fresh"])
+        self.assertEqual(verdict["sidecar"]["age_minutes"], 0.0)
+
+    def test_sidecar_one_second_in_the_future_is_data_error(self) -> None:
+        self.write_state(build_state("TESTING", dispatch_return=dispatch_return_block("tok-24")))
+        self.write_evidence("cycle-state.json",
+                            {**sidecar("tok-24"), "updated_at": "2026-10-24T12:00:01+00:00"})
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertTrue(any("negative sidecar age" in error for error in self.verdict(result)["errors"]))
+
 
 class WaitLoopTests(DispatchReturnTestCase):
     def test_bounded_wait_delivers_when_report_appears(self) -> None:

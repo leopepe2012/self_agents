@@ -586,10 +586,6 @@ class CandidateIntegrationTests(unittest.TestCase):
             with self.subTest(workflow=name):
                 ws = Workspace(self, index=False)
                 root = ws.root
-                if host_attempts:
-                    for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid")):
-                        subprocess.run(["git", "-C", str(root), "config", key, value],
-                                       check=True, capture_output=True)
                 with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
                     handle.write("\n.agents/orchestration/runtime/\n")
                 workflow = WORKFLOW_ID
@@ -3994,8 +3990,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                     import knowledge_snapshot
                     class _BindCrash(RuntimeError):
                         pass
-                    for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid")):
-                        subprocess.run(["git", "-C", str(root), "config", key, value], check=True, capture_output=True)
                     reserved=f"{workflow}:revision-bind{suffix}"
                     with patch.object(knowledge_snapshot,"_settle_plan",side_effect=_BindCrash("after plan ref")):
                         with self.assertRaises(_BindCrash):

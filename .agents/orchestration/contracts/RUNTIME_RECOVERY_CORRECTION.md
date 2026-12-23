@@ -408,7 +408,7 @@ The domain contains `provider`, `boot_id` and `pid_namespace`:
 
 | Platform | Process rows and start value | Observation domain | Descendant scan |
 |---|---|---|---|
-| Windows | CIM `Win32_Process`: `ProcessId`, `ParentProcessId`, `CreationDate` as UTC .NET ticks | Boot GUID and SHA-256 of the canonical `MachineGuid` | Visible chronological ancestry |
+| Windows | `NtQuerySystemInformation`: `ProcessId`, `ParentProcessId`, `CreationDate` as UTC .NET ticks in whole microseconds | Boot GUID and SHA-256 of the canonical `MachineGuid` | Visible chronological ancestry |
 | Linux | `/proc/<pid>/stat`: PID, parent PID and boot-relative start ticks. Despite its name `start_utc_ticks` is **not UTC** here. | Kernel `boot_id` and PID namespace inode (`/proc/self/ns/pid`) | Visible chronological ancestry. Skip only vanished rows (`ENOENT`/`ESRCH`); malformed, truncated or otherwise unreadable rows make the scan `unknown`. |
 | macOS (`darwin`) | `/bin/ps` with UTC `lstart`, one-second resolution | `kern.boottime` and hostname | Always `unknown`; interruption is unavailable even after observed exit. Not verified natively. |
 

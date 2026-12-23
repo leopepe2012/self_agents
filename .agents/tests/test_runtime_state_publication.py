@@ -546,6 +546,81 @@ class StatePublicationTests(unittest.TestCase):
             with publication_guard(target,create=False) as same:
                 self.assertEqual(same,guard)
 
+    def test_empty_guard_is_completed_only_by_a_creating_caller(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "wf.json"
+            guard = guard_path(target)
+            with self.assertRaisesRegex(OSError, "Publication guard is missing or unsafe"):
+                with publication_guard(target, create=False):
+                    self.fail("recovery created a guard")
+            self.assertFalse(guard.exists())
+            guard.write_bytes(b"")  # what a crash between creation and write leaves
+            with self.assertRaisesRegex(OSError, "Publication guard identity is malformed"):
+                with publication_guard(target, create=False):
+                    self.fail("recovery accepted an empty guard")
+            self.assertEqual(guard.read_bytes(), b"")
+            with publication_guard(target) as token:
+                self.assertRegex(token, r"\A[0-9a-f]{32}\Z")
+            self.assertEqual(guard.read_bytes(), token.encode("ascii"))
+            for create in (True, False):
+                with publication_guard(target, create=create) as again:
+                    self.assertEqual(again, token)
+            self.assertEqual(guard.read_bytes(), token.encode("ascii"))
+
+    def test_malformed_guard_is_refused_and_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "wf.json"
+            guard = guard_path(target)
+            for content in (b"0123456789abcdef", b"not-a-token", b"a" * 32 + b"\n"):
+                for create in (True, False):
+                    with self.subTest(content=content, create=create):
+                        guard.write_bytes(content)
+                        with self.assertRaisesRegex(OSError, "Publication guard identity is malformed"):
+                            with publication_guard(target, create=create):
+                                self.fail("malformed guard accepted")
+                        self.assertEqual(guard.read_bytes(), content)
+
+    def test_holder_of_a_fresh_guard_makes_other_callers_busy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "wf.json"
+            with publication_guard(target) as token:
+                for create in (True, False):
+                    with self.assertRaisesRegex(FileExistsError, "Cooperating publication guard is held"):
+                        with publication_guard(target, create=create):
+                            self.fail("second caller entered a held guard")
+            with publication_guard(target, create=False) as same:
+                self.assertEqual(same, token)
+
+    def test_first_creation_race_yields_one_token_or_busy(self):
+        import threading
+        callers, rounds = 4, 200
+        with tempfile.TemporaryDirectory() as tmp:
+            for index in range(rounds):
+                target = Path(tmp) / f"wf{index}.json"
+                barrier = threading.Barrier(callers, timeout=30)
+                tokens, failures = [], []
+
+                def publish():
+                    try:
+                        barrier.wait()
+                        with publication_guard(target) as token:
+                            tokens.append(token)
+                    except FileExistsError as error:
+                        if str(error) != "Cooperating publication guard is held":
+                            failures.append(repr(error))
+                    except BaseException as error:
+                        failures.append(repr(error))
+
+                threads = [threading.Thread(target=publish) for _ in range(callers)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(timeout=30)
+                self.assertFalse(any(thread.is_alive() for thread in threads), f"round {index} hung")
+                self.assertEqual(failures, [], f"round {index}")
+                self.assertEqual(len(set(tokens)), 1, f"round {index}: {tokens}")
+                self.assertEqual(guard_path(target).read_bytes(), tokens[0].encode("ascii"))
+
     def test_changed_state_after_lock_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "wf.json"

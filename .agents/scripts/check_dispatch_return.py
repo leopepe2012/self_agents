@@ -227,7 +227,8 @@ def compute_verdict(
                     updated_at, "cycle-state.json.updated_at", warnings, errors
                 )
                 if moment is not None:
-                    age = (now - moment).total_seconds() / 60.0
+                    # Callers may pass `now` in whole seconds while updated_at has microseconds.
+                    age = (now.replace(microsecond=0) - moment.replace(microsecond=0)).total_seconds() / 60.0
                     if age < 0:
                         errors.append(
                             f"negative sidecar age ({age:.1f}m); timestamps are inconsistent"

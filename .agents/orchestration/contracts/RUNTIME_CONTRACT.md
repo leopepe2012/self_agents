@@ -464,7 +464,7 @@ The Python core is runtime-neutral. Only OMP implements this adapter here. At ma
 launch `python -u .agents/scripts/knowledge_runtime.py --host-server` as a direct child at the canonical
 root. Hold its private pipe. The server derives the parent PID, start and process observation domain.
 Its exclusive `knowledge-host-<pid>-<start_utc_ticks>-core-update.guard` is in `tempfile.gettempdir()`,
-not the checkout. Windows uses CIM and pins a process handle, rechecking the domain, parent PID and
+not the checkout. Windows uses a native snapshot and pins a process handle, rechecking the domain, parent PID and
 handle before requests. Linux (`/proc`) and macOS (`ps`, not verified natively) require a FIFO or socket
 and recheck the parent PID and liveness. Linux starts are boot-relative, not UTC. macOS cannot clear
 a descendant scan. Cross-domain observation cannot authorize interruption; see

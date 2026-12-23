@@ -20,37 +20,52 @@ from pathlib import Path
 from check_knowledge_targets import CheckError
 
 
-_CIM = """
-$ErrorActionPreference = 'Stop'
-$rows = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate |
-    ForEach-Object {
-        [pscustomobject]@{
-            ProcessId = $_.ProcessId
-            ParentProcessId = $_.ParentProcessId
-            CreationDate = if ($null -ne $_.CreationDate) {
-                $_.CreationDate.ToUniversalTime().Ticks.ToString([cultureinfo]::InvariantCulture)
-            }
-        }
-    })
-ConvertTo-Json -InputObject $rows -Compress
-"""
+def _nt_query():
+    import ctypes
+
+    query = ctypes.WinDLL("ntdll").NtQuerySystemInformation
+    query.argtypes = (ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32))
+    query.restype = ctypes.c_int32
+    return query
 
 
 def _windows_rows() -> list[dict]:
-    # Never search the checkout or PATH for the process observer.
-    system_root = Path(os.environ['SystemRoot'])
-    if not system_root.is_absolute():
-        raise ValueError('Invalid Windows system root')
-    powershell = system_root / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe'
-    result = subprocess.run(
-        [powershell, '-NoProfile', '-NonInteractive', '-Command', _CIM],
-        check=True, capture_output=True, timeout=15,
-    )
-    rows = json.loads(result.stdout)
-    # A real local enumeration must at least see the probe itself.
-    if not rows:
-        raise ValueError('CIM returned no processes')
-    return rows
+    """One native snapshot, including processes this user cannot open."""
+    import ctypes
+
+    class Process(ctypes.Structure):  # Leading fields of SYSTEM_PROCESS_INFORMATION (phnt ntexapi.h)
+        _fields_ = [("NextEntryOffset", ctypes.c_uint32), ("NumberOfThreads", ctypes.c_uint32),
+                    ("WorkingSetPrivateSize", ctypes.c_int64), ("HardFaultCount", ctypes.c_uint32),
+                    ("NumberOfThreadsHighWatermark", ctypes.c_uint32), ("CycleTime", ctypes.c_uint64),
+                    ("CreateTime", ctypes.c_int64), ("UserTime", ctypes.c_int64), ("KernelTime", ctypes.c_int64),
+                    ("ImageNameLength", ctypes.c_uint16), ("ImageNameMaximumLength", ctypes.c_uint16),
+                    ("ImageNameBuffer", ctypes.c_void_p), ("BasePriority", ctypes.c_int32),
+                    ("UniqueProcessId", ctypes.c_size_t), ("InheritedFromUniqueProcessId", ctypes.c_size_t)]
+
+    query, length, size = _nt_query(), ctypes.c_uint32(), 1 << 20
+    for _ in range(8):
+        buffer = ctypes.create_string_buffer(size)
+        status = query(5, buffer, size, ctypes.byref(length))  # SystemProcessInformation
+        if status != -0x3FFFFFFC:  # STATUS_INFO_LENGTH_MISMATCH (0xC0000004)
+            break
+        # Leave room for processes started before the next attempt.
+        size = max(size, length.value) + (1 << 18)
+    if status != 0:
+        raise OSError(f"Windows process list unavailable: 0x{status & 0xFFFFFFFF:08X}")
+
+    rows, offset = [], 0
+    while True:
+        if offset + ctypes.sizeof(Process) > min(length.value, size):
+            raise ValueError("Truncated Windows process list")
+        entry = Process.from_buffer(buffer, offset)
+        # Whole microseconds, as CIM reported them: retained host identities must still match.
+        # The constant is 1601-01-01 (the FILETIME epoch) in .NET ticks.
+        created = str(entry.CreateTime // 10 * 10 + 504911232000000000) if entry.CreateTime else None
+        rows.append({"ProcessId": entry.UniqueProcessId,
+                     "ParentProcessId": entry.InheritedFromUniqueProcessId, "CreationDate": created})
+        if not entry.NextEntryOffset:
+            return rows
+        offset += entry.NextEntryOffset
 
 
 def _linux_rows(proc_root=Path("/proc")) -> list[dict]:
@@ -122,11 +137,8 @@ def _windows_domain():
         _fields_ = [("identifier", ctypes.c_ubyte * 16), ("firmware_type", ctypes.c_uint32),
                     ("flags", ctypes.c_uint64)]
 
-    query = ctypes.WinDLL("ntdll").NtQuerySystemInformation
-    query.argtypes = (ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32))
-    query.restype = ctypes.c_int32
     boot, length = BootEnvironment(), ctypes.c_uint32()
-    status = query(90, ctypes.byref(boot), ctypes.sizeof(boot), ctypes.byref(length))  # SystemBootEnvironmentInformation
+    status = _nt_query()(90, ctypes.byref(boot), ctypes.sizeof(boot), ctypes.byref(length))  # SystemBootEnvironmentInformation
     if status != 0 or length.value < 16:
         raise OSError("Windows boot identifier unavailable")
     boot_id = uuid.UUID(bytes_le=bytes(boot.identifier))

@@ -150,6 +150,9 @@ def _template(index: bool, git_repo: bool, commit_order_doc: bool, ignore_plans:
         git(root, "config", "--local", "maintenance.auto", "false")
         git(root, "config", "--local", "gc.auto", "0")
         git(root, "config", "core.autocrlf", "false")
+        # Production commits as the user (knowledge_snapshot.publish_plan); CI has no global identity.
+        git(root, "config", "user.name", "Fixture")
+        git(root, "config", "user.email", "fixture@example.invalid")
         exclude = root / ".git" / "info" / "exclude"
         exclude.parent.mkdir(parents=True, exist_ok=True)
         exclude.write_text(".baselines/\n", encoding="utf-8")
