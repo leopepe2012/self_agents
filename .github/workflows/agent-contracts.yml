@@ -236,13 +236,74 @@ jobs:
         env:
           F05_TEST_PINNED: "1"
         run: python -m unittest discover -s .agents/tests -p "test_knowledge_smoke_setup.py" -v
+      # Lock, process and Git recovery paths whose behavior depends on Windows. Linux runs the full suites on every
+      # push; dispatch this workflow manually for the full Windows run. The canaries below follow the same split.
+      - name: Test Windows locking, process and Git recovery subset
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash
+        env:
+          CORE_LIFECYCLE_CAPTURES_DIR: ${{ runner.temp }}/core-lifecycle-captures
+        run: |
+          PYTHONPATH=.agents/tests python -m unittest -v \
+            test_runtime_state_publication.StatePublicationTests.test_failure_outcome_is_conservative \
+            test_runtime_state_publication.StatePublicationTests.test_w05e_diagnostics_preserve_recovery_authority \
+            test_runtime_state_publication.StatePublicationTests.test_failed_cleanup_does_not_imply_uncommitted_state \
+            test_runtime_state_publication.StatePublicationTests.test_state_cas_is_not_immutable_evidence_failure \
+            test_runtime_state_publication.StatePublicationTests.test_confirmed_commit_survives_cleanup_failure \
+            test_runtime_state_publication.StatePublicationTests.test_publication_retry_refuses_semantic_drift_and_no_progress \
+            test_runtime_state_publication.StatePublicationTests.test_unverified_durable_budget_never_resets_across_publication_calls \
+            test_runtime_state_publication.StatePublicationTests.test_shared_lock_and_stale_writer \
+            test_runtime_state_publication.StatePublicationTests.test_staged_guard_refuses_concurrent_recovery_and_persists_identity \
+            test_runtime_state_publication.StatePublicationTests.test_empty_guard_is_completed_only_by_a_creating_caller \
+            test_runtime_state_publication.StatePublicationTests.test_malformed_guard_is_refused_and_never_overwritten \
+            test_runtime_state_publication.StatePublicationTests.test_holder_of_a_fresh_guard_makes_other_callers_busy \
+            test_runtime_state_publication.StatePublicationTests.test_first_creation_race_yields_one_token_or_busy \
+            test_runtime_state_publication.StatePublicationTests.test_changed_state_after_lock_is_not_overwritten \
+            test_runtime_state_publication.StatePublicationTests.test_p1_v003_competing_claims_serialize_and_lookup_conflicts_and_stale \
+            test_runtime_state_publication.StatePublicationTests.test_cr018_scaffold_refuses_host_handlers_without_mutation \
+            test_runtime_state_publication.StatePublicationTests.test_p1_v003_host_bridge_non_server_invocations_refuse_without_mutation \
+            test_runtime_state_publication.StatePublicationTests.test_p1_v003_host_bridge_server_lock_capability_and_cooperative_limit \
+            test_runtime_state_publication.StatePublicationTests.test_p1_v003_after_commit_lost_reply_replays_without_duplicate_attempt \
+            test_runtime_state_publication.StatePublicationTests.test_p1_v009_lost_ack_keeps_committed_bytes_and_requires_reconciliation \
+            test_runtime_state_publication.StatePublicationTests.test_p1_v003_host_create_workflow_and_evidence_reserved_contracts \
+            test_knowledge_crash_recovery.PlanPublicationNegativeTests.test_wrong_package_is_refused_before_git_effect \
+            test_knowledge_crash_recovery.PlanPublicationNegativeTests.test_unassigned_slot_is_refused_before_git_effect \
+            test_knowledge_crash_recovery.PlanPublicationNegativeTests.test_changed_reviewed_bytes_are_refused_before_git_effect \
+            test_knowledge_crash_recovery.PlanPublicationRecoveryTests.test_plan_ref_crash_is_recoverable_and_reconciles_exact_marker_ref_index \
+            test_knowledge_crash_recovery.PlanPublicationRecoveryTests.test_intervening_target_drift_and_unrelated_request_are_refused \
+            test_knowledge_crash_recovery.PlanPublicationRecoveryTests.test_crash_before_plan_ref_transaction_leaves_no_git_effect \
+            test_knowledge_crash_recovery.LockRecoveryTests.test_terminal_lock_accepts_only_server_derived_diagnostic_and_recovers \
+            test_knowledge_crash_recovery.DelegatedWriterLockRecoveryTests.test_delegated_writer_reserve_crash_lock_is_registered_and_recovers \
+            test_knowledge_crash_recovery.DelegatedWriterLockRecoveryTests.test_delegated_writer_handback_crash_lock_is_registered_and_recovers \
+            test_knowledge_crash_recovery.TerminalSettlementCrashTests.test_crash_after_snapshot_persistence_before_attempt_cas_reuses_pinned_oid \
+            test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_attributable_bootstrap_lock_recovers_then_cancels_and_cleans_controls \
+            test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_pending_plan_effect_happened_is_recorded_once_under_checkout_drift \
+            test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_before_ref_cas_cancels_reservation_without_git_effect \
+            test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_after_checkout_sync_records_actual_oid_once_as_debt \
+            test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_unprovable_integrate_settles_uncertain_then_accept_as_is_closes_debt_without_git \
+            test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done \
+            test_knowledge_round2.HostDispatcherAuthorityTests.test_cr011_create_bootstrap_capability_identity_reset_and_read_only_projection \
+            test_knowledge_round2.RecoveryMarkerTests.test_cr013_marker_survives_wrong_snapshot_baseline_drift_and_retires_on_integrate \
+            test_knowledge_round2.NestedSupportInventoryTests.test_cr012_standalone_active_live_and_unknown_host_are_controls_exited_is_ignored \
+            test_knowledge_round2.SessionlessSuccessorTests.test_p2_v008_revert_receipt_refused_while_frontier_open_then_reverts_once_when_closed
       - name: Test Windows shared publication locking
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CORE_LIFECYCLE_CAPTURES_DIR: ${{ runner.temp }}/core-lifecycle-captures
         run: python -m unittest discover -s .agents/tests -p test_runtime_state_publication.py -v
       - name: Test Windows crash recovery
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CORE_LIFECYCLE_CAPTURES_DIR: ${{ runner.temp }}/core-lifecycle-captures
         run: python -m unittest discover -s .agents/tests -p "test_knowledge_crash_recovery.py" -v
       - name: Test Windows round 2 workflow authority
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CORE_LIFECYCLE_CAPTURES_DIR: ${{ runner.temp }}/core-lifecycle-captures
         run: python -m unittest discover -s .agents/tests -p "test_knowledge_round2.py" -v
-      # Linux runs both full suites every time; reserve full Windows runs for manual dispatch.
+      - name: Test Windows native process list
+        shell: bash
+        run: PYTHONPATH=.agents/tests python -m unittest -v test_knowledge_operator_recovery.WindowsProcessRowsTests
       - name: Test Windows core worktree lease canaries
         if: github.event_name != 'workflow_dispatch'
         shell: bash
@@ -262,6 +323,8 @@ jobs:
       - name: Test Windows native publication canary
         if: github.event_name != 'workflow_dispatch'
         shell: bash
+        env:
+          CORE_LIFECYCLE_CAPTURES_DIR: ${{ runner.temp }}/core-lifecycle-captures
         run: |
           log="$RUNNER_TEMP/native-publication-canary.log"
           node --test --test-reporter=tap --test-name-pattern="^(VP-022 stale lock: held publication guard refuses native start without fallback; released start, writer receipt and terminal link exactly|VP-022 native lifecycle replay preserves terminal evidence)$" .agents/tests/test_knowledge_core_task_guard.mjs \
@@ -274,6 +337,8 @@ jobs:
           grep -Fxq '# skipped 0' "$log"
       - name: Test Windows native core lifecycle receipts
         if: github.event_name == 'workflow_dispatch'
+        env:
+          CORE_LIFECYCLE_CAPTURES_DIR: ${{ runner.temp }}/core-lifecycle-captures
         run: node --test .agents/tests/test_knowledge_core_task_guard.mjs
       - name: Test Windows workflow case alias
         run: 'node --test --test-name-pattern="p1-v012: Windows case alias reopens workflow without selection" .agents/tests/test_advisor_reconciliation_f1.mjs'

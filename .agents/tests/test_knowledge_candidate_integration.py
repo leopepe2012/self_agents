@@ -7993,6 +7993,9 @@ def core_lifecycle_captures():
     and at each tester close point (open transport, claimed boundary, sealed
     report artifacts). Test classes copy a snapshot per test and mutate only
     their own copy; the lifecycle itself is never re-run per test.
+
+    With CORE_LIFECYCLE_CAPTURES_DIR set, later processes reuse the set kept
+    there; its manifest is written last, so a partial build is never loaded.
     """
     key = "core"
     if key in _CORE_CAPTURES:
@@ -8000,28 +8003,43 @@ def core_lifecycle_captures():
     import atexit
     import tempfile
     from pathlib import Path
+    # shortcut: no lock and no staleness check; sharers must run one after another on one source tree.
+    shared = os.environ.get("CORE_LIFECYCLE_CAPTURES_DIR")
+    shared = Path(shared).resolve() if shared else None
+    if shared:
+        shared.mkdir(parents=True, exist_ok=True)
+        manifest = shared / "manifest.json"
+        if manifest.is_file():
+            holder = {name: shared / folder
+                      for name, folder in json.loads(manifest.read_text(encoding="utf-8")).items()}
+            if holder and all(path.is_dir() for path in holder.values()):
+                _CORE_CAPTURES[key] = {"captures": holder}
+                return holder
+            manifest.unlink()
     class _LifecycleShell(unittest.TestCase):
         def runTest(self):
             pass
     shell = _LifecycleShell()
     holder = {}
     def open_capture(point, stage, root, extra=None):
-        target = Path(tempfile.mkdtemp(prefix="core-lifecycle-"))
+        target = Path(tempfile.mkdtemp(prefix="core-lifecycle-", dir=shared))
         target.rmdir()
         shutil.copytree(root, target)
         holder[f"{point}_{stage.lower()}"] = target
     # The shell never runs, so its own Workspace cleanup never fires; sweep
-    # the snapshot copies at process exit (git object files are read-only).
-    atexit.register(_discard_captures, key, holder)
+    # it and any unshared snapshot copies at process exit (git object files are read-only).
+    atexit.register(_discard_captures, shell, {} if shared else holder)
     CandidateIntegrationTests.run_stages(shell, lifecycle=True, active_v6=True,
                                         open_capture=open_capture)
-    _CORE_CAPTURES[key] = {"captures": holder, "shell": shell}
+    if shared:
+        partial = shared / "manifest.json.tmp"
+        partial.write_text(json.dumps({name: path.name for name, path in holder.items()}), encoding="utf-8")
+        os.replace(partial, manifest)
+    _CORE_CAPTURES[key] = {"captures": holder}
     return holder
 
-def _discard_captures(key, holder):
-    shell = _CORE_CAPTURES.get(key, {}).get("shell")
-    if shell is not None:
-        shell.doCleanups()
+def _discard_captures(shell, holder):
+    shell.doCleanups()
     for path in holder.values():
         remove_git_dir(path)
 
