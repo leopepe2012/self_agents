@@ -1429,14 +1429,14 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         return subprocess.run(["git", *args], cwd=path, capture_output=True, text=True,
                               encoding="utf-8", check=True).stdout.strip()
 
-    def fixture(self, *, change, integrate, capture="armed_pre_implement_testing"):
+    def fixture(self, *, change, integrate, capture="armed_pre_implement_testing", **drive_options):
         from test_runtime_state_publication import (
             OperationsHost, armed_operations_fixture, require_operations_module)
         operations = require_operations_module(self)
         root, workflow, state_ref = armed_operations_fixture(self, capture)
         base = {"operations": operations, "root": root, "workflow": workflow, "state_ref": state_ref,
                 "host": OperationsHost(root), "git": self.git_run, "revisions": {}, "round": 0}
-        return self.drive(base, change=change, integrate=integrate)
+        return self.drive(base, change=change, integrate=integrate, **drive_options)
 
     def drive(self, base, *, change, integrate, content=b"p2 integrated pre tester bytes\n"):
         """Run one native attempt of the currently armed boundary to a frozen terminal snapshot."""
@@ -1563,9 +1563,9 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
             request.update({"debt_refs": debt_refs, "consent": consent})
         return request
 
-    def debted(self, *, change=True):
+    def debted(self, *, change=True, **drive_options):
         """Integrated PRE attempt retired as non-delivered: one open integrated_debt."""
-        ctx = self.fixture(change=change, integrate=True)
+        ctx = self.fixture(change=change, integrate=True, **drive_options)
         self.non_deliver(ctx)
         view = ctx["operations"].inspect(ctx["root"], ctx["workflow"], host=ctx["host"])
         self.assertEqual(len(self.debt_blockers(view)), 1, view["blockers"])
@@ -2026,8 +2026,10 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
 
     def test_p2_v007_receipt_from_another_lineage_is_never_admitted_or_skipped(self):
         ctx = self.debted()
-        other = self.debted()
+        # A receipt ID digests its content: identical fixtures frozen in the same second share one.
+        other = self.debted(content=b"p2 foreign lineage bytes\n")
         own, foreign = self.receipt(ctx), self.receipt(other)
+        self.assertNotEqual(own["receipt_id"], foreign["receipt_id"], "the foreign receipt must be foreign")
         paths = [ctx["changed_path"]]
         consent = self.decision(ctx, "approve tester remediation")
         for index, refs in enumerate(([own["receipt_id"], foreign["receipt_id"]], [foreign["receipt_id"]])):

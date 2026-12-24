@@ -21,12 +21,14 @@ const selectionHead = sessionExport('selectionHead');
 const sessionIdentity = sessionExport('sessionIdentity');
 
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+// os.tmpdir() can be an 8.3 short path on Windows; the guard refuses a runtime root that is not its realpath.
+const tempDir = prefix => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 function gitIgnoreRuntime(f) {
   execFileSync('git',['init','-q'],{cwd:f.root});
   fs.writeFileSync(path.join(f.root,'.git/info/exclude'),'.agents/orchestration/runtime/\n');
 }
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'core-task-'));
+  const root = tempDir('core-task-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const dir = '.agents/orchestration/runtime/';
   const workflow = 'wf-test';
@@ -167,7 +169,7 @@ after(() => { if (testingCache.base) removeFixtureRoot(testingCache.base); });
 function testingArmedSource(t, phase = 'TESTING', legacyV1 = false) {
   const key = `${phase}:${legacyV1 ? 'v1' : 'v2'}`;
   if (!testingCache.captures.has(key)) {
-    if (!testingCache.base) testingCache.base = fs.mkdtempSync(path.join(os.tmpdir(), 'testing-armed-'));
+    if (!testingCache.base) testingCache.base = tempDir('testing-armed-');
     const args = ['-B', g1Driver, 'testing-armed-build', testingCache.base, phase];
     if (legacyV1) args.push('legacy-v1');
     const output = execFileSync(g1Python, args,
@@ -217,22 +219,23 @@ async function loadG1Gate(root, ctx, t, cleanupRoot) {
     events: {on: (name, callback) => bus.set(name, callback)},
     registerTool: tool => registered.push(tool)});
   const tools = new Map(registered.map(tool => [tool.name, tool]));
-  let shutdown = async () => {};
   let closed = false;
-  await hooks.get('session_start')({}, ctx);
-  shutdown = async () => {
+  const shutdown = async () => {
     if (closed) return;
     closed = true;
     await hooks.get('session_shutdown')?.({}, ctx);
   };
   if (t) t.after(async () => { try { await shutdown(); } finally { if (cleanupRoot) removeFixtureRoot(root); } });
+  // A failed start still owns a host server; left open it fails every later gate in this process.
+  try { await hooks.get('session_start')({}, ctx); }
+  catch (error) { await shutdown(); throw error; }
   return {root, ctx, hooks, events: bus, tools, shutdown};
 }
 async function g1ArmedGate(t, sourceOverride = null) {
   const source = sourceOverride ?? g1ArmedSource();
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'g1-gate-'));
+  const root = tempDir('g1-gate-');
   fs.cpSync(source.root, root, {recursive: true});
-  const sessions = fs.mkdtempSync(path.join(os.tmpdir(), 'g1-sessions-'));
+  const sessions = tempDir('g1-sessions-');
   const sessionFile = path.join(sessions, 'main.jsonl');
   fs.writeFileSync(sessionFile, '{"type":"session"}\n');
   const ctx = {cwd: root, agent: {kind: 'main'},
@@ -337,8 +340,8 @@ function openRawHost(root) {
 }
 
 async function withRawHost(source, body) {
-  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'raw-host-')));
-  const sessions = fs.mkdtempSync(path.join(os.tmpdir(), 'raw-host-sessions-'));
+  const root = tempDir('raw-host-');
+  const sessions = tempDir('raw-host-sessions-');
   fs.cpSync(source.root, root, {recursive: true});
   const host = openRawHost(root);
   try {
@@ -444,7 +447,7 @@ const scopeStateTemplate = (() => {
 })();
 
 function scopeRoot(t, { files = {}, adapters = true } = {}) {
-  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'scope-guard-')));
+  const base = tempDir('scope-guard-');
   t.after(() => removeFixtureRoot(base));
   const root = path.join(base, 'repo');
   const sessions = path.join(base, 'sessions');
@@ -674,7 +677,7 @@ test('p1-v004: adapter interrupted consent confirms, declines, headless and repl
       assert.ok(attempt.probe.scan.matches.some(row => row.ProcessId === spawned.child_pid));
       return {g, attemptId, view, childPid: spawned.child_pid};
     }
-    const rowsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'consent-rows-'));
+    const rowsDir = tempDir('consent-rows-');
     context.after(() => fs.rmSync(rowsDir, {recursive: true, force: true}));
     const rowsFile = path.join(rowsDir, 'rows.json');
     const scripts = path.join(REPO_ROOT, '.agents/scripts');
@@ -1094,7 +1097,7 @@ test('VP-022 stale lock: held publication guard refuses native start without fal
 });
 
 test('p1-v001: another main session inspects and continues workflow by ID without binding tools or touching unrelated work', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'core-p1-v001-'));
+  const root = tempDir('core-p1-v001-');
   execFileSync('git', ['init', '-q'], { cwd: root });
   fs.mkdirSync(path.join(root, '.git/info'), { recursive: true });
   fs.writeFileSync(path.join(root, '.git/info/exclude'), '.agents/orchestration/runtime/\n');
