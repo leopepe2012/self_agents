@@ -1,82 +1,12 @@
 # Impact-Aware Test Scope Selector
 
-## Purpose
-
-This document is the detailed source of truth for selecting the per-cycle behavioral test execution scope after a production or test-remediation delta.
-
-The selector is an **orchestrator-owned policy capability**. It preserves deterministic verification requirements. The optional Jev semantic resolver for bounded `impact_based` ambiguity is dormant and archived in [`archived/SEMANTIC_SELECTOR_RESOLVER.md`](./archived/SEMANTIC_SELECTOR_RESOLVER.md).
-
-Core boundary:
+The orchestrator uses this policy to select each final `TESTING` scope after a production or test-remediation delta. It adds no workflow state, owns no production or test mutation, and changes neither the approved `verification_plan` nor any approval boundary.
 
 > Impact discovery establishes what is structurally related. Semantic resolution evaluates behavioral relevance only inside that verified relation set. Orchestrator policy decides the final execution scope.
 
-The selector does not create workflow states, own implementation/test mutation, replace the approved `verification_plan`, or change approval boundaries.
+## 1. Discover impact
 
-## 1. Ownership and Decision Domains
-
-The selector separates three domains that must not be collapsed into one model decision.
-
-### 1.1 Impact Discovery
-
-Owner: orchestrator, using verified repository/workflow evidence.
-
-Impact discovery determines:
-
-- the actual implementation/remediation delta;
-- verified callers, consumers, dependencies, state/contract surfaces, and other structural relations;
-- direct changed behavior/acceptance surfaces;
-- material cross-cutting risk signals;
-- evidence gaps and unknown relationships;
-- the structural confidence/completeness of the impact picture.
-
-Evidence may come from:
-
-- implementation/remediation reports;
-- verified changed files/symbols;
-- approved behavior or acceptance references;
-- repository inspection or targeted exploration;
-- factual implementer impact handoff;
-- prior tester/reviewer evidence.
-
-A semantic resolver must not invent repository dependencies or compensate for missing structural discovery.
-
-### 1.2 Execution Policy
-
-Owner: orchestrator.
-
-Execution policy combines:
-
-- deterministic requirements;
-- structural confidence/completeness;
-- relation class;
-- material risks/triggers;
-- semantic assessment when available;
-- rollout mode;
-- reuse/freshness validity.
-
-Only execution policy produces the canonical case decision recorded in `test_execution_plan.decisions`.
-
-## 2. Selector Invariants
-
-The following rules are mandatory:
-
-1. Deterministic analysis runs before semantic resolution.
-2. `always` cases are selected regardless of semantic signal.
-3. Active approved triggers remain authoritative.
-4. Direct changed-behavior/acceptance cases remain authoritative.
-5. Broad-regression risk overrides remain authoritative.
-6. A case without a verified structural relation must not enter the semantic candidate frontier.
-7. Medium/low structural confidence must not be narrowed by a semantic resolver.
-8. Semantic resolver unavailability must not block the workflow; fall back to the existing conservative selector.
-9. The tester consumes the final `test_execution_plan` and must not independently call or reinterpret the semantic resolver.
-10. The selector uses the current implementation/remediation delta, not the original change scope by default.
-11. Semantic resolution must never be used to compensate for weak impact discovery.
-12. Shadow mode must not change the baseline selected/excluded execution scope.
-13. Scope outside the approved verification catalog still requires the normal scope-expansion approval path.
-
-## 3. Input Normalization
-
-Before classification, normalize the current cycle delta:
+Use verified evidence: implementation/remediation report, changed files/symbols, approved behavior refs, repository inspection or targeted exploration, factual implementer `impact_handoff`, prior tester/reviewer evidence. Establish the actual delta, its callers, consumers, dependencies and state/contract surfaces, direct behavior/acceptance surfaces, cross-cutting risks, unknown relationships and confidence:
 
 ```yaml
 actual_delta:
@@ -92,109 +22,56 @@ actual_delta:
   unknowns: []
 ```
 
-`behavior_refs` must point to approved behavior/acceptance intent or recorded change intent. They are not permission for an implementation agent to invent behavioral claims.
+- Use only the settled current implementation or remediation delta from core finalization, never an older retry, an independent worker index or a provisional or unsettled return.
+- `behavior_refs` point to approved behavior/acceptance or recorded change intent; an implementation agent may not invent them.
+- Keep `unknowns` explicit. An unverifiable relationship lowers confidence or completeness; nothing infers it silently. Missing evidence requires conservative selection.
+- An explicitly empty changed-path array claims zero delta; it is not an omission. Contradictory authoritative evidence is refused. Re-normalization never upgrades downgraded completeness. Malformed impact/trigger arrays stay unresolved, and foreign runtime symbol mappings prove no local consumer coverage.
 
-`unknowns` must remain explicit. Unknown or unverifiable relationships lower structural confidence/completeness rather than being silently inferred by the semantic resolver.
+## 2. Classify deterministically
 
-Use the current implementation or remediation delta, not an older retry or an independent worker index.
-Missing evidence requires conservative selection. A draft cannot authorize reuse or reconstruct a mutation receipt.
-Provisional or unsettled returns are not selection evidence; use only the settled current delta from core finalization.
-
-## 4. Deterministic Classification
-
-Apply deterministic classification before candidate construction:
+Deterministic analysis runs before any semantic resolution:
 
 ```text
-selection_policy = always
-    -> SELECT
-
-trigger_based + approved trigger active
-    -> SELECT
-
-direct acceptance/behavior intersection
-    -> SELECT as direct
-
-explicit broad-regression risk trigger
-    -> SELECT / EXPAND according to existing policy
-
-no verified structural relation
-    -> EXCLUDE from semantic frontier
+selection_policy = always                -> SELECT
+trigger_based + approved trigger active  -> SELECT
+direct acceptance/behavior intersection  -> SELECT as direct
+explicit broad-regression risk trigger   -> SELECT / EXPAND per existing policy
+no verified structural relation          -> EXCLUDE from semantic frontier
 ```
 
-Authoritative expansion signals include verified cross-cutting risks such as:
+Expansion signals: shared/core utility behavior, public contracts or schema, security boundaries, transaction/concurrency semantics, messaging/cache/distributed state, global runtime configuration, low-confidence blast radius, and unexpected downstream behavior seen in test/review evidence.
 
-- shared/core utility behavior;
-- public contracts or schema;
-- security boundaries;
-- transaction/concurrency semantics;
-- messaging/cache/distributed state;
-- global runtime configuration;
-- low-confidence blast-radius analysis;
-- unexpected downstream behavior revealed by test/review evidence.
+- These selections and risk overrides hold regardless of any semantic signal.
+- A semantic resolver may never invent dependencies, compensate for weak impact discovery, admit a case without a verified relation, or narrow a case at medium/low structural confidence.
+- Final policy combines deterministic requirements, confidence/completeness, relation class, risks/triggers, semantic assessment when available, rollout mode and reuse/freshness validity. Only that policy yields the canonical decision.
+- Scope outside the approved verification catalog needs the normal scope-expansion approval.
 
-A semantic resolver cannot override these conditions.
+## 3. Record provenance
 
-## 5. Selection Provenance
+`test_execution_plan.decisions` (shape in `TESTING_CONTRACT.md`) is canonical: `case_id`, `mode: execute | reuse`, `selection_source`, `assessment_ref`, `reason`, `evidence_ref`, `validity_assessment`. Active sources are `deterministic`, `risk_override` and `fallback_conservative`. Link resolver provenance only through `selection_source` and `assessment_ref`; never copy the final decision into a semantic assessment or treat provenance as execution authority.
 
-The canonical decision lives in `test_execution_plan.decisions` (shape defined in `TESTING_CONTRACT.md`): `case_id`, `mode: execute | reuse`, `selection_source`, `assessment_ref`, `reason`, `evidence_ref`, and `validity_assessment`. Active selection sources are `deterministic`, `risk_override`, and `fallback_conservative`; resolver-specific sources (`jev_promoted`, `jev_narrowed`, `shadow_baseline`) are defined in the archive. Link any resolver provenance through `selection_source` and `assessment_ref` only; never duplicate the complete final decision inside a semantic assessment, and never treat provenance as execution authority.
+`python .agents/scripts/build_test_execution_plan.py`, fed from the approved verification plan, may draft `always` cases, `impact_paths` glob matches and evaluated triggers. It lists every other case in `unresolved_cases` and never excludes one. The draft is not dispatchable until the orchestrator resolves it here. It cannot authorize reuse, risk expansion or semantic narrowing, or reconstruct a mutation receipt.
 
-`python .agents/scripts/build_test_execution_plan.py` may draft the deterministic part of these decisions (`always` cases, `impact_paths` glob matches, explicitly evaluated triggers); the draft lists every other case in `unresolved_cases`, never excludes an unresolved case, and is not dispatchable until the orchestrator resolves it under this selector.
+## 4. PRE and first final cycle
 
-## 6. Remediation Cycles
+- `PRE_IMPLEMENT_TESTING` is outside this selector: it follows the approved `verification_plan` and `pre_test_execution_plan`, has no delta, builds no frontier, makes no `impact_based`/`trigger_based` selection and never invokes Jev here.
+- PRE evidence is never reusable by `TESTING`, even when the file set is unchanged. `implementation_feedback` is never reusable or counted as `executed` or `satisfied`.
+- The first post-implementation cycle fresh-runs every direct base obligation, then applies this selector to the actual delta.
 
-Always rebuild impact assessment from the **current remediation delta**.
+## 5. Remediation cycles
 
-Do not automatically reuse the original implementation frontier or original Jev assessment.
+- Always rebuild impact assessment from the current remediation delta, not the original frontier or Jev assessment.
+- Rerun the check that exposed the repaired defect. Invalidate reuse whose evidence assumptions the repair affects.
+- Broaden scope when review/test evidence shows a wider blast radius, within the approval rule above.
 
-Additional rules:
+## 6. Tester boundary
 
-- rerun the check that exposed the repaired defect;
-- invalidate reuse when the repair affects its prior evidence assumptions;
-- broaden scope when review/test evidence establishes a wider blast radius;
-- keep scope outside the approved verification catalog behind the normal approval path.
+`tester` executes the final `test_execution_plan`. It never calls Jev, reinterprets semantic probabilities or outcomes, or narrows or broadens the selected scope. It reports a newly found affected surface to the orchestrator, which reassesses.
 
-### 6.1 Pre-implementation phase and initial post cycle
+## 7. Archived semantic resolver
 
-Pre-implementation phase is outside this selector. `PRE_IMPLEMENT_TESTING` is driven by the approved `verification_plan` and `pre_test_execution_plan`; it has no implementation delta, so it builds no frontier and makes no `impact_based` or `trigger_based` selection. Jev is not invoked in `PRE_IMPLEMENT_TESTING` **by this POST impact selector**.
+The optional Jev resolver (`jev_judge_batch`) stays `disabled`. Shadow runs only for a recorded calibration objective with an eligible bounded frontier and never changes the baseline scope. Resolver failure or absence falls back to this conservative selector without blocking `TESTING`. The full contract, including the `jev_promoted`, `jev_narrowed` and `shadow_baseline` sources, is in [`archived/SEMANTIC_SELECTOR_RESOLVER.md`](./archived/SEMANTIC_SELECTOR_RESOLVER.md); revive it only through that archive's calibration and rollout ladder.
 
-Evidence from that phase never enters the selector's reuse path:
+## 8. Changing this policy
 
-- pre-implementation evidence is not reusable by `TESTING`, even when the file set is unchanged;
-- `implementation_feedback` is not reusable and is never counted as `executed` or `satisfied`;
-- the first post-implementation cycle fresh-runs every direct base obligation, then applies this selector (including `impact_based` and `trigger_based` selection) to the actual delta;
-- later remediation cycles remain delta-based under section 6.
-
-## 7. Tester Boundary
-
-`tester` receives the final `test_execution_plan` and executes it.
-
-Semantic provenance is informational for tester execution. Tester must not:
-
-- call Jev independently;
-- reinterpret semantic probabilities/outcomes;
-- independently narrow or broaden the orchestrator-selected regression scope.
-
-If execution reveals a previously unknown affected surface, tester reports that evidence to the orchestrator, which rebuilds the assessment as necessary.
-
-## 8. Validation Requirements
-
-Contract-level scenarios must cover at least:
-
-```text
-always case remains selected
-active trigger remains selected
-direct case remains selected
-high-risk expansion cannot be narrowed
-remediation uses remediation delta
-tester lifecycle/ownership remains unchanged
-PRE evidence and implementation_feedback never reused
-first post-implementation cycle fresh-runs direct base obligations
-```
-
-Resolver-specific validation scenarios are archived with the resolver contract. Existing workflow lifecycle validators/smoke tests must remain green. The selector itself adds no workflow state or transition; the separate `PRE_IMPLEMENT_TESTING` state is defined by the workflow state models.
-
-## 9. Archived semantic resolver
-
-The optional Jev semantic resolver (`jev_judge_batch`) is dormant: the initial mode is `disabled`; shadow runs only for a recorded calibration objective with an eligible bounded frontier and never changes baseline selected/excluded scope; resolver failure falls back to this conservative selector without blocking `TESTING`. The complete resolver contract — candidate frontier, assessment wiring, three-layer decision trace, policy reducer, additive `semantic_selector` trace, rollout modes, calibration model, fallback rules, and shadow telemetry — is archived verbatim in [`archived/SEMANTIC_SELECTOR_RESOLVER.md`](./archived/SEMANTIC_SELECTOR_RESOLVER.md), together with the semantic-resolution ordering rules moved from `TESTING_CONTRACT.md`. Revive it only through that archive's calibration and rollout ladder.
-
-Use the approved verification plan for the projection. An explicitly empty changed-path array is a claim of zero delta, not omission; contradictory authoritative evidence is refused. Previously downgraded completeness is never upgraded by re-normalization. Malformed impact/trigger arrays remain unresolved, and foreign runtime symbol mappings cannot establish local consumer coverage. The deterministic builder cannot grant risk expansion, reuse or semantic narrowing authority; existing orchestrator approval and archived Jev rollout rules remain controlling.
+Validation scenarios must still cover: always, active-trigger and direct cases stay selected; high-risk expansion cannot be narrowed; remediation uses its own delta; tester ownership is unchanged; PRE evidence and `implementation_feedback` are never reused; the first post-implementation cycle fresh-runs direct obligations. Keep workflow lifecycle validators and smoke tests green.

@@ -1,122 +1,74 @@
 # Result Contract (`result-contract/v1`)
 
-Apply the same payload and local check on OMP, Claude Code and Codex before declaring or accepting `result-contract/v1`.
-Children perform only their assigned state and propose events. The orchestrator retains state, transition,
-guard and approval authority. The registry covers implementer and delegated worker production, plus core
-v6 preparation, PRE, final testing and return-only review. Other roles/states retain existing handoffs.
+Use the same payload and local check on OMP, Claude Code and Codex before declaring or accepting a result. Children do only their assigned state and propose events; the orchestrator keeps state, transition, guard and approval authority. The registry covers implementer and delegated-worker production plus core v6 preparation, PRE, final testing and return-only review. Other roles and states keep their existing handoffs.
 
 ## Declaration and rollout
 
-A dispatch declares the contract by having a **dispatch record**. A new orchestrated dispatch matching an
-original `implementer.change` row declares `result-contract/v1`; the four additional rows are mandatory only
-for core v6 delivery dispatches (currently staged), not an implicit v5 rollout; a workflow instance that
-began before landing keeps legacy results. No record means legacy: the existing role handoff and the existing
-acceptance rules apply unchanged. A declared dispatch never falls back: an invalid return is refused under
-the existing recovery policy, never re-read as legacy. Fresh claim-bound core finalization may construct
-the complete envelope from deterministic dispatch identity and an explicitly supported factual reference
-as described below; other transports require the complete original envelope.
+A dispatch declares the contract by having a **dispatch record**. Every new orchestrated dispatch matching an `implementer.change` row declares it. The four other rows are mandatory only for core v6 delivery. Without a record the legacy handoff and acceptance apply; note in `metadata.additional_context.notes` that a workflow predating the contract stays legacy. A declared dispatch never falls back: refuse an invalid return under existing recovery policy, never re-read it as legacy.
 
-Dispatch record keys:
-
-| Key | Rule |
+| Record key | Rule |
 |---|---|
 | `result_contract` | `result-contract/v1` |
-| `dispatch_id` | `^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$`; for `nested` it is the nested envelope's `delegation_id` |
+| `dispatch_id` | `^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$`; for `nested` the envelope's `delegation_id` |
 | `invocation_kind` | `workflow`, `direct` or `nested` |
-| `agent`, `variant` | the dispatched role and the registry variant |
+| `agent`, `variant` | dispatched role and registry variant |
 | `allowed_events` | the state's allowed events; `[]` outside a workflow |
-| `mutation_boundary` | `{ownership, write_intent, baseline_required}` as in `DISPATCH_CONTRACT.md` |
-| `workflow_id`, `current_state` | required when `workflow`; forbidden otherwise |
-| `parent {role, id}` | required when `nested`; forbidden otherwise |
-| `agent_config {runtime, model, repository_root}` | optional; the receipt is compared with it |
-| `assurance {bundle_sha256, prompt_sha256}` | optional; present only for an assured dispatch |
+| `mutation_boundary` | `{ownership, write_intent, baseline_required}` per `DISPATCH_CONTRACT.md` |
+| `workflow_id`, `current_state` | required for `workflow`, else forbidden |
+| `parent {role, id}` | required for `nested`, else forbidden |
+| `agent_config {runtime, model, repository_root}` | optional; compared with the receipt |
+| `assurance {bundle_sha256, prompt_sha256}` | only for an assured dispatch |
 
-The record is a separate file, so neither `validate_subagent_dispatch.py` nor the assurance input changes.
-For an instance that began before this contract landed, the orchestrator records in `metadata.additional_context.notes`
-that its remaining dispatches stay legacy.
+The record is a separate file; it changes neither `validate_subagent_dispatch.py` nor the assurance input.
 
 ## Producer discovery (read-only)
 
-Use `python .agents/scripts/check_result_contract.py --root . --dispatch <dispatch-record> --describe-dispatch`
-when constructing a declared result. It derives exact identity, required/forbidden fields, allowed events,
-canonical envelope/result schemas and a required factual-field template from the existing registry and schemas.
-The template contains symbolic actual-value/array markers, not a result to submit. It never asserts that
-the fresh core transport is eligible, fills facts or grants acceptance; use complete envelopes unless that
-transport has explicitly been selected. The same checker remains authoritative. Do not copy a second payload
-schema into role guides.
+`python .agents/scripts/check_result_contract.py --root . --dispatch <dispatch-record> --describe-dispatch` derives exact identity, required/forbidden fields, allowed events, schemas and a factual-field template. The template holds symbolic markers: it is not a result, fills no facts, grants no acceptance and does not show that the fresh core transport applies. Use complete envelopes unless that transport was explicitly selected. Do not copy payload schemas into role guides.
 
 ## Envelope
 
-Flat top-level fields of the complete envelope, a superset of the `handoff.json` shape that `dispatch_assurance.py accept`
-reads. `envelope.schema.json` sets `additionalProperties: false`. Required deterministic fields in this table
-are required in the canonical envelope; only the fresh core-finalization path below may derive omitted identity
-from pinned evidence. Direct, nested, assurance acceptance, legacy and separate indexing retain the complete
-original transport.
+Flat top-level fields, no others (`envelope.schema.json`, `additionalProperties: false`), a superset of the `handoff.json` that `dispatch_assurance.py accept` reads. Children echo identity verbatim and never invent it. Only [fresh core finalization](#versioned-finalization-projection) may derive omitted identity; direct, nested, assured, legacy and separately indexed results need the complete original envelope.
 
 | Field | Rule |
 |---|---|
-| `result_contract` | Required. Exactly `result-contract/v1`. |
-| `variant` | Required. Equals the dispatch record's `variant`. |
-| `invocation_kind`, `dispatch_id` | Required. Echo the dispatch record. |
-| `agent`, `executor_agent` | Required. Both equal the dispatched agent; a delegated worker returns `worker` in both. |
-| `workflow_id`, `current_state` | Required when `workflow`; forbidden otherwise. |
-| `parent {role, id}` | Required when `nested`; forbidden otherwise. |
-| `bundle_sha256`, `prompt_sha256` | Required when the dispatch record has `assurance`; forbidden otherwise. |
-| `status` | Per registry row. |
-| `proposed_event` | Per registry row. |
-| `context_preflight` | Required. The ten keys of `CONTEXT_GATE.md`; the two list fields are arrays. |
-| `changed_paths` | Required array of workspace-relative POSIX paths. |
-| `gaps` | Required array of `{detail, blocking}`; may be empty. |
-| `result` | Required object, validated by the variant schema. |
-
-A child echoes identity from the dispatch verbatim and never invents it. Presence rules that depend on `invocation_kind`,
-assurance or the registry row cannot be expressed in the schema keyword subset, so the check enforces them
-(`identity_field_missing`, `identity_field_forbidden`).
+| `result_contract`, `variant`, `invocation_kind`, `dispatch_id` | required; equal the dispatch record |
+| `agent`, `executor_agent` | required; both the dispatched agent (`worker` in both for a delegated worker) |
+| `workflow_id`, `current_state` | required for `workflow`, else forbidden |
+| `parent {role, id}` | required for `nested`, else forbidden |
+| `bundle_sha256`, `prompt_sha256` | required when the record has `assurance`, else forbidden |
+| `status`, `proposed_event` | per registry row |
+| `context_preflight` | required; the ten keys of `CONTEXT_GATE.md`, both list fields as arrays |
+| `changed_paths` | required array of workspace-relative POSIX paths |
+| `gaps` | required array of `{detail, blocking}`; may be empty |
+| `result` | required object, validated by the variant schema |
 
 ## Registry and variants
 
-`result-contract/registry.json` holds `rows`. A dispatch resolves to exactly one row, by `(variant, agent, invocation_kind, current_state, parent role)`, or is refused. The validator keyword subset is the one `validate_runtime_state.py` supports; there is no `oneOf` and no third-party library.
+`result-contract/registry.json` resolves a dispatch to exactly one row by `(variant, agent, invocation_kind, current_state, parent role)`, or refuses it. The schemas may use only the validator keyword subset that `validate_runtime_state.py` supports; there is no `oneOf` and no third-party library.
 
-| `variant` | `agent` | `invocation_kind` | `current_state` | `status` | `proposed_event` | impact projection |
-|---|---|---|---|---|---|---|
-| `implementer.change` | `implementer` | `workflow` | `IMPLEMENTATION`, `REMEDIATION` | forbidden | required | yes |
-| `implementer.change` | `worker` | `workflow` | `IMPLEMENTATION`, `REMEDIATION` | `completed`, `needs_escalation`, `blocked` | forbidden | yes |
-| `implementer.change` | `worker` | `direct` | — | same | forbidden | yes |
-| `implementer.change` | `worker` | `nested`, `parent.role: implementer` | — | same | forbidden | yes |
-| `implementer.prepare` | `implementer` | `workflow` | `PREPARE_CODEBASE` | forbidden | required | no |
-| `tester.pre` | `tester` | `workflow` | `PRE_IMPLEMENT_TESTING` | forbidden | required | no |
-| `tester.verify` | `tester` | `workflow` | `TESTING` | forbidden | required | no |
-| `reviewer.review` | `code_reviewer` | `workflow` | `CODE_REVIEW` | forbidden | required | no |
+| `variant` | `agent` / `invocation_kind` / `current_state` | `status` | `proposed_event` |
+|---|---|---|---|
+| `implementer.change` | `implementer` / `workflow` / `IMPLEMENTATION`, `REMEDIATION` | forbidden | required |
+| `implementer.change` | `worker` / `workflow` / `IMPLEMENTATION`, `REMEDIATION` | `completed`, `needs_escalation`, `blocked` | forbidden |
+| `implementer.change` | `worker` / `direct`, or `nested` with `parent.role: implementer` | same | forbidden |
+| `implementer.prepare` | `implementer` / `workflow` / `PREPARE_CODEBASE` | forbidden | required |
+| `tester.pre` | `tester` / `workflow` / `PRE_IMPLEMENT_TESTING` | forbidden | required |
+| `tester.verify` | `tester` / `workflow` / `TESTING` | forbidden | required |
+| `reviewer.review` | `code_reviewer` / `workflow` / `CODE_REVIEW` | forbidden | required |
 
-Where a role has no status vocabulary (`implementer`), `status` is forbidden and the outcome is carried by
-`result.compile_validation.result` and `proposed_event`. A `blocked` or `needs_escalation` result is schema-valid.
-Violations are `status_not_allowed`, `proposed_event_missing` and `proposed_event_forbidden`; `executor_agent_mismatch`
-applies when `executor_agent` differs from the dispatched agent.
+Only `implementer.change` rows have the impact projection. `result` content:
 
-`implementer-change.schema.json` describes `result`: required `compile_validation {commands, result: passed | failed | blocked, mode: executed | reused}`,
-`impact_handoff` (the seven array keys of `implementer.md`; optional `structural_completeness: complete | partial | unknown`
-and `unknowns`), `documentation_updates` and `comment_coverage`. Other keys the role already returns stay
-allowed and unconstrained. There is no worker-specific schema.
+- `implementer.change`: `compile_validation {commands, result: passed | failed | blocked, mode: executed | reused}`, `impact_handoff` (the seven array keys of `implementer.md`; optional `structural_completeness: complete | partial | unknown` and `unknowns`), `documentation_updates` and `comment_coverage`. Other role keys are allowed unchecked. `blocked` or `needs_escalation` is schema-valid.
+- `implementer.prepare`: `codebase_preparation_manifest_ref` and executed-only `compile_validation`; success needs the manifest ref and a passed compile with commands.
+- `tester.pre`: `pre_test_report {status, cycle_token, report_ref, manifest_ref}`; `baseline_ready` needs ready status and both canonical refs.
+- `tester.verify`: `test_report {status, cycle_token, report_ref}`; `tests_passed` needs passed status and the canonical report ref.
+- `reviewer.review`: `review_summary {assessment}`, `review_findings` with canonical fields and stable id, and `documentation_comment_findings`. The return-only reviewer writes no report; the orchestrator persists the handoff. `review_accepted` needs a nonblocking assessment and no Critical/High finding; `findings_found` needs findings.
 
-For the additional core v6 delivery rows, reuse the existing envelope and role-specific authoritative report/acceptance
-rules:
-- `implementer.prepare`: `result.codebase_preparation_manifest_ref` and `compile_validation` (executed only); success requires manifest ref and passed compile with commands.
-- `tester.pre`: `result.pre_test_report {status, cycle_token, report_ref, manifest_ref}`; `baseline_ready` requires ready status and both canonical report/manifest refs.
-- `tester.verify`: `result.test_report {status, cycle_token, report_ref}`; `tests_passed` requires passed status and canonical report ref.
-- `reviewer.review`: `result.review_summary {assessment}`, `review_findings` with the canonical finding fields (including stable id), and `documentation_comment_findings`. Return-only reviewer does not write the report; orchestrator persists actual handoff. `review_accepted` requires nonblocking assessment and no Critical/High findings; `findings_found` requires findings.
-A failure may lack artifact references (null); it is schema-valid only with consistent outcome. No success
-with a blocking gap. These are result projections, not replacement schemas for canonical preparation/test/review
-artifacts or ordinary guard validation. Core checks supplied artifact references against current runtime
-slots and tester cycle token against `execution.dispatch_return.cycle_token`. Orchestrator must still validate
-canonical report contents, actual delivery/evidence, preparation manifest/compile, review findings and independent
-transition predicates. `stage_result_inconsistent` is a schema error. No transition authorization. New rows
-do not change the v5 declaration policy.
+A failure may have null artifact refs only with a consistent outcome; never report success with a blocking gap. These projections replace neither canonical artifacts nor guards. The core matches refs with runtime slots and the tester token with `execution.dispatch_return.cycle_token`; the orchestrator still validates report contents, actual delivery and evidence, manifest and compile, findings and transition predicates.
 
 ## Transport
 
-The payload is one JSON object, either a whole JSON file or the only block between `RESULT_CONTRACT_BEGIN`
-and `RESULT_CONTRACT_END`, each alone on a line, with any prose around it. Both transports give byte-identical
-check output. No block is `payload_not_found`; two blocks are `payload_ambiguous`; a non-object is `payload_not_object`.
+One JSON object, either a whole JSON file or the only block between `RESULT_CONTRACT_BEGIN` and `RESULT_CONTRACT_END`, each alone on a line, with any prose around it. Both transports give byte-identical check output.
 
 ## Acceptance check
 
@@ -126,57 +78,39 @@ python .agents/scripts/check_result_contract.py --root <root> --dispatch <record
 python .agents/scripts/check_result_contract.py --root <root> --validate-registry
 ```
 
-Paths are relative to `--root` and must stay inside it. The check reads only the named inputs, the registry
-and schemas, and tests that the receipt's `authoritative_gate` exists. It runs no Git command, no subprocess
-and no workspace scan, and never writes runtime state.
-
-It reports three separate outcomes and no aggregate flag (the output has no key named `valid` or `accepted`):
+Paths are relative to `--root` and stay inside it. The check reads only named inputs, registry and schemas. It runs no Git, subprocess or workspace scan, never writes runtime state and writes only the files named by `--output` and `--emit-impact-handoff`. `--validate-registry` checks that every row names an existing schema and a canonical role and that no two rows match one dispatch. The output has no aggregate `valid` or `accepted` key:
 
 - `schema {outcome: valid | invalid, errors[] {code, path, message}}`
-- `dispatch_boundary {outcome: verified | not_verified | violated, reasons[]}`, evaluated only for a schema-valid payload; otherwise `not_verified` with `schema_invalid`.
-- `transition {outcome, proposed_event, in_allowed_events}`: `outcome` is always `not_evaluated`; the check reports only membership of `proposed_event` in `allowed_events`. Guard evaluation stays with the orchestrator.
-
-The output also carries `result_contract`, `dispatch_id`, `variant`, `context_preflight {receipt, gate_performed}`
-and `transition_authorized`, always `false`.
+- `dispatch_boundary {outcome: verified | not_verified | violated, reasons[]}`, evaluated only for a schema-valid payload, else `not_verified` with `schema_invalid`
+- `transition {outcome, proposed_event, in_allowed_events}`, with outcome always `not_evaluated`
+- `result_contract`, `dispatch_id`, `variant`, `context_preflight {receipt, gate_performed}` and `transition_authorized`, always `false`
 
 | Exit | Meaning |
 |---|---|
-| 0 | `schema.outcome: valid` and `dispatch_boundary.outcome: verified`. Never a transition permission. |
-| 1 | `schema.outcome: invalid`; or `--validate-registry` found an inconsistency. |
-| 3 | `schema.outcome: valid` and `dispatch_boundary.outcome` is `not_verified` or `violated`. |
-| 2 | Refusal: `{"refused": true, "errors": [...]}`; nothing is written. |
+| 0 | schema valid and boundary verified; never a transition permission |
+| 1 | schema invalid, or `--validate-registry` found an inconsistency |
+| 3 | schema valid, boundary `not_verified` or `violated` |
+| 2 | refusal `{"refused": true, "errors": [...]}`; nothing is written |
 
-Codes:
-
-- Schema errors: `payload_not_found`, `payload_ambiguous`, `payload_not_object`, `contract_marker_missing`, `contract_version_mismatch`, `variant_mismatch`, `schema_violation`, `identity_field_missing`, `identity_field_forbidden`, `status_not_allowed`, `proposed_event_missing`, `proposed_event_forbidden`, `executor_agent_mismatch`, `impact_changed_files_mismatch`.
-- Boundary reasons: `schema_invalid`, `identity_mismatch`, `receipt_incomplete`, `receipt_mismatch`, `gate_path_unresolvable`, `boundary_evidence_missing`, `boundary_evidence_dispatch_mismatch`, `boundary_evidence_method_mismatch`, `mutation_conflicts_with_write_intent_none`, `isolation_evidence_missing`, `changed_paths_mismatch`, `out_of_scope_paths`.
+- Schema errors: `payload_not_found`, `payload_ambiguous` (two blocks), `payload_not_object`, `contract_marker_missing`, `contract_version_mismatch`, `variant_mismatch`, `schema_violation`, `identity_field_missing`, `identity_field_forbidden`, `status_not_allowed`, `proposed_event_missing`, `proposed_event_forbidden`, `executor_agent_mismatch`, `impact_changed_files_mismatch`, `stage_result_inconsistent`.
+- Boundary reasons: `schema_invalid` when the payload is not schema-valid. [Dispatch boundary](#dispatch-boundary) gives the other codes with their conditions.
 - Refusals: `input_unreadable`, `dispatch_record_invalid`, `variant_not_registered`, `registry_invalid`.
-
-`--validate-registry` checks that every row names an existing schema and a canonical role and that no two
-rows match the same dispatch.
 
 ### Project knowledge result check
 
-For definition 6 delivery, publish ordinary artifact slots (and close tester stage where applicable), then use [core finalization](./RUNTIME_CONTRACT.md#default-v6-core-lifecycle) via `activation-publish --publish-operation finalize-return` with exact evidence pointers. Do not separately index a new core return; low-level resolve/commit remain compatibility/debug paths. Failure or uncertainty retains the boundary until verified recovery. Pilot/native enrollment is retired.
+For definition 6 delivery publish ordinary artifact slots, close the tester stage where applicable, then use [core finalization](./RUNTIME_CONTRACT.md#default-v6-core-lifecycle) via `activation-publish --publish-operation finalize-return` with exact evidence pointers. Never index a new core return separately; low-level resolve/commit are compatibility/debug paths. Failure or uncertainty keeps the boundary until verified recovery.
 
-For v1 instances of `wf_feature_development`, `wf_bug_resolving`, and `wf_quick_update`, after accepting each `implementer.change` result or legacy implementer or delegated-worker production result, run `python .agents/scripts/check_knowledge_targets.py result --root . --implementation-plan <path> --baseline <dispatch-baseline>`. Use that dispatch's own baseline, including for remediation. Exit 0 permits normal routing; a nonzero exit stops acceptance of further work on that scope and requires plan revision and user approval before continuing. Unusable input or evidence is a blocker, not a pass. Keep reported deviations for the final report. The result schema and `documentation_updates` are unchanged; the checker derives deviations from the verified delta instead.
-
-The dispatch baseline must use the project knowledge baseline format.
+For v1 delivery instances, after accepting each implementer or delegated-worker production result, run `python .agents/scripts/check_knowledge_targets.py result --root . --implementation-plan <path> --baseline <dispatch-baseline>` with that dispatch's own baseline in the project knowledge format, remediation included. Nonzero stops further work on that scope until plan revision and user approval; unusable input or evidence is a blocker, not a pass. Keep reported deviations for the final report.
 
 ## Dispatch boundary
 
-**Identity.** Result identity fields equal the dispatch record, including both digests when assured; a difference
-is `violated`: `identity_mismatch`.
-
-**Receipt.** A schema-valid receipt is not proof that the gate ran, and exit 0 is not proof either.
-
-- `context_preflight.status` other than `complete` is `not_verified`: `receipt_incomplete`.
-- `repository_root` and `runtime` equal the dispatch `agent_config` when present, and `role_instruction` equals `.agents/agent_instructions/<agent>.md`; a difference is `not_verified`: `receipt_mismatch`. Without independent context observation the configured model comparison remains informational.
-- `authoritative_gate` is `not_found` or a safe workspace-relative existing regular file; otherwise `not_verified`: `gate_path_unresolvable`.
-- `gate_paths_read` and caller/child ordinals never prove execution: they remain `unverified_claim`/`not_verified`. Only a trusted native context observation can make `context_preflight.gate_performed` `evidenced`.
-
-**Boundary evidence.** The orchestrator, as boundary owner, writes the evidence; the check only reads it
-and does not treat the child's claims as evidence.
+- **Identity** fields, both digests when assured, equal the record, else `violated`: `identity_mismatch`.
+- **Receipt:** a valid receipt or exit 0 never proves the gate ran. Each of these conditions is `not_verified` with its code:
+  - `receipt_incomplete`: `context_preflight.status` is not `complete`.
+  - `receipt_mismatch`: `repository_root` or `runtime` differs from `agent_config` when it is present, or `role_instruction` is not `.agents/agent_instructions/<agent>.md`.
+  - `gate_path_unresolvable`: `authoritative_gate` is neither `not_found` nor the workspace-relative path of a safe existing regular workspace file.
+- **Receipt limits:** the model comparison is informational without independent context observation. `gate_paths_read` and ordinals stay `unverified_claim`; only a trusted native observation makes `gate_performed` `evidenced`.
+- **Boundary evidence** is written by the orchestrator; the child's claims are not evidence. Supply the fields of the required method. `gate_paths_read` is optional. `actual_changed_paths` and `out_of_scope_paths` contain workspace-relative POSIX strings; a non-string element in either makes the evidence unusable (`not_verified`: `boundary_evidence_missing`):
 
 ```json
 { "dispatch_id": "<id>", "method": "tool_history | isolation | baseline_comparison",
@@ -186,104 +120,39 @@ and does not treat the child's claims as evidence.
   "gate_paths_read": [] }
 ```
 
-Only the fields of the required method are needed; `gate_paths_read` is optional. Evidence path lists (`actual_changed_paths`,
-`out_of_scope_paths`) hold workspace-relative POSIX path strings; a list with a non-string element is unusable
-evidence (`boundary_evidence_missing`).
-
-| Dispatch `write_intent` / `baseline_required` | Required method | `verified` when | Otherwise |
+| `write_intent` / `baseline_required` | Method | `verified` when | Otherwise |
 |---|---|---|---|
-| `none` / `false` | `tool_history` | `mutation_observed` is `false` and `changed_paths` is empty | `violated`: `mutation_conflicts_with_write_intent_none` |
-| `support_artifacts` / `false` | `isolation` | `isolation.tool` and `isolation.path_scope` are nonempty; `changed_paths` may be nonempty | `not_verified`: `isolation_evidence_missing` |
-| any / `true` | `baseline_comparison` | `changed_paths` and `actual_changed_paths` are equal as sets and `out_of_scope_paths` is empty | `violated`: `changed_paths_mismatch` or `out_of_scope_paths` |
+| `none` / `false` | `tool_history` | `mutation_observed` false and `changed_paths` empty | `violated`: `mutation_conflicts_with_write_intent_none` |
+| `support_artifacts` / `false` | `isolation` | nonempty `isolation.tool` and `path_scope`; `changed_paths` may be nonempty | `not_verified`: `isolation_evidence_missing` |
+| any / `true` | `baseline_comparison` | `changed_paths` equals `actual_changed_paths` as sets and `out_of_scope_paths` is empty | `violated`: `changed_paths_mismatch` or `out_of_scope_paths` |
 
-Evidence that cannot be used is `not_verified`, never `violated`: no evidence gives `boundary_evidence_missing`,
-a different `dispatch_id` gives `boundary_evidence_dispatch_mismatch`, and a method other than the required
-one gives `boundary_evidence_method_mismatch`. A dispatch record whose `write_intent` and `baseline_required`
-match no row above is refused as `dispatch_record_invalid`.
+Evidence that cannot be used is `not_verified`, never `violated`: no usable evidence gives `boundary_evidence_missing`, another `dispatch_id` gives `boundary_evidence_dispatch_mismatch` and another method gives `boundary_evidence_method_mismatch`. A record matching no row is refused as `dispatch_record_invalid`.
 
 ## Persistence
 
-Before a declared dispatch the orchestrator writes the dispatch record. After the return it writes the verbatim result, the boundary evidence, runs the check with `--output`, and publishes one index entry to `metadata.raw_context.agent_outputs`. Files live under `.agents/orchestration/runtime/<workflow_id>-evidence/results/`:
-
-`<dispatch_id>.dispatch.json`, `.result.json` (or `.result.txt` for a marker block), `.boundary.json`, `.acceptance.json`.
+Write the dispatch record before the dispatch. After the return write the verbatim result and boundary evidence, run the check with `--output`, and, except for core returns that finalization indexes, publish one index entry to `metadata.raw_context.agent_outputs`. Files under `.agents/orchestration/runtime/<workflow_id>-evidence/results/`: `<dispatch_id>.dispatch.json`, `.result.json` (`.result.txt` for a marker block), `.boundary.json`, `.acceptance.json`.
 
 ```json
 { "result_contract": "result-contract/v1", "dispatch_id": "<id>", "agent": "<agent>",
   "variant": "<variant>", "result_ref": "<path>", "acceptance_ref": "<path>" }
 ```
 
-An `agent_outputs` item is a string or an object. An object is a new-contract entry only when it carries `result_contract`; `validate_runtime_state.py` then requires the value `result-contract/v1` and non-empty strings for the other five keys. Entries without the key are legacy and unchecked unless they match another explicitly defined kind in [`RUNTIME_CONTRACT.md`](./RUNTIME_CONTRACT.md#metadata-contract). There is no version change.
+All six keys are nonempty strings. Entries without `result_contract` are legacy unless they match another kind in [`RUNTIME_CONTRACT.md`](./RUNTIME_CONTRACT.md#metadata-contract).
 
-For an assured dispatch the orchestrator also writes the payload object (the JSON file content, or the content
-of the single marker block) as `handoff.json` in the assurance evidence directory, not the verbatim text;
-`dispatch_assurance.py` stays unchanged and its success gates and digest bindings stay in force. DIRECT runs
-have no persistence obligation, and a nested child's result belongs to its parent's handoff. The check writes
-only the files named by `--output` and `--emit-impact-handoff`.
-
-`prune_runtime_artifacts.py` keeps files that runtime state references, directly or through a referenced
-JSON file. The index entry references `result_ref` and `acceptance_ref`; the dispatch record and boundary
-evidence are not referenced and are pruning candidates once the workflow is terminal.
+For an assured dispatch also write the payload object, not the verbatim text, as `handoff.json` in the assurance directory; its success gates and digest bindings still apply. DIRECT runs have no persistence obligation, and a nested result belongs to its parent's handoff. Pruning keeps files that runtime state references; the dispatch record and boundary evidence are candidates once the workflow is terminal.
 
 ## Builder path
 
-`check_result_contract.py --dispatch <record> --result <raw-payload> --build-envelope` is a read-only candidate
-constructor. It derives contract, variant, invocation, dispatch, agent/executor, workflow/state or parent,
-and applicable assurance identity from the named dispatch. Omitted deterministic fields are filled; conflicting
-or forbidden supplied identities, missing factual fields and unknown envelope fields are rejected. It returns
-the candidate only after the existing schema checks, with exact input byte hashes, `dispatch_boundary.outcome: not_verified`
-and `transition_authorized: false`. It does not write any file, verify a native claim, manufacture context/compile/test
-facts, or authorize publication; do not use the candidate in place of the original raw return. This first
-builder slice is not a new accepted transport. The ordinary CLI checker and standalone indexing still require
-all existing mandatory fields in the original return. Only the explicitly supported fresh core-finalization
-lanes below accept deterministic identity omission. Exit 0 here means schema-valid candidate only, not verified
-dispatch boundary. Do not combine this mode with checker outputs or evidence flags.
+`check_result_contract.py --dispatch <record> --result <raw-payload> --build-envelope` is a read-only candidate constructor. It fills omitted deterministic identity, rejects conflicting or forbidden identity, missing facts and unknown fields, and returns the candidate with input hashes, boundary `not_verified` and `transition_authorized: false`. Exit 0 means a schema-valid candidate only. Never use it in place of the raw return, as an accepted transport, or with checker output/evidence flags.
 
-With `--emit-impact-handoff <file>` the check writes `result.impact_handoff` unchanged, only on exit 0 and
-only for a row with impact projection. It adds, removes and defaults nothing, so a missing `structural_completeness`
-stays missing and the builder treats it as not `complete`. The orchestrator passes the file to `build_test_execution_plan.py --impact-handoff`;
-it may lower `structural_completeness` and add `unknowns` from its own assessment, never raise or remove.
-The check also requires `result.impact_handoff.changed_files` to equal `changed_paths` as sets (`impact_changed_files_mismatch`),
-as `dispatch_assurance.py` does.
+`--emit-impact-handoff <file>` writes `result.impact_handoff` unchanged, only on exit 0 and an impact-projection row; `changed_files` must equal `changed_paths` as sets. Pass it to `build_test_execution_plan.py --impact-handoff`. The orchestrator may lower `structural_completeness` (missing means not `complete`) and add `unknowns`, never raise or remove.
 
 ### Versioned finalization projection
 
-Core indexes are ordinary; there is no separate protected index or `index-result` operation. The existing
-checker, stage validation, lifecycle fences, journal replay and state CAS still govern eligibility; a versioned
-projection grants no independent transition authority. Historical verification reconstructs it from retained
-evidence without applying the current registry. Prepared v1 journals and previously indexed reconciliation
-retain their original encoding; complete envelopes retain v1. For fresh core finalization of PREPARE_CODEBASE
-(`implementer.prepare`), IMPLEMENTATION/REMEDIATION (`implementer.change`), PRE_IMPLEMENT_TESTING (`tester.pre`),
-TESTING (`tester.verify`) or CODE_REVIEW (`reviewer.review`), without caller-supplied acceptance or a previously
-prepared v1 journal, the core can derive omitted deterministic identity from its exact pinned dispatch after
-claim and terminal-lifecycle verification, or use the explicit preparation compile reference. All facts,
-including context receipt, proposed event, changed paths, gaps, result and compile/test claims, remain
-mandatory per existing schemas and guards. Journal v4 retains all three exact ordinary input snapshots and a
-versioned projection without changing profile/index shape. Existing prepared/indexed reconciliation remains
-on its strict original path. Standalone indexing, indexed reconciliation and unsupported
-variants remain strict. The rejection path must not classify a schema-valid normalized fresh return as schema-invalid
-solely because the legacy checker rejects omitted identity; use finalization or retain the exact boundary
-for evidence review. Committed transitions, unit closure and historical audit use the verified versioned
-projection; legacy records still read original raw payloads. Do not replace raw evidence with normalized
-bytes.
-
-Successful fresh core preparation may report `result.compile_validation_ref` as an exact `{ref, sha256}`
-pointer instead of inline `result.compile_validation`. The pointer must equal the canonical compile artifact
-selected by the approved manifest; compile facts are read from those bytes and validated as the same strict
-factual schema. Supplying both forms, missing/foreign/mismatched pointers, non-passed or non-executed evidence
-is refused. Journal v4 retains a versioned normalized projection
-with the exact compile snapshot and verifies it against the receipt and retained manifest. Inline legacy
-returns still require exact compile equality. The standalone checker/builder does not resolve factual references;
-use core finalization. Correct invalid manifest/compile evidence under the existing claim and artifact write
-authority before journal preparation; retry exact original valid evidence, never rewrite prepared journal
-or historical raw returns. Older runtimes that do not recognize the retained journal version are not certified
-for downgrade.
-
-Rejected-return, correction, uncorrectable and redelivery operations are retired. A return that cannot be
-accepted is reconciled as rejected or held; no automatic correction of semantic claims is supported.
-Accepted delivery is distinct from Git integration: an integrated snapshot whose return is not accepted keeps
-`git=integrated` as [integration debt](./RUNTIME_RECOVERY_CORRECTION.md#integration-debt-and-remediation)
-until a recorded settlement, never as delivery. Acceptance always keeps the strict original evidence; a
-[successor correction](./RUNTIME_RECOVERY_CORRECTION.md#successor-correction),
-non-delivery or maintenance action never rewrites it, manufactures a delivery or launches work.
-See [capture procedure](../../domain/harness/result-contract-evidence.md#entry-points).
-
+- For fresh core finalization of `implementer.prepare`, `implementer.change`, `tester.pre`, `tester.verify` or `reviewer.review`, without caller-supplied acceptance or a prepared v1 journal, the core may derive omitted deterministic identity from its exact pinned dispatch after claim and terminal-lifecycle verification. All facts stay mandatory: context receipt, proposed event, changed paths, gaps, result and compile/test claims. Standalone or indexed reconciliation and other variants stay strict.
+- The projection grants no transition authority; the checker, stage validation, fences, journal replay and state CAS still govern. Never replace raw evidence with normalized bytes. Only for a schema-valid normalized fresh return that is eligible above: never classify it as schema-invalid solely because the legacy checker rejects omitted identity. Use finalization or hold the exact boundary for evidence review.
+- Journal v4 retains all three exact ordinary input snapshots and the versioned projection; complete envelopes retain v1. Committed transitions, unit closure and historical audit use the verified projection, reconstructed from retained evidence without the current registry. Prepared v1 journals and indexed reconciliation keep their original encoding and strict path; legacy records read their original raw payloads.
+- Successful fresh preparation may give `result.compile_validation_ref` as exact `{ref, sha256}` instead of inline `compile_validation`. It must equal the canonical compile artifact chosen by the approved manifest and prove a passed, executed compile. Both forms together or a missing, foreign or mismatched pointer is refused; an inline return needs exact compile equality. The projection retains the exact compile snapshot and verifies it against the receipt and retained manifest. Only core finalization resolves the ref.
+- Correct invalid manifest/compile evidence under the existing claim and write authority before journal preparation, then retry with the exact original evidence. Never rewrite a prepared journal or historical return, or downgrade to a runtime that does not know the journal version.
+- Rejected-return, correction, uncorrectable and redelivery operations are retired: reconcile an unacceptable return as rejected or hold it. Delivery is distinct from integration: an integrated but unaccepted snapshot stays `git=integrated` as [integration debt](./RUNTIME_RECOVERY_CORRECTION.md#integration-debt-and-remediation) until a recorded settlement.
+- A [successor correction](./RUNTIME_RECOVERY_CORRECTION.md#successor-correction), non-delivery or maintenance action never rewrites accepted evidence, manufactures delivery or launches work. See [capture procedure](../../domain/harness/result-contract-evidence.md#entry-points).

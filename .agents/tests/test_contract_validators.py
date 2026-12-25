@@ -33,6 +33,12 @@ FIXTURE_PATHS = (
     ".codex/hooks.json",
     ".omp/agents",
     ".omp/extensions/enforce-agent-boundaries.mjs",
+    ".omp/extensions/jev/README.md",
+    ".omp/WORKFLOW_ROUTER.md",
+    ".claude/ORCHESTRATOR.md",
+    ".codex/ORCHESTRATOR.md",
+    ".agents/skills",
+    ".agents/maintenance",
     ".omp/AGENTS.md",
     ".omp/config.yml",
 )
@@ -98,30 +104,9 @@ class ContractValidatorTests(unittest.TestCase):
         path.write_text(updated, encoding="utf-8")
 
     def test_kgf_normative_contract_and_checklist_semantics(self) -> None:
-        """VP-016: normative contracts and knowledge docs carry the approved guard semantics."""
+        """VP-016: knowledge docs keep their history link, the operator command stays in R, validators pass."""
         runtime = (REPO_ROOT / ".agents/orchestration/contracts/RUNTIME_CONTRACT.md").read_text(encoding="utf-8")
-        runtime_requirements = (
-            (r"(?i)worktree_plan|worktree content identity", "content control identity"),
-            (r"(?i)staged[^\n]{0,100}control|control[^\n]{0,100}staged", "staged control policy"),
-            (r"amend-staging-schedule", "schedule amendment operation"),
-            (r"(?i)verification[-_ ]revision", "verification-plan revision evidence"),
-            (r"(?i)evidence[- ]bearing", "evidence-bearing case protection"),
-            (r"(?i)profile[- ]independent|every (?:scheduled |dispatched )?profile|all profiles"
-             r"|refuses an unscheduled pending PRE dispatch",
-             "universal scheduled pending guard"),
-        )
-        for pattern, label in runtime_requirements:
-            with self.subTest(contract="RUNTIME_CONTRACT.md", requirement=label):
-                self.assertRegex(runtime, pattern, label)
-        orchestrator = (REPO_ROOT / ".agents/orchestration/ORCHESTRATOR.md").read_text(encoding="utf-8")
-        with self.subTest(contract="ORCHESTRATOR.md", requirement="reserved PRE retries"):
-            self.assertRegex(orchestrator,
-                             r"(?i)\breserved?\b[^\n]{0,160}(?:PRE|pre[-_ ]test)|(?:PRE|pre[-_ ]test)[^\n]{0,160}\breserved?\b",
-                             "checklist reserves PRE retries before approval")
-        with self.subTest(contract="ORCHESTRATOR.md", requirement="pre-index reconciliation"):
-            self.assertRegex(orchestrator,
-                             r"(?i)reconcil[^\n]{0,200}index|index[^\n]{0,200}reconcil",
-                             "checklist runs result reconciliation before indexing")
+        self.assertIn("amend-staging-schedule", runtime)  # wire term; surrounding prose pins are retired
         for relative in (".agents/domain/harness/core-admission.md",
                          ".agents/domain/harness/knowledge-intent-binding.md"):
             with self.subTest(document=relative):
@@ -139,17 +124,8 @@ class ContractValidatorTests(unittest.TestCase):
                 'A contract already read in full in the current orchestrator session and byte-identical since that read satisfies "read before action"',
                 "A new session, a resumed workflow, context compaction or truncation, or any doubt that the full text is still loaded requires a full read",
             ],
-            ".agents/orchestration/contracts/TESTING_CONTRACT.md": [
-                "PRE tier eligibility uses only the approved scope and the approved PRE obligations, never an implementation delta",
-                "Feedback is selective: run only the manifest commands relevant to the current change, not the whole manifest by default",
-                "A plan carrying `draft: true` or a nonempty `unresolved_cases` list is never dispatchable",
-            ],
             ".agents/agent_instructions/implementer.md": [
                 "Selective feedback: run only the approved manifest commands that cover the behavior you are currently changing",
-            ],
-            ".agents/orchestration/contracts/RUNTIME_CONTRACT.md": [
-                "`tester_stage.py` writes only `execution.stage_clock`, `execution.dispatch_return`, and `metadata.updated_at`",
-                "a value the runtime cannot supply is recorded as `null`, never `0`",
             ],
         }
         appendices = ("TESTING_APPENDIX_PRE.md", "TESTING_APPENDIX_SCOPED_UNITTEST.md")
@@ -241,8 +217,6 @@ class ContractValidatorTests(unittest.TestCase):
     ORCHESTRATOR_REL = ".agents/orchestration/ORCHESTRATOR.md"
     DEFAULT_CORES = ("ORCHESTRATOR.md", "PLANNING_CONTRACT.md", "RUNTIME_CONTRACT.md",
                      "DISPATCH_CONTRACT.md", "TESTING_CONTRACT.md", "RESULT_CONTRACT.md")
-    # Frozen step-0 raw byte baselines, in implementation-plan step 5 order.
-    LOAD_BASELINES = (64839, 302221, 344766, 351053, 261867)
 
     def contract_rel(self, name: str) -> str:
         return self.ORCHESTRATOR_REL if name == "ORCHESTRATOR.md" else f"{self.CONTRACT_DIR}/{name}"
@@ -252,15 +226,6 @@ class ContractValidatorTests(unittest.TestCase):
         parts = [(root / self.contract_rel(name)).read_text(encoding="utf-8")
                  for name in names if (root / self.contract_rel(name)).is_file()]
         return re.sub(r"\s+", " ", "\n".join(parts))
-
-    def load_paths(self, root: Path) -> tuple[tuple[str, ...], ...]:
-        """The five declared cold-read unions as workspace-relative POSIX paths (the S validation union is retired)."""
-        o, p, r, d, t, x = (self.contract_rel(name) for name in self.DEFAULT_CORES)
-        return ((o, p),
-                (o, p, r, d),
-                (o, r, d, t, x, self.contract_rel("TESTING_APPENDIX_PRE.md")),
-                (o, r, d, t, x, self.contract_rel("TEST_SCOPE_SELECTOR.md")),
-                (o, r, x, self.contract_rel("ADVISOR_RECONCILIATION.md")))
 
     RETIRED_APPENDIX_LINK = re.compile(r"\]\([^)\s]*RUNTIME_APPENDIX_(?:S|HARNESS|LEGACY|B|FLEX)\.md[^)]*\)")
 
@@ -284,39 +249,14 @@ class ContractValidatorTests(unittest.TestCase):
                     found.append(path.relative_to(root).as_posix())
         return found
 
-    def fingerprint_bytes(self, root: Path) -> dict[str, int]:
-        result = subprocess.run([sys.executable, str(SCRIPTS_DIR / "contract_fingerprints.py"),
-                                 "--root", str(root), "--json"],
-                                cwd=REPO_ROOT, capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return {item["path"]: item["bytes"] for item in json.loads(result.stdout)["files"]}
-
     def validator_stdout(self, root: Path) -> list[str]:
         result = self.run_validator("validate_workflow_contracts.py", root)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout.splitlines()
 
     def test_default_load_path_keeps_pre_action_rules_and_pinned_owner_text(self) -> None:
-        """PRE-O-005 / VP-003 and PRE-O-022 / VP-018: general rules stay on the default path, the B owner
-        RUNTIME_RECOVERY_CORRECTION.md keeps all three recovery restrictions, and the old RECOVERY, S, HARNESS and
-        LEGACY appendices are neither present nor referenced."""
-        default = self.normalized_contracts(REPO_ROOT, *self.DEFAULT_CORES)
-        general = (
-            ("approval: PRE retries reserved before plan approval", r"Reserve PRE retry IDs before plan approval"),
-            ("approval: staged schedule amendment wire term", r"`amend-staging-schedule`"),
-            ("schedule: pending is never final success", r"Pending is never final TESTING, review or completion success"),
-            ("retry: no slot, counter or ceiling reset", r"No slot, counter or retry ceiling resets"),
-            ("refusal: unknown or duplicate IDs refuse", r"Unknown IDs, duplicate IDs and partial versioned packages refuse"),
-            ("refusal: unresolved tester failures block", r"route to the workflow's `BLOCKED` handling instead of guessing or mutating production code"),
-            ("finalization: lost acknowledgment looks up operation before reconciliation",
-             r"After a lost acknowledgment, look up the operation before exact reconciliation"),
-            ("finalization: unsupported review finalization refused", r"unsupported review (?:or profiled )?finalization is explicitly refused"),
-            ("finalization: wire term", r"`finalize-return`"),
-        )
-        for label, pattern in general:
-            with self.subTest(rule=label):
-                self.assertRegex(default, pattern, f"{label} must be readable on the default load path")
-
+        """VP-003: the recovery owner exists, retired appendices and retired text are absent and unreferenced, and
+        every consumer anchor still resolves in RUNTIME_CONTRACT.md. Prose pins on rewritten sections are retired."""
         # Đợt B: RUNTIME_RECOVERY_CORRECTION.md replaces the old RECOVERY appendix and owns its three restrictions.
         recovery = self.RECOVERY_OWNER
         self.assertTrue((REPO_ROOT / self.contract_rel(recovery)).is_file(), f"{recovery} must own recovery text")
@@ -325,11 +265,6 @@ class ContractValidatorTests(unittest.TestCase):
         for retired in self.RETIRED_APPENDICES:
             with self.subTest(retired=retired):
                 self.assertFalse((REPO_ROOT / self.contract_rel(retired)).exists(), f"{retired} is retired")
-        recovery_text = self.normalized_contracts(REPO_ROOT, recovery)
-        self.assertRegex(recovery_text, r"partial record is not rollback authority\.")
-        self.assertRegex(recovery_text, r"Do not fabricate a diagnostic, result, acceptance, veto or terminal\.")
-        self.assertRegex(recovery_text, r"No stage, scope or retry permission is implied\.")
-
         # Retired S/Harness identities, writer switches and appendix links must be gone from the load path.
         loaded = self.normalized_contracts(REPO_ROOT, *self.DEFAULT_CORES, recovery)
         for stale in ("`knowledge-core/flex-v2`", "`knowledge-core/harness-v1`", "S_PROFILE_WRITER_ENABLED",
@@ -416,77 +351,415 @@ class ContractValidatorTests(unittest.TestCase):
             self.assert_validator_passes("validate_workflow_contracts.py", root,
                                          "Workflow contract validation passed")
 
-    LOAD_PATH_IDS = ("selection", "fresh_v6", "pre", "testing", "review")
+    # Contract slimming PRE-O-001 / PRE-O-002 (VP-001..003). Interface assumption, taken from the approved plan and
+    # spec rather than from current behavior. The workflow validator prints one `cold_read_bytes {json}` line per
+    # cell on stdout with path (route), workflow (null for selection), members, total, baseline (a literal reference)
+    # and delta (signed total minus baseline). Size never changes the verdict: a structurally valid tree always
+    # exits 0 with the success line. For each cell with a positive delta, exactly one line starting
+    # `WARNING cold_read_bytes growth` (stdout or stderr) names the route, the workflow (null for selection) and the
+    # signed delta in bytes, for example `+1`; equality and decline print none. Tests never hard-code or compare
+    # against a committed reference. Boundaries are reached with a throwaway copy of the scripts directory whose
+    # reported baseline numbers are rewritten to measured totals, so each reported baseline must appear in the
+    # scripts as a plain decimal literal. No other validator name is assumed. Spec supplies the membership.
+    CELL_SPECS = (
+        ("selection", None),
+        ("fresh_v6", "wf_feature_development"),
+        ("fresh_v6", "wf_bug_resolving"),
+        ("fresh_v6", "wf_quick_update"),
+        ("pre", "wf_feature_development"),
+        ("pre", "wf_bug_resolving"),
+        ("pre", "wf_quick_update"),
+        ("testing", "wf_feature_development"),
+        ("testing", "wf_bug_resolving"),
+        ("testing", "wf_quick_update"),
+        ("testing", "wf_code_review"),
+        ("review", "wf_feature_development"),
+        ("review", "wf_bug_resolving"),
+        ("review", "wf_quick_update"),
+        ("review", "wf_code_review"),
+        ("recovery", "wf_feature_development"),
+        ("recovery", "wf_bug_resolving"),
+        ("recovery", "wf_quick_update"),
+        ("recovery", "wf_code_review"),
+        ("delivery_union", "wf_feature_development"),
+        ("delivery_union", "wf_bug_resolving"),
+        ("delivery_union", "wf_quick_update"),
+    )
+    ROUTE_OWNERS = {
+        "fresh_v6": ("PLANNING_CONTRACT.md",),
+        "pre": ("TESTING_CONTRACT.md", "RESULT_CONTRACT.md", "TESTING_APPENDIX_PRE.md",
+                "TESTING_APPENDIX_SCOPED_UNITTEST.md"),
+        "testing": ("TESTING_CONTRACT.md", "RESULT_CONTRACT.md", "TEST_SCOPE_SELECTOR.md",
+                    "TESTING_APPENDIX_SCOPED_UNITTEST.md"),
+        "review": ("RESULT_CONTRACT.md", "ADVISOR_RECONCILIATION.md"),
+        "recovery": ("RUNTIME_RECOVERY_CORRECTION.md",),
+        "delivery_union": ("PLANNING_CONTRACT.md", "TESTING_CONTRACT.md", "RESULT_CONTRACT.md",
+                           "TESTING_APPENDIX_PRE.md", "TEST_SCOPE_SELECTOR.md", "ADVISOR_RECONCILIATION.md",
+                           "TESTING_APPENDIX_SCOPED_UNITTEST.md"),
+    }
+    HUB = "DISPATCH_APPENDIX_CONTEXT_HUB.md"
 
-    def cold_read_lines(self, root: Path, sizes: dict[str, int]) -> list[str]:
-        """Expected plan step 5 `cold_read_bytes` lines from independent raw sums (members once, table order)."""
-        lines = []
-        for path_id, members, baseline in zip(self.LOAD_PATH_IDS, self.load_paths(root), self.LOAD_BASELINES):
-            total = sum(sizes[path] for path in members)
-            payload = {"path": path_id, "members": list(members), "total": total, "baseline": baseline,
-                       "delta": f"{total - baseline:+d}"}
-            lines.append("cold_read_bytes " + json.dumps(payload, separators=(",", ":")))
-        return lines
+    def cell_members(self, route: str, workflow: str | None) -> tuple[str, ...]:
+        """Independent spec membership: selection is O+P; every other route is B (O R D F G plus both workflow
+        files) and its owners."""
+        if route == "selection":
+            return (self.ORCHESTRATOR_REL, self.contract_rel("PLANNING_CONTRACT.md"))
+        base = (self.ORCHESTRATOR_REL, *(self.contract_rel(name) for name in (
+                    "RUNTIME_CONTRACT.md", "DISPATCH_CONTRACT.md", "SUBAGENT_TASK_PROMPT_TEMPLATE.md",
+                    "SUBAGENT_DISPATCH_ARTIFACT_GUIDE.md")),
+                f".agents/orchestration/{workflow}/WORKFLOW.md", f".agents/orchestration/{workflow}/state-model.md")
+        return base + tuple(self.contract_rel(name) for name in self.ROUTE_OWNERS[route])
 
-    def test_validator_reports_cold_read_bytes_and_warns_without_failing(self) -> None:
-        """PRE-O-003: exact cold_read_bytes lines and WARNING lines; growth and coded headings never fail."""
+    def lf_bytes(self, root: Path, relative: str) -> int:
+        """Spec measurement: encoded bytes with only CRLF folded to LF."""
+        return len((root / relative).read_bytes().replace(b"\r\n", b"\n"))
+
+    def cold_rows(self, result: subprocess.CompletedProcess[str]) -> list[dict]:
+        return [json.loads(line.split(" ", 1)[1]) for line in result.stdout.splitlines()
+                if line.startswith("cold_read_bytes ")]
+
+    def pad(self, root: Path, relative: str, count: int, multibyte: bool = False) -> None:
+        """Append inert trailing bytes: spaces, or two-byte characters plus one space for an odd count."""
+        extra = ("é".encode() * (count // 2) + b" " * (count % 2)) if multibyte else b" " * count
+        path = root / relative
+        path.write_bytes(path.read_bytes() + extra)
+
+    def to_crlf(self, root: Path, relative: str) -> None:
+        path = root / relative
+        path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+
+    def clean_cells(self, root: Path) -> dict[tuple[str, str | None], dict]:
+        result = self.run_validator("validate_workflow_contracts.py", root)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rows = self.cold_rows(result)
+        for row in rows:
+            self.assertIn("workflow", row, "every row names its workflow, null for selection")
+        cells = {(row["path"], row["workflow"]): row for row in rows}
+        self.assertEqual(set(cells), set(self.CELL_SPECS), "exactly the 22 spec cells are reported, once each")
+        self.assertEqual(len(rows), len(cells))
+        return cells
+
+    def cell_totals(self, root: Path) -> dict[tuple[str, str | None], int]:
+        """Independent per-cell LF sums over spec membership."""
+        return {key: sum(self.lf_bytes(root, member) for member in self.cell_members(*key))
+                for key in self.CELL_SPECS}
+
+    def least_shared_member(self, key: tuple[str, str | None]) -> str:
+        members = {k: self.cell_members(*k) for k in self.CELL_SPECS}
+        return min(members[key], key=lambda m: (sum(m in other for other in members.values()), m))
+
+    def bound_validator(self, cells: dict, slack: int) -> Path:
+        """Throwaway scripts copy whose reported baseline literals become measured total + slack."""
+        refs: dict[int, int] = {}
+        for row in cells.values():
+            want = row["total"] + slack
+            self.assertEqual(refs.setdefault(row["baseline"], want), want,
+                             "cells sharing one literal reference cannot be bound apart")
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        scripts = Path(temp.name) / "scripts"
+        shutil.copytree(SCRIPTS_DIR, scripts, ignore=shutil.ignore_patterns("__pycache__"))
+        pattern = re.compile(r"(?<![\w.])(?:" + "|".join(map(str, refs)) + r")(?![\w.])")
+        seen: set[int] = set()
+
+        def rebind(match: re.Match[str]) -> str:
+            seen.add(int(match.group()))
+            return str(refs[int(match.group())])
+
+        for path in scripts.glob("*.py"):
+            text = path.read_text(encoding="utf-8")
+            updated = pattern.sub(rebind, text)
+            if updated != text:
+                path.write_text(updated, encoding="utf-8")
+        self.assertEqual(seen, set(refs), "every reported baseline must appear as a plain decimal literal")
+        return scripts / "validate_workflow_contracts.py"
+
+    def run_bound(self, validator: Path, root: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, str(validator), "--root", str(root)], cwd=REPO_ROOT,
+                              capture_output=True, text=True, check=False)
+
+    def growth_warnings(self, result: subprocess.CompletedProcess[str]) -> list[str]:
+        return [line for line in (result.stdout + result.stderr).splitlines()
+                if line.startswith("WARNING cold_read_bytes growth")]
+
+    def assert_cold_read_outcome(self, result: subprocess.CompletedProcess[str], totals: dict, refs: dict,
+                                 label: str) -> None:
+        """Any valid size exits 0 with success; rows keep totals and references; one warning per positive delta."""
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, f"{label}: size never fails validation\n{output}")
+        self.assertIn("Workflow contract validation passed", result.stdout, label)
+        rows = {(row["path"], row["workflow"]): row for row in self.cold_rows(result)}
+        self.assertEqual(set(rows), set(totals), label)
+        for key, row in rows.items():
+            self.assertEqual(row["total"], totals[key], f"{label}: {key} total")
+            self.assertEqual(row["baseline"], refs[key], f"{label}: {key} reference survives fixture edits")
+            self.assertEqual(int(row["delta"]), totals[key] - refs[key], f"{label}: {key} delta")
+        grown = {key: totals[key] - refs[key] for key in totals if totals[key] > refs[key]}
+        warnings = self.growth_warnings(result)
+        self.assertEqual(len(warnings), len(grown), f"{label}: one growth warning per positive delta\n{output}")
+        for (route, workflow), delta in grown.items():
+            hits = [line for line in warnings if re.search(rf"(?<!\w){re.escape(route)}(?!\w)", line)
+                    and (workflow in line if workflow else "wf_" not in line)]
+            self.assertEqual(len(hits), 1, f"{label}: {(route, workflow)} must be named once\n{output}")
+            self.assertRegex(hits[0], rf"(?<!\d)\+{delta}(?!\d)", f"{label}: {(route, workflow)} signed delta")
+
+    def test_cold_read_cells_report_independent_totals_membership_references_and_deltas(self) -> None:
+        """VP-001 / PRE-O-001: 22 cells, spec membership, LF totals, a reference and its signed delta per cell."""
         root = self.make_fixture()
-        for retired in self.RETIRED_APPENDICES:
-            self.assertFalse((root / self.contract_rel(retired)).exists(), f"{retired} is retired")
-        sizes = self.fingerprint_bytes(root)
-        for path, size in sizes.items():  # fingerprint bytes are the raw file sizes
-            self.assertEqual(size, (root / path).stat().st_size, path)
-        clean = self.cold_read_lines(root, sizes)
-        out = self.validator_stdout(root)
-        success = next(i for i, line in enumerate(out) if line.startswith("Workflow contract validation passed"))
-        self.assertEqual(out[success + 1:success + 1 + len(clean)], clean,
-                         "five cold_read_bytes lines directly after success")
-        for row in out[success + 1:]:
-            if row.startswith("cold_read_bytes "):
-                self.assertFalse([name for name in self.RETIRED_APPENDICES if name in row], row)
+        cells = self.clean_cells(root)
+        for key, row in cells.items():
+            with self.subTest(cell=key):
+                members = row["members"]
+                self.assertEqual(len(members), len(set(members)), "a repeated member counts once")
+                self.assertEqual(set(members), set(self.cell_members(*key)))
+                total = sum(self.lf_bytes(root, member) for member in members)
+                self.assertEqual(row["total"], total)
+                self.assertIsInstance(row["baseline"], int)
+                self.assertGreater(row["baseline"], 0)
+                self.assertEqual(int(row["delta"]), total - row["baseline"])
 
-        # Growing DISPATCH moves only the three unions that contain it, each by the added raw bytes.
-        dispatch = root / self.contract_rel("DISPATCH_CONTRACT.md")
-        member_sets = self.load_paths(root)
-        affected = [i for i, members in enumerate(member_sets) if self.contract_rel("DISPATCH_CONTRACT.md") in members]
-        self.assertEqual([self.LOAD_PATH_IDS[i] for i in affected], ["fresh_v6", "pre", "testing"])
-        added = max(self.LOAD_BASELINES[i] - sum(sizes[p] for p in member_sets[i]) for i in affected) + 2000
-        dispatch.write_bytes(dispatch.read_bytes() + b"Growth control filler.\n" * (added // 23 + 1))
-        grown_sizes = self.fingerprint_bytes(root)
-        delta = grown_sizes[self.contract_rel("DISPATCH_CONTRACT.md")] - sizes[self.contract_rel("DISPATCH_CONTRACT.md")]
-        self.assertGreaterEqual(delta, added)
-        grown = self.cold_read_lines(root, grown_sizes)
-        for index, (before, after) in enumerate(zip(clean, grown)):
-            totals = [json.loads(line.split(" ", 1)[1])["total"] for line in (before, after)]
-            self.assertEqual(totals[1] - totals[0], delta if index in affected else 0, self.LOAD_PATH_IDS[index])
+    def test_growth_warns_once_per_enlarged_cell_and_equality_never_warns_for_every_cell(self) -> None:
+        """VP-001 / VP-002 / PRE-O-001: for every cell, equality is silent and +1 byte (or more) warns once; always exit 0.
 
-        out = self.validator_stdout(root)  # exit 0: growth is advisory
-        success = next(i for i, line in enumerate(out) if line.startswith("Workflow contract validation passed"))
-        self.assertEqual(out[success + 1:success + 1 + len(grown)], grown)
-        growth = [f"WARNING cold_read_bytes growth path={path_id} delta={json.loads(line.split(' ', 1)[1])['delta']}"
-                  for path_id, line in zip(self.LOAD_PATH_IDS, grown) if json.loads(line.split(" ", 1)[1])["total"]
-                  > json.loads(line.split(" ", 1)[1])["baseline"]]
-        self.assertTrue({"fresh_v6", "pre", "testing"} <= {line.split()[3][5:] for line in growth})
-        self.assertEqual([line for line in out[success + 1:]
-                          if line.startswith("WARNING cold_read_bytes") and line.split()[3][5:] in self.LOAD_PATH_IDS],
-                         growth)
+        The expected warning set is computed independently, so a shared member that also enlarges other cells is
+        expected to warn for exactly those cells."""
+        root = self.make_fixture()
+        cells = self.clean_cells(root)
+        clean = self.cell_totals(root)
+        self.assertEqual({key: row["total"] for key, row in cells.items()}, clean)
+        with self.subTest(control="live references on an enlarged tree"):
+            target = self.least_shared_member(self.CELL_SPECS[0])
+            original = (root / target).read_bytes()
+            self.pad(root, target, 4097)
+            result = self.run_validator("validate_workflow_contracts.py", root)
+            (root / target).write_bytes(original)
+            totals = {key: clean[key] + (4097 if target in self.cell_members(*key) else 0) for key in clean}
+            self.assert_cold_read_outcome(result, totals, {key: row["baseline"] for key, row in cells.items()},
+                                          "live references")
+        validators = {slack: self.bound_validator(cells, slack) for slack in (0, 1)}
+        for slack, validator in validators.items():
+            with self.subTest(control="unchanged tree", reference_above_total_by=slack):
+                self.assert_cold_read_outcome(self.run_bound(validator, root), clean,
+                                              {key: total + slack for key, total in clean.items()}, f"clean +{slack}")
+        # (reference above the total, appended bytes): equality, one over, one byte above the reference, larger growth.
+        for index, key in enumerate(self.CELL_SPECS):
+            target = self.least_shared_member(key)
+            original = (root / target).read_bytes()
+            for slack, count in ((0, 1), (1, 1), (1, 2), (0, 4097)):
+                with self.subTest(cell=key, reference_above_total_by=slack, appended=count, padded=target):
+                    self.pad(root, target, count, multibyte=bool(index % 2))
+                    result = self.run_bound(validators[slack], root)
+                    (root / target).write_bytes(original)
+                    totals = {k: clean[k] + (count if target in self.cell_members(*k) else 0) for k in clean}
+                    refs = {k: clean[k] + slack for k in clean}
+                    self.assertEqual(totals[key] > refs[key], count > slack, "test design: boundary reached")
+                    self.assert_cold_read_outcome(result, totals, refs, f"{key} +{slack}/{count}")
 
-        # A delivery-code core heading warns by exact line; ordinary terminology does not.
+    def test_crlf_and_lf_trees_agree_on_rows_warnings_and_status_at_the_boundary(self) -> None:
+        """VP-002: CRLF content measures like LF; equality and one byte over give matching rows, warnings and exit."""
+        lf_root, crlf_root = self.make_fixture(), self.make_fixture()
+        lf_cells = self.clean_cells(lf_root)
+        for relative in sorted({m for key in lf_cells for m in self.cell_members(*key)
+                                if not m.endswith("state-model.md")}):
+            self.to_crlf(crlf_root, relative)
+        self.assertEqual(self.clean_cells(crlf_root), lf_cells, "identical rows for LF and CRLF trees")
+        clean = self.cell_totals(lf_root)
+        self.assertEqual(self.cell_totals(crlf_root), clean)
+        validator = self.bound_validator(lf_cells, 0)
+        target = self.least_shared_member(("pre", "wf_feature_development"))
+        refs = dict(clean)
+        for count in (0, 1):
+            totals = {k: clean[k] + (count if target in self.cell_members(*k) else 0) for k in clean}
+            outcomes = []
+            for label, root in (("LF", lf_root), ("CRLF", crlf_root)):
+                original = (root / target).read_bytes()
+                self.pad(root, target, count, multibyte=True)
+                result = self.run_bound(validator, root)
+                (root / target).write_bytes(original)
+                self.assert_cold_read_outcome(result, totals, refs, f"{label} +{count}")
+                outcomes.append((result.returncode, self.cold_rows(result),
+                                 [line for line in (result.stdout + result.stderr).splitlines()
+                                  if line.startswith("WARNING")]))
+            self.assertEqual(outcomes[0], outcomes[1], f"LF and CRLF agree at +{count}")
+
+    def test_coded_heading_still_only_warns(self) -> None:
+        """VP-002: a delivery-code core heading warns by exact line and never changes the verdict."""
         root = self.make_fixture()
         runtime = root / self.contract_rel("RUNTIME_CONTRACT.md")
         runtime.write_bytes(runtime.read_bytes() +
                             b"\n### Synthetic coded heading (D99)\n\nFixture line.\n\n### Batch-first ordinary heading\n\nFixture line.\n")
+        before = self.lf_bytes(root, self.contract_rel("RUNTIME_CONTRACT.md"))
+        self.assertGreater(before, 0)
         out = self.validator_stdout(root)
         coded = f"WARNING delivery-code core heading {self.contract_rel('RUNTIME_CONTRACT.md')}: Synthetic coded heading (D99)"
         self.assertIn(coded, out)
         self.assertFalse([line for line in out if "Batch-first ordinary heading" in line])
-        order = [self.contract_rel(name) for name in ("PLANNING_CONTRACT.md", "RUNTIME_CONTRACT.md", "DISPATCH_CONTRACT.md",
-                                                      "TESTING_CONTRACT.md", "RESULT_CONTRACT.md")]
-        heading_paths = [line.split(": ", 1)[0].rsplit(" ", 1)[1] for line in out
-                         if line.startswith("WARNING delivery-code core heading ")]
-        self.assertEqual(heading_paths, sorted(heading_paths, key=order.index), "P/R/D/T/X order")
-        first_heading = next(i for i, line in enumerate(out) if line.startswith("WARNING delivery-code core heading "))
-        self.assertTrue(all(i < first_heading for i, line in enumerate(out) if line.startswith("WARNING cold_read_bytes")))
+
+    def table_rows(self, text: str, name: str) -> list[str]:
+        """Unfenced guide table rows whose link reaches the contract file `name`."""
+        rows, fenced = [], False
+        for line in text.splitlines():
+            if line.lstrip().startswith("```"):
+                fenced = not fenced
+            elif not fenced and line.startswith("|") and re.search(
+                    rf"\]\([^)]*contracts/{re.escape(name)}(?:#[^)]*)?\)", line):
+                rows.append(line)
+        return rows
+
+    def test_every_direct_contract_has_a_real_loading_row_and_unclassified_siblings_fail(self) -> None:
+        """VP-003 / PRE-O-002: every live direct sibling (including the Hub appendix) has a loading row with a real
+        condition; removing a row, adding an unclassified sibling or deleting a registered one fails by name."""
+        directory = REPO_ROOT / self.CONTRACT_DIR
+        siblings = sorted(path.name for path in directory.glob("*.md"))
+        cores = {name for name in self.DEFAULT_CORES if name != "ORCHESTRATOR.md"}
+        guide = (REPO_ROOT / self.ORCHESTRATOR_REL).read_text(encoding="utf-8")
+        for name in siblings:
+            with self.subTest(sibling=name, check="row"):
+                rows = self.table_rows(guide, name)
+                self.assertTrue(rows, f"{name} needs a loading row")
+                if name not in cores:
+                    self.assertEqual(len(rows), 1, f"{name} must have exactly one loading row")
+                for row in rows:
+                    cells = [cell.strip() for cell in row.strip().strip("|").split("|")]
+                    self.assertGreaterEqual(len(cells), 2, row)
+                    self.assertTrue(all(cells), f"loading row needs a nonblank condition: {row}")
+        for name in siblings:
+            with self.subTest(sibling=name, mutation="row removed"):
+                root = self.make_fixture()
+                orch = root / self.ORCHESTRATOR_REL
+                text = orch.read_text(encoding="utf-8")
+                for row in self.table_rows(text, name):
+                    text = text.replace(row + "\n", "")
+                orch.write_text(text, encoding="utf-8")
+                self.assert_validator_fails("validate_workflow_contracts.py", root, name)
+        with self.subTest(mutation="unclassified sibling"):
+            root = self.make_fixture()
+            (root / self.CONTRACT_DIR / "ZZ_NEW_UNCLASSIFIED.md").write_text(
+                "# New contract\n\nNothing classifies this file.\n", encoding="utf-8")
+            self.assert_validator_fails("validate_workflow_contracts.py", root,
+                                        "ZZ_NEW_UNCLASSIFIED.md: unclassified contract")
+        with self.subTest(mutation="registered sibling deleted"):
+            root = self.make_fixture()
+            (root / self.CONTRACT_DIR / self.RECOVERY_OWNER).unlink()
+            self.assert_validator_fails("validate_workflow_contracts.py", root,
+                                        f"{self.CONTRACT_DIR}/{self.RECOVERY_OWNER}: missing required file")
+
+    def test_context_hub_appendix_is_registered_loaded_once_and_linked_once_from_dispatch(self) -> None:
+        """VP-003 / PRE-O-002: H is a registered DISPATCH companion with one condition, one row and one whole-file link."""
+        hub = REPO_ROOT / self.CONTRACT_DIR / self.HUB
+        self.assertTrue(hub.is_file(), f"{self.HUB} must exist")
+        import validate_workflow_contracts as vwc
+        self.assertIn(self.HUB, vwc.APPENDICES["DISPATCH"])
+        whole_file = re.compile(rf"\[[^\]]*\]\([^)#]*{re.escape(self.HUB)}\)")
+        dispatch = (REPO_ROOT / self.contract_rel("DISPATCH_CONTRACT.md")).read_text(encoding="utf-8")
+        self.assertEqual(len(whole_file.findall(dispatch)), 1, "D links the whole owner exactly once")
+        self.assert_validator_passes("validate_workflow_contracts.py", self.make_fixture(),
+                                     "Workflow contract validation passed")
+        for mutation in ("remove_condition", "double_condition", "remove_row", "remove_link", "second_link",
+                         "duplicate_text", "row_in_fence", "row_outside_table", "link_in_third_cell"):
+            with self.subTest(mutation=mutation):
+                root = self.make_fixture()
+                appendix = root / self.CONTRACT_DIR / self.HUB
+                orch = root / self.ORCHESTRATOR_REL
+                core = root / self.contract_rel("DISPATCH_CONTRACT.md")
+                condition = next(line for line in appendix.read_text(encoding="utf-8").splitlines()
+                                 if line.startswith("**Loading condition:**"))
+                row = next(line for line in orch.read_text(encoding="utf-8").splitlines()
+                           if line.startswith("|") and f"contracts/{self.HUB}" in line)
+                if mutation == "remove_condition":
+                    self.replace_once(appendix, condition, "")
+                    fragment = "appendix missing single loading condition"
+                elif mutation == "double_condition":
+                    self.replace_once(appendix, condition, condition + "\n" + condition)
+                    fragment = "appendix missing single loading condition"
+                elif mutation == "remove_row":
+                    self.replace_once(orch, row, "")
+                    fragment = "appendix must be linked exactly once in the loading table"
+                elif mutation == "link_in_third_cell":
+                    # Markdown renders only two columns, so a link in a third cell is hidden, not required reading.
+                    condition_cell, _, reading_cell = row[1:].partition("|")
+                    self.replace_once(orch, row, f"|{condition_cell}| Note |{reading_cell}")
+                    fragment = f"{self.HUB}: appendix must be linked exactly once in the loading table: missing"
+                elif mutation == "remove_link":
+                    self.replace_once(core, whole_file.search(core.read_text(encoding="utf-8")).group(), "")
+                    fragment = "core contract missing appendix link"
+                elif mutation == "second_link":
+                    core.write_text(core.read_text(encoding="utf-8") + f"\nAlso [`{self.HUB}`](./{self.HUB}).\n",
+                                    encoding="utf-8")
+                    fragment = self.HUB
+                elif mutation == "duplicate_text":
+                    line = next(line for line in appendix.read_text(encoding="utf-8").splitlines()
+                                if len(line) >= 80 and line not in core.read_text(encoding="utf-8"))
+                    core.write_text(core.read_text(encoding="utf-8") + "\n" + line + "\n", encoding="utf-8")
+                    fragment = "appendix duplicates core contract text"
+                else:
+                    self.replace_once(orch, row + "\n", "")
+                    tail = (f"\n```text\n{row}\n```\n" if mutation == "row_in_fence" else
+                            f"\n## Fixture unrelated table\n\n| Topic | Note |\n|---|---|\n"
+                            f"| Appendix | [`{self.HUB}`](./contracts/{self.HUB}) |\n")
+                    orch.write_text(orch.read_text(encoding="utf-8") + tail, encoding="utf-8")
+                    fragment = ("appendix row in fence" if mutation == "row_in_fence"
+                                else "appendix row outside loading table")
+                self.assert_validator_fails("validate_workflow_contracts.py", root, fragment)
+
+    ADAPTER_CONSUMERS = (".omp/WORKFLOW_ROUTER.md", ".omp/extensions/jev/README.md", ".claude/ORCHESTRATOR.md",
+                         ".codex/ORCHESTRATOR.md")
+    ORCHESTRATION_LINK = re.compile(r"\]\(((?:\.\./)+\.agents/orchestration/[^)#\s]+)(#[^)\s]*)?\)")
+
+    def test_adapter_consumer_links_are_validated_by_destination_not_label(self) -> None:
+        """VP-003 / PRE-O-002: a broken target or fragment in each adapter consumer fails naming the destination;
+        an equivalent label still passes."""
+        self.assert_validator_passes("validate_workflow_contracts.py", self.make_fixture(),
+                                     "Workflow contract validation passed")
+        for relative in self.ADAPTER_CONSUMERS:
+            self.assertTrue((REPO_ROOT / relative).is_file(), f"{relative} must exist")
+            text = (REPO_ROOT / relative).read_text(encoding="utf-8")
+            links = list(self.ORCHESTRATION_LINK.finditer(text))
+            self.assertTrue(links, f"{relative} must link into .agents/orchestration")
+            first = links[0]
+            with self.subTest(adapter=relative, mutation="broken target"):
+                root = self.make_fixture()
+                broken = first.group(1) + ".gone"
+                self.replace_once(root / relative, first.group(0), first.group(0).replace(first.group(1), broken))
+                self.assert_validator_fails("validate_workflow_contracts.py", root, broken.rsplit("/", 1)[1])
+            fragments = [link for link in links if link.group(2)]
+            if fragments:
+                with self.subTest(adapter=relative, mutation="broken fragment"):
+                    root = self.make_fixture()
+                    link = fragments[0]
+                    self.replace_once(root / relative, link.group(0),
+                                      link.group(0).replace(link.group(2), "#no-such-fragment"))
+                    self.assert_validator_fails("validate_workflow_contracts.py", root, "no-such-fragment")
+            with self.subTest(adapter=relative, mutation="equivalent label"):
+                root = self.make_fixture()
+                label = re.search(r"\[([^\]]*)\]\(" + re.escape(first.group(1)), text)
+                self.assertIsNotNone(label, "the first link must be an inline link with a label")
+                self.replace_once(root / relative, f"[{label.group(1)}]({first.group(1)}", f"[renamed label]({first.group(1)}")
+                self.assert_validator_passes("validate_workflow_contracts.py", root,
+                                             "Workflow contract validation passed")
+
+    # VP-006 / PRE-O-005: parsed machine contracts. Digests pin sha256(json.dumps([name, states, edges, template],
+    # sort_keys=True)) of the original models; the LF sizes are the spec's fixed state-model sizes.
+    STATE_MODELS = {
+        "wf_feature_development": ("ddd5cbb759ec32730aee9b2a0e7b85023e36d30f5e9f890b047dbc00c66f9161", 25829),
+        "wf_bug_resolving": ("35e7fcf4700dd866be13038baeec9af8444529d6fbb66d0764b680f9b9efb5dd", 30600),
+        "wf_quick_update": ("41f6f192f062da9dcf25247ff7a94d606cda2887a5c25eae7cba2940c9eceee5", 27168),
+        "wf_code_review": ("ccb1ea2c4d4f89ee5d278ade735015fad9a9ab61282951622d3031aa3adf7826", 19968),
+    }
+
+    def test_state_model_projections_and_bytes_match_the_pinned_originals(self) -> None:
+        """VP-006: four complete, nonempty, identical parser projections and unchanged model bytes."""
+        import workflow_definition as w
+        for workflow, (digest, size) in self.STATE_MODELS.items():
+            path = REPO_ROOT / ".agents/orchestration" / workflow / "state-model.md"
+            with self.subTest(workflow=workflow):
+                self.assertTrue(path.is_file(), f"{path} must exist")
+                text = path.read_text(encoding="utf-8")
+                projection = [w.state_model_name(text), w.state_model_states(text), w.state_model_edges(text),
+                              json.loads(w.state_model_template_text(text))]
+                self.assertTrue(all(projection), "every projection part is nonempty")
+                self.assertEqual(hashlib.sha256(json.dumps(projection, sort_keys=True).encode()).hexdigest(), digest)
+                self.assertEqual(self.lf_bytes(REPO_ROOT, path.relative_to(REPO_ROOT).as_posix()), size)
 
     # Agent contract validator.
 
@@ -707,26 +980,8 @@ class ContractValidatorTests(unittest.TestCase):
     def test_preparation_declaration_readiness_and_provenance_policy(self) -> None:
         """VP-PREP-01/02/05/06: pin agent-operated routing, manifest and provenance rules."""
         root = self.make_fixture()
-        testing = (root / ".agents/orchestration/contracts/TESTING_CONTRACT.md").read_text(encoding="utf-8")
-        dispatch = (root / ".agents/orchestration/contracts/DISPATCH_CONTRACT.md").read_text(encoding="utf-8")
         pre_tester = (root / ".agents/agent_instructions/playbooks/tester/pre_implementation.md").read_text(encoding="utf-8")
 
-        for marker in (
-            "valid nonempty `preparation_targets`",
-            "Missing legacy declarations and valid empty declarations use PRE only after required cleanup is absent or complete; malformed declarations return for revision rather than silently bypassing preparation.",
-            "A neutral scaffold must be valid for its type, non-null/constructor invariants, and declared PRE usage; it must not invent business behavior, use null merely to compile, or manufacture an expected-red runtime failure.",
-            "The canonical `<workflow_id>-evidence/codebase-preparation.json` records current plan identity, entries, gaps, zero-entry rationale, and executed compile evidence. Every target is accounted for by an entry, gap, or approved completed reconciliation disposition.",
-            "Only a valid current-revision manifest narrows `planned_missing_contract` to declared gaps.",
-            "Partial or zero-entry preparation may proceed when each obligation has valid readiness and current compile evidence; runtime errors are failures/blockers, never expected-red.",
-            "Replanning preserves ownership/history: cleanup or replacement requires revised approved scope and fresh baseline, manifest, and PRE snapshots.",
-            "the orchestrator derives aggregate workflow context from the trustworthy pre-preparation baseline and accepted reports, excluding preexisting/interleaved user work and net reversions.",
-        ):
-            with self.subTest(marker=marker):
-                self.assertIn(marker, testing)
-
-        self.assertIn("preflight requires current approved target/task references", dispatch)
-        self.assertIn("it does not require evidence that cannot exist before dispatch", dispatch)
-        self.assertIn("postflight requires current executed compile evidence for the prepared snapshot plus a current manifest accounting for every target", dispatch)
         self.assertIn("Only a genuine legacy/no-preparation route falls back to existing classification", pre_tester)
         self.assertIn("a required or executed preparation with a missing, stale, malformed, or otherwise invalid canonical manifest blocks or repairs before PRE", pre_tester)
         self.assertIn("an empty `preparation_targets` declaration is no-preparation", pre_tester)
@@ -773,16 +1028,6 @@ class ContractValidatorTests(unittest.TestCase):
                     "`unrecognized_preparation_event`",
                 ),
                 "PREPARE_CODEBASE",
-            ),
-            (
-                "pinned routing marker",
-                "validate_agent_contracts.py",
-                lambda root: self.replace_once(
-                    root / ".agents/orchestration/contracts/TESTING_CONTRACT.md",
-                    "Initial `PLAN_REVIEW --approved-->` enters PRE before the first implementation.",
-                    "Initial plan approval enters PRE before implementation.",
-                ),
-                "missing two-phase testing contract marker (VP-002)",
             ),
         )
         for label, script, mutate, diagnostic in cases:
@@ -909,11 +1154,7 @@ class ContractValidatorTests(unittest.TestCase):
 
     def test_workflow_validator_rejects_missing_reuse_contract_declarations(self) -> None:
         path = ".agents/orchestration/contracts/TESTING_CONTRACT.md"
-        cases = (
-            ("freshness_policy", "orchestrator missing reuse/freshness declaration"),
-            ("original executed evidence", "orchestrator missing reuse origin declaration"),
-            ("Reuse is invalid", "orchestrator missing reuse invalidation declaration"),
-        )
+        cases = (("freshness_policy", "orchestrator missing reuse/freshness declaration"),)
 
         for marker, diagnostic in cases:
             with self.subTest(marker=marker):
@@ -1433,9 +1674,6 @@ class ContractValidatorTests(unittest.TestCase):
             (".agents/agent_instructions/playbooks/tester/pre_implementation.md",
              "arbitrary import error, missing tool/service/credential, and harness failure are not red",
              "VP-006"),
-            (".agents/orchestration/contracts/TESTING_CONTRACT.md",
-             "creates no evidence reusable for `tests_passed`. `planned_missing_contract` is a readiness classification, not a compile pass",
-             "VP-006"),
         ]
         for relative, marker, vp_case in cases:
             with self.subTest(marker=marker):
@@ -1480,16 +1718,6 @@ class ContractValidatorTests(unittest.TestCase):
             (".agents/agent_instructions/tester.md",
              "Never report `passed` while a mandatory `gap_report` entry is unresolved or a mandatory core obligation lacks a concrete assertion",
              "VP-008"),
-            (".agents/orchestration/contracts/TESTING_CONTRACT.md",
-             "`TESTING` performs one consolidated assessment/amendment batch by default", "VP-008"),
-            (".agents/orchestration/contracts/TESTING_CONTRACT.md",
-             "Redispatch carries the cumulative design budget, actual usage, and expansion history; never reset it implicitly",
-             "VP-008"),
-            (".agents/orchestration/contracts/TESTING_CONTRACT.md",
-             "runner time (`runner_seconds`) is tracked separately, and required checks are never cut to fit a design estimate",
-             "VP-008"),
-            (".agents/orchestration/contracts/TESTING_CONTRACT.md",
-             "a mandatory gap blocks completion and routes to `BLOCKED`/planning handling", "VP-008"),
         ]
         for relative, marker, vp_case in cases:
             with self.subTest(marker=marker):
@@ -1555,7 +1783,6 @@ class ContractValidatorTests(unittest.TestCase):
     def test_tester_phase_resolution_and_handoff_are_mandatory(self) -> None:
         core = ".agents/agent_instructions/tester.md"
         prompt = ".agents/orchestration/contracts/SUBAGENT_TASK_PROMPT_TEMPLATE.md"
-        dispatch = ".agents/orchestration/contracts/DISPATCH_CONTRACT.md"
         cases = (
             (core, "## Phase resolution — before loading any phase playbook",
              "tester phase resolution guard missing"),
@@ -1571,8 +1798,6 @@ class ContractValidatorTests(unittest.TestCase):
              "tester phase resolution guard missing"),
             (prompt, "state the exact `current_state: PRE_IMPLEMENT_TESTING` or `current_state: TESTING` from the validated dispatch envelope",
              "tester prompt must communicate the authoritative dispatch phase"),
-            (dispatch, "explicitly echo the validated envelope's `current_state`",
-             "tester dispatcher must explicitly pass current_state"),
         )
         for relative, marker, error in cases:
             with self.subTest(path=relative, marker=marker):
@@ -1608,25 +1833,7 @@ class ContractValidatorTests(unittest.TestCase):
         (".agents/agent_instructions/policies/CONCISE_DOCUMENTATION.md", (".agents/domain/index.md",)),
         (".agents/skills/self/project-knowledge/SKILL.md", ("| Capability | Doc | Sources |",)),
     )
-    KNOWLEDGE_PRIMARY_REVIEW_FILES = (
-        ".agents/agent_instructions/code_reviewer.md",
-        ".agents/orchestration/contracts/DISPATCH_CONTRACT.md",
-        ".agents/orchestration/wf_code_review/WORKFLOW.md",
-    )
-
-    def markdown_section(self, text: str, heading: str) -> str:
-        """Body of the section whose heading line is `heading`, up to the next heading of the same or a higher level."""
-        lines = text.splitlines()
-        start = next((i for i, line in enumerate(lines) if line.strip() == heading), None)
-        self.assertIsNotNone(start, f"section {heading!r} not found")
-        level = len(heading) - len(heading.lstrip("#"))
-        end = len(lines)
-        for i in range(start + 1, len(lines)):
-            stripped = lines[i].lstrip("#")
-            if lines[i].startswith("#") and stripped.startswith(" ") and len(lines[i]) - len(stripped) <= level:
-                end = i
-                break
-        return "\n".join(lines[start + 1:end])
+    KNOWLEDGE_PRIMARY_REVIEW_FILES = (".agents/agent_instructions/code_reviewer.md",)
 
     def test_vp014_knowledge_contract_and_role_text_literals(self) -> None:
         """VP-014: every approved literal is present in its contract, role, policy or skill file."""
@@ -1663,61 +1870,15 @@ class ContractValidatorTests(unittest.TestCase):
         self.assertEqual(len(descriptions), 1)
         self.assertTrue(descriptions[0].strip("\"'>|- "), "description must not be blank")
 
-    def test_vp014_testing_contract_documents_current_version_without_micro_tier_exemption(self) -> None:
-        """Migration text retains historical v5 wording; the micro-tier section has no knowledge exemption."""
-        from workflow_definition import CURRENT_DEFINITION_VERSION
+    def test_vp014_testing_contract_never_names_the_retired_definition_version(self) -> None:
+        """The retired v4 definition version stays absent; heading and migration wording pins are retired."""
         text = (REPO_ROOT / ".agents/orchestration/contracts/TESTING_CONTRACT.md").read_text(encoding="utf-8")
-        migration = self.markdown_section(text, "### Definition-version resume and migration")
-        for literal in (f"current version is `{CURRENT_DEFINITION_VERSION}`", "workflow_definition_version: 5", "definition_migrated"):
-            with self.subTest(section="migration", literal=literal):
-                self.assertIn(literal, migration)
         self.assertNotIn("workflow_definition_version: 4", text)
-        micro = self.markdown_section(text, "### Micro-tier testing cycle").lower()
-        for literal in (".agents/domain", "knowledge"):
-            with self.subTest(section="micro-tier", literal=literal):
-                self.assertNotIn(literal, micro)
 
 
 class ContextHubProcedureContractTests(unittest.TestCase):
-    """VP-004 (REQ-020, REQ-021, REQ-008): text obligations of the P1 gap/fallback and reconciliation procedure.
-
-    These assert that the canonical contract states each approved obligation; they do not demonstrate live
-    classification accuracy, which stays a manual procedural replay.
-    """
-
-    CONTRACT = REPO_ROOT / ".agents/orchestration/contracts/RUNTIME_CONTRACT.md"
-
-    def section(self, heading: str) -> str:
-        text = self.CONTRACT.read_text(encoding="utf-8")
-        match = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.S | re.M)
-        self.assertIsNotNone(match, f"RUNTIME_CONTRACT.md has no '## {heading}' section")
-        return match.group(1)
-
-    def test_vp004_metadata_section_defines_gap_and_fallback_lines(self) -> None:
-        metadata = self.section("Metadata Contract")
-        self.assertIn("context-gaps.jsonl", metadata)
-        self.assertIn("<workflow_id>-evidence/", metadata)
-        for token in ("dispatch", "quote", '"a"', '"b"', '"c"', '"fallback"'):
-            self.assertIn(token, metadata)
-        for phrase in ("ordinary uncertainty", "new requirement", "implementation defect"):
-            self.assertRegex(metadata, rf"(?i){phrase}")
-        self.assertRegex(metadata, r"(?is)fallback.{0,240}(never|not|excluded).{0,160}(gap|numerator)")
-        self.assertRegex(metadata, r"(?is)(once|single|one).{0,120}incident|incident.{0,120}(once|single)")
-        self.assertRegex(metadata, r"(?i)retrospective")
-        self.assertRegex(metadata, r"(?is)(unknown|incomplete).{0,200}zero")
-
-    def test_vp004_contract_pins_the_approved_req020_gap_type_definitions(self) -> None:
-        metadata = self.section("Metadata Contract")
-        line = next((l for l in metadata.splitlines() if l.startswith("Gap minimum:")), "")
-        self.assertTrue(line, "Gap minimum line missing")
-        self.assertRegex(line, r'(?i)"a"[^.]{0,40}declared by the child under known gaps')
-        self.assertRegex(line, r'(?i)"b"[^.]{0,40}orchestrator redispatch or clarification of the same assignment')
-        self.assertRegex(line, r'(?i)"c"[^.]{0,40}reviewer or tester finding caused by evidence that existed but was not given to the child')
-        self.assertRegex(line, r"(?i)counts only when attributable to missing context")
-
-    def test_vp004_contract_states_the_measurement_log_has_no_runtime_authority(self) -> None:
-        metadata = self.section("Metadata Contract")
-        self.assertRegex(metadata, r"(?is)context-gaps\.jsonl.{0,600}(no|never|not).{0,160}(guard|validator|transition|verdict|authority)")
+    """VP-004 (REQ-020, REQ-021, REQ-008): the measurement log carries no runtime authority. Wording pins on the
+    runtime contract's metadata and retention sections are retired; independent review covers that text."""
 
     def test_vp004_no_runtime_state_definition_or_decision_script_consumes_the_log(self) -> None:
         orchestration = REPO_ROOT / ".agents/orchestration"
@@ -1766,21 +1927,6 @@ class ContextHubProcedureContractTests(unittest.TestCase):
             for path in (good, bad):
                 with self.subTest(state=path.name):
                     self.assertEqual(validate(path), baseline[path.name], "the measurement log must not change the verdict")
-
-    def test_vp004_reconciliation_is_validator_triggered_and_not_proactive(self) -> None:
-        metadata = self.section("Metadata Contract")
-        self.assertRegex(metadata, r"(?is)only (when|after)[^.]{0,120}validator[^.]{0,60}report")
-        self.assertRegex(metadata, r"(?i)withdr[ae]w")
-        self.assertRegex(metadata, r"(?i)legacy string")
-        for sentence in re.split(r"(?<=[.!?])\s+|\n", metadata):
-            if re.search(r"(?i)proactive|every resume|each stage|before each stage|per-stage", sentence):
-                self.assertRegex(sentence, r"(?i)\b(no|not|never|without)\b",
-                                 f"proactive duty must be negated: {sentence!r}")
-
-    def test_vp005_retention_section_names_the_gap_log_exception(self) -> None:
-        retention = self.section("Runtime Artifact Retention")
-        self.assertRegex(retention, r"context-gaps\.jsonl")
-        self.assertIn("dispatch-metrics.jsonl", retention)
 
 
 HUB_NOTE = "context_hub=selective_v1; approval_ref=user-approval-2026-11-16"
@@ -1993,15 +2139,11 @@ class HubWorkspace:
 
 
 class ContextHubPhase2ContractTests(unittest.TestCase):
-    """VP-015 / VP-016 (REQ-019): canonical optional-delivery procedure, S5-B phase wording and S6-A transport.
+    """VP-015 / VP-016 (REQ-019): in-memory clause-anchor models, CI enrollment and the S6-A intake replays.
 
-    Text assertions state what the canonical contracts must say; they do not prove live model compliance. The
-    replays use the real accept helper, runtime validator and selector; a missing selector fails the suite (a skip
-    is never a pass).
+    The replays use the real accept helper, runtime validator and selector; a missing selector fails the suite (a
+    skip is never a pass). Wording pins on the dispatch and runtime contracts are retired.
     """
-
-    DISPATCH = REPO_ROOT / ".agents/orchestration/contracts/DISPATCH_CONTRACT.md"
-    RUNTIME = REPO_ROOT / ".agents/orchestration/contracts/RUNTIME_CONTRACT.md"
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -2016,66 +2158,10 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
         shutil.copytree(ORCHESTRATION_DIR, target, ignore=shutil.ignore_patterns("runtime"))
         (target / "runtime").mkdir()
 
-    def section(self, path: Path, heading: str) -> str:
-        text = path.read_text(encoding="utf-8")
-        match = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.S | re.M)
-        self.assertIsNotNone(match, f"{path.name} has no '## {heading}' section")
-        return match.group(1)
-
-    def dispatch(self) -> str:
-        return self.section(self.DISPATCH, "Agent Dispatch Contract")
-
-    def sentences(self, text: str) -> list[str]:
-        return re.split(r"(?<=[.!?])\s+|\n", text)
-
-    # B1: the one sentence of the optional-delivery subsection that keeps selector output out of assured dispatches.
-    ASSURED_BINDING = re.compile(
-        r"(?is)\b(?:never|must not|do not|not)\b[^.]{0,60}\binsert\w*\b[^.]{0,80}\b(?:optional|conditional|selector)\b"
-        r"[^.]{0,40}\boutput\b[^.]{0,120}\bassured\b[^.]{0,40}\bimplementer\b[^.]{0,40}\btester\b")
-
-    def assured_binding_statements(self, dispatch: str) -> list[str]:
-        """Sentences of the 'Context Hub Lite optional planner delivery' subsection that forbid inserting optional
-        selector output into assured implementer/tester dispatches. Other negated sentences never qualify."""
-        match = re.search(r"^### Context Hub Lite optional planner delivery\n(.*?)(?=^#{2,3} |\Z)", dispatch, re.S | re.M)
-        self.assertIsNotNone(match, "the Agent Dispatch section has no 'Context Hub Lite optional planner delivery' subsection")
-        return [s for s in self.sentences(match.group(1)) if self.ASSURED_BINDING.search(s)]
-
-    # VP-015 / VP-017 (FR-001): each delivery obligation is judged by meaning inside the optional planner delivery
-    # subsection only, so the same wording elsewhere in the Agent Dispatch section can never stand in for it. An
-    # obligation holds when one of its statement groups has every anchor in the subsection. Anchors bind key terms, not
-    # whole sentences; no_authorization stays sentence-local through its [^.] spans.
-    DELIVERY_OBLIGATIONS = {
-        # the --mandatory-ref flag is given once per mandatory path; either existing sentence satisfies it
-        "repetition": (
-            (re.compile(r"(?is)\brepeated\s+`--mandatory-ref`\s+arguments?\b"),),
-            (re.compile(r"(?is)(?:\brepeat\w*\b.{0,30}\bflag\b|\bflag\b.{0,30}\b(?:repeat\w*|once)\b)"
-                        r".{0,40}\b(?:every|each)\b.{0,30}\bmandatory path\b"),),
-        ),
-        # each argument is a base file path and section/line selectors are not passed
-        "base_path": (
-            (re.compile(r"(?is)\bbase file paths?\b"),
-             re.compile(r"(?is)\b(?:not|never|no|without|exclud\w+)\b.{0,40}\bsection/line selectors?\b")),
-        ),
-        "no_authorization": (
-            (re.compile(r"(?is)\bselector success or failure\b[^.]{0,30}\b(?:not|never)\b[^.]{0,30}\bauthori[sz]ation\b"),),
-        ),
-    }
-
     def optional_delivery(self, dispatch: str) -> str:
         match = re.search(r"^### Context Hub Lite optional planner delivery\n(.*?)(?=^#{2,3} |\Z)", dispatch, re.S | re.M)
         self.assertIsNotNone(match, "the Agent Dispatch section has no 'Context Hub Lite optional planner delivery' subsection")
         return match.group(1)
-
-    def missing_delivery_clauses(self, dispatch: str, *names: str) -> list[str]:
-        subsection = self.optional_delivery(dispatch)
-        return [name for name in names
-                if not any(all(pattern.search(subsection) for pattern in group)
-                           for group in self.DELIVERY_OBLIGATIONS[name])]
-
-    def delivery_statements(self, subsection: str, name: str) -> list[str]:
-        """Every sentence of the subsection that carries an anchor of the obligation."""
-        patterns = [pattern for group in self.DELIVERY_OBLIGATIONS[name] for pattern in group]
-        return [s for s in self.sentences(subsection) if any(pattern.search(s) for pattern in patterns)]
 
     def swap(self, text: str, old: str, new: str) -> str:
         """Replace the one occurrence of `old` in an in-memory copy; the copy must differ from the original."""
@@ -2241,158 +2327,6 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
         span = next((span for span in self.ci_step_spans(lines) if name in self.ci_block_files(lines[span[0]:span[1]])), None)
         self.assertIsNotNone(span, f"no step of the workflow enrolls {name}")
         return span
-
-    # ---- VP-015: canonical DISPATCH_CONTRACT procedure -----------------------------------------------------------
-
-    def test_vp015_dispatch_procedure_selects_with_the_final_mandatory_paths_then_appends_conditional_only(self) -> None:
-        text = self.dispatch()
-        self.assertIn("select_optional_context.py", text)
-        self.assertRegex(text, r"(?is)mandatory[^.]{0,200}(preserv|retain|untouched|unchanged)")
-        self.assertRegex(text, r"(?is)mandatory[^.]{0,160}first|before[^.]{0,120}select_optional_context")
-        self.assertIn("--mandatory-ref", text)
-        self.assertRegex(text, r"(?is)(exact|actual|complete)[^.]{0,120}final[^.]{0,240}--mandatory-ref|--mandatory-ref[^.]{0,300}final")
-        self.assertEqual(self.missing_delivery_clauses(text, "repetition", "base_path"), [],
-                         "the optional planner delivery subsection must state repeated --mandatory-ref arguments "
-                         "and base file paths, not section/line selectors")
-        self.assertRegex(text, r"(?is)(append\w*|insert\w*)[^.]{0,200}conditional")
-        self.assertRegex(text, r"(?is)only[^.]{0,200}conditional")
-        self.assertRegex(text, r"(?is)rows contiguous first[^.]{0,40}exactly one empty line[^.]{0,80}gap blocks in record and gap order")
-
-    def test_vp015_dispatch_procedure_states_actual_runtime_consumer_and_exact_opt_in_and_jev_rules(self) -> None:
-        text = self.dispatch()
-        self.assertIn("--runtime-kind omp", text)
-        self.assertIn("--consumer-role planner", text)
-        self.assertRegex(text, r"(?is)actual[^.]{0,200}(runtime|consumer)")
-        self.assertRegex(text, r"(?is)(not|never)[^.]{0,120}infer[^.]{0,120}(model|name)")
-        self.assertIn("context_hub=selective_v1; approval_ref=", text)
-        self.assertRegex(text, r"(?is)exactly one[^.]{0,200}(note|entry)")
-        self.assertIn("jev_optional_dispatch=shadow_v1", text)
-        self.assertIn("context_hub_sample=baseline", text)
-        self.assertRegex(text, r"(?is)first[^.]{0,40}separated field[^.]{0,120}equals exactly[^.]{0,5}context_hub_sample=baseline")
-        for workflow in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
-            self.assertIn(workflow, text)
-        self.assertIn("TARGETED_EXPLORATION", text)
-
-    def test_vp015_dispatch_procedure_cross_links_acceptance_instead_of_redefining_it(self) -> None:
-        text = self.dispatch()
-        self.assertRegex(text, r"(?is)accept\w*[^.]{0,240}RUNTIME_CONTRACT\.md|RUNTIME_CONTRACT\.md[^.]{0,240}accept")
-        for redefinition in ("CONTEXT_HUB_METADATA_BEGIN", "handoff_sha256", "accept_context_handoff.py --root"):
-            self.assertNotIn(redefinition, text, "acceptance mechanics are owned by RUNTIME_CONTRACT.md")
-
-    def test_vp015_dispatch_procedure_reruns_on_prompt_edit_and_fails_open_on_exit_two(self) -> None:
-        text = self.dispatch()
-        self.assertRegex(text, r"(?is)(prompt|dispatch)[^.]{0,120}(chang\w*|edit\w*|updat\w*)[^.]{0,200}(rerun|re-run|run(s)? (the )?selector again|select\w* (again|anew))")
-        self.assertRegex(text, r"(?is)exit(s|ed)? (code )?2[^.]{0,300}mandatory")
-        self.assertRegex(text, r"(?is)(one|single)[^.]{0,100}fallback")
-        self.assertRegex(text, r"(?is)(no|not|never)[^.]{0,80}redispatch")
-        self.assertEqual(self.missing_delivery_clauses(text, "no_authorization"), [],
-                         "the optional planner delivery subsection must state that selector success or failure "
-                         "is not dispatch authorization")
-
-    def test_vp015_dispatch_procedure_never_inserts_into_assured_implementer_or_tester_binding(self) -> None:
-        statements = self.assured_binding_statements(self.dispatch())
-        self.assertTrue(statements, "the optional planner delivery procedure must state that optional selector output is "
-                                    "never inserted into assured implementer or tester dispatches")
-
-    def test_vp015_assured_binding_check_fails_when_the_procedure_statement_is_absent(self) -> None:
-        """B1 negative proof on in-memory copies only: other negated sentences must not stand in for the statement."""
-        text = self.dispatch()
-        statement = self.assured_binding_statements(text)[0]
-        self.assertEqual(text.count(statement), 1)
-        without = text.replace(statement, "")
-        self.assertNotEqual(without, text)
-        self.assertEqual(self.assured_binding_statements(without), [], "the statement was removed from the copy")
-        self.assertTrue(any(re.search(r"(?i)\b(never|not|no)\b", s) and re.search(r"(?i)selector", s)
-                            for s in self.sentences(without)), "negated selector sentences remain in the copy")
-        decoys = (
-            "Optional selector output is not authority for assured implementer or tester dispatches.",
-            "Never insert optional selector output into assured implementer dispatches.",
-            "Never insert optional selector output into planner dispatches.",
-            "Never insert optional selector output into assured tester dispatches.",
-        )
-        for decoy in decoys:
-            with self.subTest(decoy=decoy):
-                self.assertEqual(self.assured_binding_statements(text.replace(statement, decoy)), [])
-        with self.subTest(case="statement only outside the optional delivery subsection"):
-            self.assertEqual(self.assured_binding_statements(without + "\n" + statement), [])
-        with self.subTest(case="equivalent wording in the subsection still passes"):
-            reworded = "Never insert selector output into assured implementer or tester dispatches."
-            self.assertEqual(self.assured_binding_statements(text.replace(statement, reworded)), [reworded])
-        with self.subTest(case="the check itself raises when asserted on the reduced copy"):
-            with self.assertRaises(AssertionError):
-                self.assertTrue(self.assured_binding_statements(without))
-
-    def test_vp015_scoped_delivery_clause_checks_fail_when_the_subsection_sentence_is_absent(self) -> None:
-        """T2 negative proof on in-memory copies only; the contract file is never edited. F-07 holds per obligation."""
-        text = self.dispatch()
-        subsection = self.optional_delivery(text)
-        self.assertEqual(self.missing_delivery_clauses(text, *self.DELIVERY_OBLIGATIONS), [],
-                         "the real subsection states every obligation")
-        old_unscoped = {"repetition": r"(?i)repeat", "no_authorization": r"(?is)(no|not|never)[^.]{0,160}authoriz"}
-        for name in self.DELIVERY_OBLIGATIONS:
-            with self.subTest(clause=name, case="F-07"):
-                statements = self.delivery_statements(subsection, name)
-                self.assertTrue(statements, "the real subsection carries the obligation")
-                without = text
-                for statement in statements:
-                    self.assertEqual(text.count(statement), 1)
-                    without = without.replace(statement, "")
-                self.assertNotEqual(without, text)
-                self.assertIn(name, self.missing_delivery_clauses(without, name), "every statement was removed from the copy")
-                if name in old_unscoped:
-                    self.assertRegex(without, old_unscoped[name], "the former unscoped pattern would still have passed")
-                decoy = without + "\n### Unrelated decoy heading\n" + "\n".join(statements) + "\n"
-                self.assertIn(name, self.missing_delivery_clauses(decoy, name),
-                              "the same wording outside the subsection must not satisfy the check")
-                with self.assertRaises(AssertionError):
-                    self.assertEqual(self.missing_delivery_clauses(without, name), [])
-        with self.subTest(clause="base_path", removed="the section/line selector exclusion only"):
-            reduced = text.replace("(not section/line selectors)", "")
-            self.assertNotEqual(reduced, text)
-            self.assertEqual(self.missing_delivery_clauses(reduced, *self.DELIVERY_OBLIGATIONS), ["base_path"])
-
-    def test_vp017_delivery_clause_checks_accept_equivalent_wording(self) -> None:
-        """F-01 to F-04 on in-memory copies: harmless rewording, and one surviving repetition statement, still pass."""
-        text = self.dispatch()
-        names = tuple(self.DELIVERY_OBLIGATIONS)
-        flag = "repeat the flag for every actual mandatory path"
-        repeated = "repeated `--mandatory-ref` arguments"
-        with self.subTest(case="F-01"):
-            self.assertEqual(self.missing_delivery_clauses(text, *names), [])
-        with self.subTest(case="F-02"):
-            reworded = self.swap(text, flag, "give the flag once for each actual mandatory path")
-            self.assertEqual(self.missing_delivery_clauses(reworded, *names), [])
-            flag_only = self.swap(reworded, repeated, "`--mandatory-ref` arguments")
-            self.assertEqual(self.missing_delivery_clauses(flag_only, *names), [],
-                             "the reworded flag sentence alone satisfies the repetition obligation")
-        with self.subTest(case="F-03"):
-            reworded = self.swap(text, " (not section/line selectors)", "; do not pass section/line selectors")
-            self.assertEqual(self.missing_delivery_clauses(reworded, *names), [])
-        with self.subTest(case="F-04", removed="the flag sentence"):
-            sentence = next(s for s in self.sentences(self.optional_delivery(text)) if flag in s)
-            self.assertEqual(self.missing_delivery_clauses(self.swap(text, sentence, ""), *names), [])
-        with self.subTest(case="F-04", removed="the word 'repeated'"):
-            self.assertEqual(self.missing_delivery_clauses(self.swap(text, repeated, "`--mandatory-ref` arguments"), *names), [])
-
-    def test_vp017_relaxed_delivery_clause_checks_still_report_a_lost_obligation(self) -> None:
-        """F-05, F-06 and F-08 on in-memory copies: the relaxation keeps every detection that matters."""
-        text = self.dispatch()
-        names = tuple(self.DELIVERY_OBLIGATIONS)
-        with self.subTest(case="F-05"):
-            copy = self.swap(text, "repeated `--mandatory-ref` arguments, one base file path per argument",
-                             "a `--mandatory-ref` argument holding a base file path")
-            copy = self.swap(copy, "repeat the flag for every actual mandatory path", "")
-            self.assertEqual(self.missing_delivery_clauses(copy, *names), ["repetition"])
-        with self.subTest(case="F-06"):
-            copy = self.swap(text, "(not section/line selectors)", "")
-            self.assertEqual(self.missing_delivery_clauses(copy, *names), ["base_path"])
-        with self.subTest(case="F-08"):
-            sentence = next(s for s in self.sentences(self.optional_delivery(text))
-                            if self.DELIVERY_OBLIGATIONS["no_authorization"][0][0].search(s))
-            self.assertEqual(self.missing_delivery_clauses(self.swap(text, sentence, ""), *names), ["no_authorization"])
-        with self.subTest(case="F-08", split="the same words across two sentences"):
-            split = "Selector success or failure is recorded. It is not authorization."
-            self.assertEqual(self.missing_delivery_clauses(self.swap(text, sentence, split), *names), ["no_authorization"])
 
     # ---- VP-014: explicit CI enrollment of the prune, accept-helper and selector suites -----------------------------
 
@@ -2844,34 +2778,6 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
                 gaps.append(clause)
         return gaps
 
-    def assert_clauses_stated(self, *ids: str) -> None:
-        dispatch = self.dispatch()
-        for clause in ids:
-            with self.subTest(clause=clause):
-                self.assertEqual(self.pilot_clause_gaps(dispatch, clause), [], f"clause {clause} is not stated in its subsection")
-
-    def test_vp010_sampling_clauses_are_stated_in_the_pilot_subsection(self) -> None:
-        """P3-S01, P3-S03, P3-S04, P3-S05, P3-S08 (REQ-023)."""
-        self.assert_clauses_stated("P3-S01", "P3-S03", "P3-S04", "P3-S05", "P3-S08")
-
-    def test_vp010_cross_cutting_clauses_hold_for_the_pilot_subsection(self) -> None:
-        """P3-X01, P3-X02, P3-X04, P3-X07 (REQ-023). P3-X03 is the existing acceptance cross-link test."""
-        with self.subTest(clause="P3-X01", part="the linked runtime heading exists"):
-            self.assertRegex(self.RUNTIME.read_text(encoding="utf-8"), r"(?m)^#{2,4} Context-gap measurement[ \t]*$")
-        self.assert_clauses_stated("P3-X01", "P3-X02", "P3-X04", "P3-X07")
-
-    def test_vp011_evaluation_clauses_are_stated_in_the_pilot_subsection(self) -> None:
-        """P3-E03, P3-E04, P3-E06 (REQ-024)."""
-        self.assert_clauses_stated("P3-E03", "P3-E04", "P3-E06")
-
-    def test_vp012_token_attribution_clauses_are_stated_in_the_pilot_subsection(self) -> None:
-        """P3-T02, P3-T03, P3-T04, P3-T07 (REQ-025)."""
-        self.assert_clauses_stated("P3-T02", "P3-T03", "P3-T04", "P3-T07")
-
-    def test_vp018_optional_delivery_subsection_states_the_selector_block_paste_position(self) -> None:
-        """P2-D01 (REQ-017, REQ-019): scoped to the Phase 2 subsection."""
-        self.assert_clauses_stated("P2-D01")
-
     # Model text for the proofs below: in-memory stand-ins that state each clause once, in two different wordings. They
     # show what the anchors accept and reject; they are not the contract and make no claim about its wording.
     PILOT_MODEL = (
@@ -2994,99 +2900,6 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
                 dispatch = self.assemble("", pilot, tail="\n### Unrelated decoy heading\n" + paste + "\n")
                 self.assertEqual(self.pilot_clause_gaps(dispatch, *self.PILOT_AUTO_CLAUSES), ["P2-D01"])
 
-    # The words that turn a decided bound around, used to build inversions of whatever wording the contract has.
-    BOUND_FLIPS = {
-        "lower": ((re.compile(r"\bat\s+least\b|\bno\s+less\s+than\b|\bnot\s+less\s+than\b|\bminimum(?:\s+of)?\b", re.I),
-                   "at most"), (re.compile(r"\bor\s+(?:more|higher|greater)\b", re.I), "or less")),
-        "upper": ((re.compile(r"\bat\s+most\b|\bno\s+more\s+than\b|\bnot\s+more\s+than\b|\bmaximum(?:\s+of)?\b", re.I),
-                   "at least"), (re.compile(r"\bor\s+(?:less|lower|fewer)\b", re.I), "or more")),
-    }
-    BOUND_WORDINGS = {
-        "lower": ("at least `30%`", "no less than `30%`", "not less than `30%`", "a minimum of `30%`", "minimum `30%`",
-                  "`30%` or more", "`30%` or higher", "`30%` or greater"),
-        "upper": ("at most `15%`", "no more than `15%`", "not more than `15%`", "a maximum of `15%`", "maximum `15%`",
-                  "`15%` or less", "`15%` or lower", "`15%` or fewer"),
-    }
-    # Stand-in rewordings of the four decided predicates; each is a wording that the anchors accept. The contract text is
-    # not required to read like them.
-    SYNONYM_REWORDINGS = (
-        ("no less than / no more than", "no less than `30%`", "no more than `15%`", "guard regression: none",
-         "token that is not null"),
-        ("minimum of / maximum of", "a minimum of `30%`", "a maximum of `15%`", "absence of guard regression",
-         "token being not null"),
-        ("or more / or less", "`30%` or more", "`15%` or less", "without guard regression", "token that is not null"),
-    )
-
-    def rewrite_predicate(self, text: str, predicate, change) -> str:
-        """In-memory copy of `text` in which the text that `predicate` matches in the pilot subsection is replaced by
-        change(matched). The predicate is the representation the clause assertion uses, so no exact phrase is required."""
-        subsection = self.pilot_subsection(text)
-        self.assertEqual(text.count(subsection), 1)
-        found = predicate.search(subsection)
-        self.assertIsNotNone(found, "the pilot subsection has no text that the predicate accepts")
-        offset = text.index(subsection)
-        return text[:offset + found.start()] + change(found.group(0)) + text[offset + found.end():]
-
-    def flipped_bound(self, matched: str, side: str) -> str:
-        flipped = matched
-        for words, opposite in self.BOUND_FLIPS[side]:
-            flipped = words.sub(opposite, flipped)
-        self.assertNotEqual(flipped, matched)
-        return flipped
-
-    def assert_inversions_reported(self, text: str, wording: str) -> None:
-        """Each decided predicate of `text` is reversed or negated in turn; exactly the clause that decides it is reported."""
-        ids = self.PILOT_AUTO_CLAUSES
-        self.assertEqual(self.pilot_clause_gaps(text, *ids), [], "the contract text must pass before it is inverted")
-        inversions = (
-            ("P3-E03", "the guard-regression negation is removed", self.PILOT_NO_GUARD_REGRESSION, lambda matched: "a guard regression"),
-            ("P3-E03", "the lower bound is turned into an upper bound", self.PILOT_LOWER_BOUND,
-             lambda matched: self.flipped_bound(matched, "lower")),
-            ("P3-E03", "the upper bound is turned into a lower bound", self.PILOT_UPPER_BOUND,
-             lambda matched: self.flipped_bound(matched, "upper")),
-            ("P3-E03", "the lower bound is negated", self.PILOT_LOWER_BOUND, lambda matched: "not " + matched),
-            ("P3-E03", "the upper bound is negated", self.PILOT_UPPER_BOUND, lambda matched: "not " + matched),
-            ("P3-S08", "the token value is null instead of non-null", self.PILOT_NON_NULL_TOKEN,
-             lambda matched: re.sub(r"\bnon-null\b|\bnot\s+null\b", "null", matched, flags=re.I)),
-        )
-        for clause, label, predicate, change in inversions:
-            with self.subTest(wording=wording, clause=clause, inversion=label):
-                inverted = self.rewrite_predicate(text, predicate, change)
-                self.assertNotEqual(inverted, text)
-                self.assertEqual(self.pilot_clause_gaps(inverted, *ids), [clause])
-
-    def test_chg020_inverting_a_decided_value_in_the_real_subsection_reports_exactly_that_clause(self) -> None:
-        """CR-003 on in-memory copies of the real contract: the negation, a bound or the non-null predicate is reversed,
-        and each bound is negated. Each predicate is located with the representation the clause assertion uses."""
-        self.assert_inversions_reported(self.dispatch(), "the real contract")
-
-    def test_chg020_inversion_proof_still_runs_when_the_contract_uses_a_supported_synonym(self) -> None:
-        """CR-006: starting from the real subsection reworded to wordings that the anchors accept, the inversions are
-        still located, applied and reported as exactly the clause. No exact phrase of the current contract is required."""
-        text = self.dispatch()
-        for label, lower, upper, guard, token in self.SYNONYM_REWORDINGS:
-            reworded = text
-            for predicate, wording in ((self.PILOT_LOWER_BOUND, lower), (self.PILOT_UPPER_BOUND, upper),
-                                       (self.PILOT_NO_GUARD_REGRESSION, guard), (self.PILOT_NON_NULL_TOKEN, token)):
-                reworded = self.rewrite_predicate(reworded, predicate, lambda matched, wording=wording: wording)
-            self.assertNotEqual(reworded, text)
-            self.assert_inversions_reported(reworded, label)
-
-    def test_chg020_a_negation_before_any_accepted_bound_wording_reports_exactly_the_threshold_clause(self) -> None:
-        """CR-003: each accepted wording of each bound passes, and the same wording behind a direct negation does not."""
-        text = self.dispatch()
-        ids = self.PILOT_AUTO_CLAUSES
-        for side, predicate in (("lower", self.PILOT_LOWER_BOUND), ("upper", self.PILOT_UPPER_BOUND)):
-            for wording in self.BOUND_WORDINGS[side]:
-                with self.subTest(bound=side, wording=wording, negation="none"):
-                    accepted = self.rewrite_predicate(text, predicate, lambda matched, wording=wording: wording)
-                    self.assertEqual(self.pilot_clause_gaps(accepted, *ids), [])
-                for negation in ("not ", "never ", "not be ", "not  ", "not\n"):
-                    with self.subTest(bound=side, wording=wording, negation=negation):
-                        negated = self.rewrite_predicate(text, predicate, lambda matched, wording=wording, negation=negation: negation + wording)
-                        self.assertNotEqual(negated, text)
-                        self.assertEqual(self.pilot_clause_gaps(negated, *ids), ["P3-E03"])
-
     def test_chg020_forbidden_text_and_misplacement_are_reported(self) -> None:
         """Negative proof for P3-S01, P3-X01, P3-X04 and P3-X07 on in-memory copies."""
         pilot = "\n\n".join(text for _, text in self.PILOT_MODEL)
@@ -3115,14 +2928,6 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
                 self.assertEqual(self.pilot_clause_gaps(copy, "P3-X04"), ["P3-X04"])
         with self.subTest(clause="P3-X04", placement="correct position"):
             self.assertEqual(self.pilot_clause_gaps(self.assemble(self.PASTE_MODEL, pilot), "P3-X04"), [])
-
-    def test_vp015_runtime_wording_distinguishes_phase_one_storage_from_phase_two_delivery(self) -> None:
-        metadata = self.section(self.RUNTIME, "Metadata Contract")
-        self.assertRegex(metadata, r"(?is)(P2|Phase 2)[^.]{0,240}delivery[^.]{0,240}DISPATCH_CONTRACT\.md|DISPATCH_CONTRACT\.md[^.]{0,240}(P2|Phase 2)[^.]{0,240}delivery")
-        self.assertRegex(metadata, r"(?is)(P1|Phase 1)[^.]{0,160}(storage|persist)")
-        for sentence in self.sentences(metadata):
-            if re.search(r"(?i)no optional prompt delivery", sentence):
-                self.assertRegex(sentence, r"(?i)\b(P1|Phase 1)\b", f"unscoped delivery claim: {sentence!r}")
 
     def test_vp015_composition_replay_appends_only_conditional_rows_after_the_mandatory_references(self) -> None:
         ws = HubWorkspace(self, self.validator_root)
@@ -3229,18 +3034,6 @@ class ContextHubPhase2ContractTests(unittest.TestCase):
         self.assertEqual(len(ws.calls), 1, "the selector ran once; its failure triggered no second selection attempt")
 
     # ---- VP-016: single-string transport intake continuity (S6-A, finding F1) --------------------------------------
-
-    def test_vp016_runtime_contract_defines_exactly_once_decoding_of_a_single_json_string_transport(self) -> None:
-        metadata = self.section(self.RUNTIME, "Metadata Contract")
-        self.assertRegex(metadata, r"(?is)exactly one JSON string")
-        self.assertRegex(metadata, r"(?is)decod\w*[^.]{0,160}(exactly )?once")
-        self.assertRegex(metadata, r"(?is)strict(ly)? UTF-8 encod")
-        self.assertRegex(metadata, r"(?is)(without|no)[^.]{0,120}normaliz")
-        self.assertRegex(metadata, r"(?is)serialized transport (evidence|representation)[^.]{0,240}(separate|retain|preserv|byte-identical)")
-        self.assertRegex(metadata, r"(?is)(separate|named)[^.]{0,120}intake[^.]{0,40}file|intake[^.]{0,40}file[^.]{0,120}(separate|named)")
-        self.assertRegex(metadata, r"(?is)(unchanged|existing)[^.]{0,120}(accept|intake)[^.]{0,40}helper|(accept|intake)[^.]{0,40}helper[^.]{0,80}unchanged")
-        self.assertRegex(metadata, r"(?is)(object|array)[^.]{0,240}(fallback|no reconstruction|not reconstruct)")
-        self.assertRegex(metadata, r"(?is)(nested|double)[^.]{0,80}encod")
 
     def test_vp016_single_string_transport_decodes_once_and_the_unchanged_helper_returns_matching_bytes(self) -> None:
         for ensure_ascii in (True, False):

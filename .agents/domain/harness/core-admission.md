@@ -41,6 +41,38 @@ Keep bounded core work progressing or return an honest BLOCKED outcome without f
 
 - Sequential execution units: unprofiled plans keep the two-owner limit for a shared path (`require_supported_execution`); scope still equals unit paths and overlapping attempts cannot run concurrently. Knowledge documents and the registry never transfer.
 
+## Host adapter protocol
+
+For maintainers of the adapter, the host server or the native hooks. The operating rules are in the [host adapter contract](../../orchestration/contracts/RUNTIME_CONTRACT.md#host-adapter-contract).
+
+**Server process**
+
+- At main `session_start` OMP launches `python -u .agents/scripts/knowledge_runtime.py --host-server` as a direct child at the canonical root and holds its private pipe. The Python core is runtime-neutral; only OMP implements the adapter.
+- The server derives the parent PID, start and process observation domain. Its exclusive guard `knowledge-host-<pid>-<start_utc_ticks>-core-update.guard` is in `tempfile.gettempdir()`, not the checkout.
+- Windows uses a native snapshot, pins a process handle and rechecks domain, parent PID and handle before requests.
+- Linux (`/proc`) and macOS (`ps`, not verified natively) require a FIFO or socket and recheck the parent PID and liveness. Linux starts are boot-relative, not UTC. macOS cannot clear a descendant scan.
+- Cross-domain observation cannot authorize interruption; see [platform limits](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#host-liveness-and-one-way-descendant-scan).
+
+**Handshake and requests**
+
+- OMP sends a random 32-byte capability as one lowercase hex line. The server replies `{ready:true,host:{pid,start_utc_ticks,domain}}`. OMP checks readiness, PID and start presence.
+- Requests are NDJSON `{capability,root,actor,method,params}`, with the private `reservation` only where required. The capability is verified before dispatch.
+- Both secrets stay in memory, never in prompts, argv, logs or workflow state.
+- The adapter consumes `{result,reservation}` privately or surfaces `{error}`. It closes on shutdown. After channel loss it inspects durable outcomes instead of reconnecting and replaying effects.
+- The core Host supplies `actor()` (`{kind:"main"}` or `{kind:"sub",role,child_id}`), `host_pid()`, platform process `rows()` and `decision(ptr)` for UI choices that the adapter authenticated. None of these is accepted as a model input.
+
+**Native hooks**
+
+- At `tool_call` match exactly one task and role. Consume the private reservation once at `before_subagent_spawn`.
+- Publish `admitted` or a positive synchronous `vetoed` through `native-event` with the original workflow, attempt, call ID, index and role.
+- Map `task:subagent:lifecycle` started and completed/failed/aborted to start and terminal with the actual child ID and session file.
+
+**Process sources**
+
+- Windows: `NtQuerySystemInformation` gives `ProcessId`, `ParentProcessId` and `CreationDate` as UTC .NET ticks in whole microseconds.
+- Linux: `/proc/<pid>/stat` and the PID namespace inode of `/proc/self/ns/pid`. Skip only rows that vanished (`ENOENT`, `ESRCH`).
+- macOS: `/bin/ps` with UTC `lstart` at one-second resolution.
+
 ## Reasons and decisions
 
 CAS and immutable observations prevent an admission error from being mistaken for proof that execution never began. A rejected return is retired as non-delivery and any rerun is a new occurrence within the work budget, rather than a repair in place, so no new execution evidence is manufactured.

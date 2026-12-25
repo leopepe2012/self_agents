@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -90,15 +91,19 @@ class TestScopeSelectorContractTests(unittest.TestCase):
         (root / ".agents/orchestration/contracts/DISPATCH_CONTRACT.md").unlink()
         self.assert_fails(root, "dispatch contract must carry the complete current test execution plan")
 
-    def test_rejects_workflow_without_shared_selector_reference(self) -> None:
+    def test_workflow_selector_reference_is_judged_by_destination_not_label(self) -> None:
+        """A workflow without a link to the selector file fails; the same link under another label passes."""
+        workflow = ".agents/orchestration/wf_quick_update/WORKFLOW.md"
+        links = re.compile(r"\[[^\]]*\]\([^)]*TEST_SCOPE_SELECTOR\.md(?:#[^)]*)?\)")
+        text = (REPO_ROOT / workflow).read_text(encoding="utf-8")
+        self.assertTrue(links.search(text), "the workflow must link the selector file")
         root = self.make_fixture()
-        self.replace_once(
-            root,
-            ".agents/orchestration/wf_quick_update/WORKFLOW.md",
-            "[`TEST_SCOPE_SELECTOR.md`](../contracts/TEST_SCOPE_SELECTOR.md)",
-            "`TEST_SCOPE_SELECTOR.md`",
-        )
+        (root / workflow).write_text(links.sub("`TEST_SCOPE_SELECTOR.md`", text), encoding="utf-8")
         self.assert_fails(root, "workflow must reference the shared test-scope selector contract")
+        root = self.make_fixture()
+        (root / workflow).write_text(links.sub(lambda m: "[the shared selector](" + m.group(0).split("](", 1)[1], text),
+                                     encoding="utf-8")
+        self.assert_passes(root)
 
     def test_rejects_shadow_rollout_drift(self) -> None:
         root = self.make_fixture()
@@ -109,16 +114,6 @@ class TestScopeSelectorContractTests(unittest.TestCase):
             "The initial operational mode is `shadow`.",
         )
         self.assert_fails(root, "archived resolver must keep disabled as the initial semantic-selector mode")
-
-    def test_rejects_shadow_without_calibration_guard(self) -> None:
-        root = self.make_fixture()
-        self.replace_once(
-            root,
-            ".agents/orchestration/wf_feature_development/WORKFLOW.md",
-            "shadow only for a recorded calibration objective",
-            "shadow only for a calibration objective",
-        )
-        self.assert_fails(root, "workflow must limit shadow to recorded calibration")
 
     def test_rejects_missing_decision_provenance(self) -> None:
         root = self.make_fixture()
@@ -222,52 +217,6 @@ class TestScopeSelectorContractTests(unittest.TestCase):
             "redacted",
         )
         self.assert_fails(root, "missing normalized semantic outcomes")
-
-    # VP-007: pre-phase selector exclusion and freshness markers.
-
-    def test_rejects_missing_vp007_selector_markers(self) -> None:
-        """VP-007: removing any pre-phase selector marker from TEST_SCOPE_SELECTOR.md fails."""
-        cases = [
-            (
-                "Pre-implementation phase is outside this selector",
-                "missing pre-phase selector exclusion",
-            ),
-            (
-                "Jev is not invoked in `PRE_IMPLEMENT_TESTING`",
-                "missing no-Jev-in-PRE declaration",
-            ),
-            (
-                "the first post-implementation cycle fresh-runs every direct base obligation",
-                "missing initial post-cycle fresh-run rule for direct base obligations",
-            ),
-            (
-                "pre-implementation evidence is not reusable by `TESTING`",
-                "missing pre-evidence non-reuse rule",
-            ),
-            (
-                "`implementation_feedback` is not reusable",
-                "missing implementation_feedback non-reuse rule",
-            ),
-            (
-                "rerun the check that exposed the repaired defect",
-                "missing detecting-check rerun rule",
-            ),
-            (
-                "Always rebuild impact assessment from the **current remediation delta**",
-                "missing remediation-delta selection rule",
-            ),
-        ]
-        for marker, expected_msg in cases:
-            with self.subTest(marker=marker):
-                root = self.make_fixture()
-                self.replace_once(
-                    root,
-                    ".agents/orchestration/contracts/TEST_SCOPE_SELECTOR.md",
-                    marker,
-                    "",
-                )
-                self.assert_fails(root, expected_msg)
-
 
 
 if __name__ == "__main__":

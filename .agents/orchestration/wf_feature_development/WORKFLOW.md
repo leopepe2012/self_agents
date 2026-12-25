@@ -3,308 +3,42 @@
 - **Workflow name:** `wf_feature_development`
 - **State model:** [`state-model.md`](./state-model.md)
 
-## Purpose
+Deliver a new feature, enhancement or approved behavior-changing technical capability from clarified requirements through review. The state model is authoritative for states, agents, events, guards and resume targets; this file adds the decisions to make on the way.
 
-Use this workflow to deliver a new feature, feature enhancement, or approved behavior-changing technical capability from clarified requirements through implementation and review.
+## Requirements and design
 
-The workflow supports an optional design phase. The orchestrator skips design only when the requirement does not affect user experience, interaction behavior, visual structure, or design-system contracts.
+- Normalize requirements before exploration.
+- Skip design only when the requirement does not affect user experience, interaction behavior, visual structure or design-system contracts. Otherwise the design needs explicit approval in `DESIGN_REVIEW` before planning.
 
-## Agents
+## Planning and approval
 
-- `req_analyzer`: normalizes the feature requirements, identifies missing information, and reviews supplied implementation plans for reuse.
-- `explorer`: maps the relevant codebase, project constraints, and implementation surfaces.
-- `uiux_designer`: produces or updates design artifacts when design is required.
-- `planner`: creates a plan only when needed, or revises a reviewed supplied plan while preserving valid content; planning is expressed as an outcome-oriented change map rather than a code-level implementation recipe, and code-changing plans include a tester-consumable `verification_plan`.
-- `implementer`: exclusively performs approved production code-related changes, any documentation/comments required by the risk-based documentation policy, and compile/build validation.
-- `tester`: owns both testing phases. In `PRE_IMPLEMENT_TESTING` it creates or normalizes the minimal spec-first baseline from the approved `verification_plan`; in `TESTING` it re-assesses that baseline against the actual delta, executes the approved verification plan, and returns result/cause/evidence.
-- `code_reviewer`: reviews the resulting Git change set and returns actionable findings.
+- Reuse a reviewed supplied plan while it stays valid; use `planner` only for targeted revision or evidence-supported replacement. Direct reuse of a code-changing plan needs a tester-ready verification scope with deterministic expected results.
+- When design is required, `provided_plan_ready` may go from `DESIGN_REVIEW` to `PLAN_REVIEW` only if the supplied plan still covers the approved design. Otherwise `planner` revises it.
+- A plan names approach, affected modules/files/symbols, target responsibilities, material order, invariants and risks. More complexity does not justify writing routine code in advance. Use minimal pseudocode only for a non-obvious contract or correctness constraint that prose cannot state as precisely.
+- The plan and scope need explicit user approval. The orchestrator owns it; writing agents verify the recorded approval and do not ask again.
 
+## Preparation, PRE and implementation
 
-Optional partitioned PRE verification is dormant tooling governed by [`PRE_TEST_PARTITIONER.md`](../contracts/PRE_TEST_PARTITIONER.md); no partial worker outcome authorizes a workflow transition, and the standard single-tester PRE path remains the active default.
+- Approval enters `PREPARE_CODEBASE` only for valid nonempty `preparation_targets`, including required reconciliation. Missing or valid empty declarations without pending cleanup enter `PRE_IMPLEMENT_TESTING`. Only `codebase_prepared` advances preparation to PRE.
+- PRE runs before initial implementation only and is tester-owned.
+- `implementer` makes production changes and `tester` makes approved test-only changes and runs planned behavioral verification; the main agent does neither.
+- A compile/build failure stays in `IMPLEMENTATION`. `implementer` returns a risk-based documentation/comment assessment: required durable context must exist; trivial units may be `not_required` with rationale.
 
-## Flow
+## Final testing
 
-### Requirement and design
+- Build each final scope from approved intent and the actual delta with the shared [test scope selector](../contracts/TEST_SCOPE_SELECTOR.md). Run direct checks first, impacted regression only for verified affected surfaces, and broad regression only on an explicit trigger. Missing or invalid evidence executes or blocks before review.
+- `production_failure` returns to `IMPLEMENTATION` only when `testing_source_state` is `IMPLEMENTATION`; after production or test-only remediation it goes to `REMEDIATION`.
 
-```text
-+-------+
-| START |
-+---+---+
-    |
-    v
-+----------------------+
-| REQUIREMENT_ANALYSIS |
-+----------+-----------+
-           |
-           | requirements_ready
-           v
-+----------------------+
-| CODEBASE_EXPLORATION |
-+----------+-----------+
-           |
-      +----+------------------------+
-      |                             |
-      | design_required             | design_not_required
-      v                             v
-+-------------+<---------------+  +----------+
-|   DESIGN    |                |  | PLANNING |
-+------+------+                |  +----------+
-       |                       |
-       | design_ready          | changes_requested
-       v                       |
-+---------------+--------------+
-| DESIGN_REVIEW |
-+-------+-------+
-        |
-        | approved
-        v
-+----------+
-| PLANNING |
-+----------+
-```
+## Review and remediation
 
+Route findings by ownership and approved scope:
 
-### Reusing a supplied implementation plan
+| Finding | Route |
+|---|---|
+| Production or mixed, inside approved scope | `REMEDIATION`, whether or not a detecting check exists |
+| Test-only, inside approved verification scope | `TESTING` |
+| Expands production or verification scope | `REMEDIATION_APPROVAL`, then the same owner route; rejected or deferred goes to `BLOCKED` |
 
-```text
-+----------------------+
-| REQUIREMENT_ANALYSIS |
-+----------+-----------+
-           |
-           | supplied plan reviewed
-           v
-+----------------------+
-| CODEBASE_EXPLORATION |
-+----------+-----------+
-           |
-           | provided_plan_ready
-           v
-+-------------+
-| PLAN_REVIEW |
-+-------------+
-```
-
-When design is required, `provided_plan_ready` may route from `DESIGN_REVIEW` to `PLAN_REVIEW` only after the approved design remains covered by the supplied plan. Otherwise `planner` revises the existing plan. For code-changing work, direct plan reuse also requires a tester-consumable verification scope with deterministic expected results.
-
-### Planning granularity
-
-Feature planning follows the canonical planner granularity contract. A full feature plan may contain substantial architecture and cross-module decisions, but additional complexity does not justify pre-writing routine implementation code.
-
-The plan should identify the solution approach, affected modules/files/symbols, target responsibilities, dependencies/order where material, invariants/constraints, and special risks. Leave statement-level control flow, ordinary object construction, local variable choices, boilerplate, and repository-standard coding details to `implementer`.
-
-Use minimal code/pseudocode only when a non-obvious contract or correctness constraint cannot be communicated as precisely in prose. Keep the `verification_plan` deterministic even when implementation guidance is concise.
-
-### Planning and approval
-
-```text
-+----------+<---------------------------+
-| PLANNING |                            |
-+----+-----+                            |
-     |                                  |
-     | plan_ready                       | changes_requested
-     v                                  |
-+-------------+-------------------------+
-| PLAN_REVIEW |
-+------+------+ 
-       |
-  +----+------------------+
-  |                       |
-  | approved              | rejected
-  v                       v
-+-----------------------+   +-----------+
-| PRE_IMPLEMENT_TESTING |   | CANCELLED |
-+-----------------------+   +-----+-----+
-                                  |
-                                  v
-                              +---+---+
-                              |  END  |
-                              +-------+
-```
-
-### Pre-implementation testing
-
-```text
-PLAN_REVIEW --approved--> PREPARE_CODEBASE --codebase_prepared--> PRE_IMPLEMENT_TESTING <-- plan_revision_ready -- PLANNING
-                              |   ^
-                              |   +-- test_artifact_failure (stays in PRE)
-                              |
-                              +-- baseline_ready (source=IMPLEMENTATION) --> IMPLEMENTATION
-                              +-- spec_or_scope_change_required (IMPL) ----> PLANNING
-                              +-- pre_testing_blocked ---------------------> BLOCKED
-```
-
-Initial plan approval enters `PREPARE_CODEBASE` only for valid nonempty `preparation_targets` (including required reconciliation); missing or valid-empty declarations without pending cleanup enter PRE. Preparation blocks/resumes through `BLOCKED`, and only `codebase_prepared` advances it to tester-owned PRE. Review remediation enters `REMEDIATION` directly for production/mixed findings, then final `TESTING`; the tester owns any missing detecting-check updates.
-
-### Implementation and testing
-
-```text
-+----------------+<---------------------------+
-| IMPLEMENTATION |                            |
-+-------+--------+                            |
-        |                                     |
-        | implementation_ready                | production_failure
-        | compile_validation=passed           | source=IMPLEMENTATION
-        v                                     |
-+---------+-----------------------------------+
-| TESTING |
-+----+----+
-     |
-     | tests_passed
-     v
-+-------------+
-| CODE_REVIEW |
-+-------------+
-```
-
-Compile/build failure remains in `IMPLEMENTATION`; it does not advance to `TESTING`. Planned behavioral verification belongs to `tester`, not `implementer`.
-Before dispatching `tester`, the orchestrator derives a focused `test_execution_plan` from the approved verification intent and the actual implementation/remediation delta. Direct acceptance checks run first, impacted regression runs only for verified affected surfaces, and broad regression remains conditional on explicit blast-radius or risk triggers. Remediation cycles are re-scoped from the remediation delta instead of replaying the original full test scope.
-Per-cycle scope construction follows the shared [`TEST_SCOPE_SELECTOR.md`](../contracts/TEST_SCOPE_SELECTOR.md). The initial semantic-resolver mode is `disabled` and the resolver contract is archived; shadow only for a recorded calibration objective with an eligible bounded frontier, and resolver failure follows the selector's conservative fallback without blocking `TESTING`.
-
-
-Tester-owned and blocked failures route separately:
-
-```text
-+---------+<----------------------+
-| TESTING |                       |
-+----+----+                       |
-     |                            | test_artifact_failure
-     | testing_blocked            |
-     v                            |
-+---------+                       |
-| BLOCKED |-----------------------+
-+---------+  resume_testing after blocker resolution
-```
-
-`testing_blocked` covers environment/tooling failures, verification-plan gaps, and unknown failures that require evidence before choosing a mutation owner. A `production_failure` returns to `IMPLEMENTATION` only for `source=IMPLEMENTATION`; failures discovered after production or test-only remediation route to `REMEDIATION`.
-
-### Review and remediation
-
-Review findings are routed by both ownership and approval scope.
-
-```text
-CODE_REVIEW
-  |
-  +-- review_accepted ------------------------------------> COMPLETED
-  |
-  +-- production/mixed finding within approved scope, detecting check present --> REMEDIATION
-  |
-  +-- production/mixed finding within approved scope, detecting check missing --> REMEDIATION
-  |
-  +-- test-only finding within approved verification ----> TESTING
-  |
-  +-- finding expands production or verification scope --> REMEDIATION_APPROVAL
-                                                            |
-                                                            +-- approved production/mixed --> REMEDIATION
-                                                            |
-                                                            +-- approved test-only --------> TESTING
-                                                            |
-                                                            +-- rejected/deferred ---------> BLOCKED
-```
-
-A remediation scope expansion includes a newly affected module or artifact outside the approved scope, a new API/contract or behavior change, schema or migration work, dependency or production configuration changes, infrastructure/security boundary changes, a materially larger blast radius, or additional mandatory verification not covered by the approved verification scope.
-
-Contained findings do not require duplicate user approval. Scope-expanding findings must not be silently remediated; the orchestrator records the requested delta and presents it for explicit user approval. Test-only remediation remains tester-owned, and production/runtime remediation remains implementer-owned.
-### Clarification routing
-
-```text
-+----------------------+
-| REQUIREMENT_ANALYSIS |
-+----------+-----------+
-           |
-           | clarification_needed
-           v
-+------------------------+
-| CLARIFICATION_REQUIRED |
-+-----------+------------+
-            |
-       +----+-------------------+
-       |                        |
-       | clarification_received | cancelled
-       v                        v
-+----------------------+  +-----------+
-| RESUME STATE ROUTING |  | CANCELLED |
-+----+------------+----+  +-----+-----+
-     |            |             |
-     v            v             v
-+----------------------+  +----------+  +-----+
-| REQUIREMENT_ANALYSIS |  | PLANNING |  | END |
-+----------------------+  +----------+  +-----+
-```
-
-### Blocked-state recovery
-
-```text
-+------------------+
-| ANY ACTIVE STATE |
-+--------+---------+
-         |
-         | blocked
-         v
-+---------+
-| BLOCKED |
-+----+----+
-     |
-     v
-+----------------------+
-| RESUME STATE ROUTING |
-+--+---------+--------+-+
-   |         |        |
-   v         v        v
-+----------------------+  +----------+  +----------------+
-| REQUIREMENT_ANALYSIS |  | PLANNING |  | IMPLEMENTATION |
-+----------------------+  +----------+  +----------------+
-```
-
-Testing-specific recovery adds:
-
-```text
-+---------+
-| BLOCKED |
-+----+----+
-     |
-     | resume_testing
-     v
-+---------+
-| TESTING |
-+---------+
-```
-
-PRE-specific recovery: `pre_testing_blocked` records `execution.blocker.resume_target: PRE_IMPLEMENT_TESTING`; only `resume_pre_testing` resumes it, never `resume_testing` or `resume_remediation`.
-
-### Blocked-state cancellation
-
-```text
-+---------+
-| BLOCKED |
-+----+----+
-     |
-     | cancelled
-     v
-+-----------+
-| CANCELLED |
-+-----+-----+
-      |
-      v
-+-----+
-| END |
-+-----+
-```
-
-## Key Gates
-
-Plans map approved verification obligations to existing checks and coverage gaps; the orchestrator sends the selected mapping and actual delta inline to the tester for the `PRE_IMPLEMENT_TESTING` baseline and again for the final `TESTING` gate.
-
-Selected verification cases require either current execution or valid same-workflow reuse evidence. Legacy freshness defaults to `fresh_required`; missing or invalid evidence executes or blocks before review.
-
-- Requirements must be normalized before exploration.
-- Design must be approved when the feature affects UI/UX or design-system behavior.
-- A reviewed supplied plan must be reused when it remains valid; `planner` is used only for targeted revision or replacement supported by evidence. Code-changing plans must include an executable verification scope for `tester`.
-- The implementation plan must receive explicit user approval. The orchestrator owns that workflow approval; write-owning agents verify the recorded approval rather than requesting it again.
-- Review remediation may proceed without another approval only when the accepted finding remains fully contained in the recorded production and verification scopes. Any scope delta requires `REMEDIATION_APPROVAL`.
-- Production code-related writes must be performed by `implementer`; approved test-only writes and planned behavioral verification are owned by `tester`, never by the main agent.
-- `implementer` must return a risk-based documentation/comment assessment for changed production logic; required durable context must be present, while trivial/self-evident units may be marked `not_required` with rationale.
-- Implementation/remediation must pass compile/build validation before tester handoff, and mandatory `TESTING` must pass before code review/re-review/completion.
-- `PRE_IMPLEMENT_TESTING` runs before initial implementation only. Production/mixed CR after review goes through `REMEDIATION -> TESTING -> CODE_REVIEW`; the tester updates or creates approved detecting checks during final `TESTING`.
-- Blocking code-review findings must be remediated, retested, and re-reviewed.
-
-The Markdown state model (`state-model.md`) is authoritative for state definitions, metadata expectations, transition events, and guards.
+- Contained findings need no second approval. Never remediate an expansion silently: record the requested delta and get explicit user approval.
+- Expansion means a module or artifact outside approved scope, a new API/contract or behavior change, schema or migration work, dependency or production configuration changes, an infrastructure/security boundary change, a materially larger blast radius, or additional mandatory verification not covered by approval.
+- Remediation compiles, passes `TESTING` and is reviewed again; it never returns to PRE. The tester adds or updates approved detecting checks during that `TESTING`. Blocking findings must be fixed, retested and re-reviewed before completion.

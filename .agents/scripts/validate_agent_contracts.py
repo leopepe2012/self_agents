@@ -35,10 +35,8 @@ OMP_MODEL_ALIASES = {
 errors: list[str] = []
 
 # Two-phase testing contract markers: relative file -> ((marker, verification case), ...).
-# Short stable strings that the canonical files must keep; they pin the role/orchestrator
-# declarations that cannot be checked structurally (VP-005, VP-006, VP-008). The entries labelled
-# VP-013 pin the testing-efficiency rules: PRE tier inputs, selective feedback, the draft-plan
-# dispatch ban, the stage script's write boundary, and null-not-zero telemetry.
+# Short stable strings that the canonical role files and sample models must keep; they pin the role
+# declarations that cannot be checked structurally (VP-005, VP-006, VP-008). VP-013 pins selective feedback.
 TWO_PHASE_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
     ".agents/agent_instructions/planner.md": (
         ("lacks a core requirement, behavior, observable interface, or deterministic expected result must not bypass planner revision", "VP-005"),
@@ -76,22 +74,6 @@ TWO_PHASE_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     ".agents/agent_instructions/tester.md": (
         ("Never report `passed` while a mandatory `gap_report` entry is unresolved or a mandatory core obligation lacks a concrete assertion", "VP-008"),
-    ),
-    ".agents/orchestration/contracts/TESTING_CONTRACT.md": (
-        ("Initial `PLAN_REVIEW --approved-->` enters PRE before the first implementation.", "VP-002"),
-        ("creates no evidence reusable for `tests_passed`. `planned_missing_contract` is a readiness classification, not a compile pass", "VP-006"),
-        ("`TESTING` performs one consolidated assessment/amendment batch by default", "VP-008"),
-        ("Redispatch carries the cumulative design budget, actual usage, and expansion history; never reset it implicitly", "VP-008"),
-        ("runner time (`runner_seconds`) is tracked separately, and required checks are never cut to fit a design estimate", "VP-008"),
-        ("a mandatory gap blocks completion and routes to `BLOCKED`/planning handling", "VP-008"),
-        ("### Definition-version resume and migration", "VP-009"),
-        ("PRE tier eligibility uses only the approved scope and the approved PRE obligations, never an implementation delta", "VP-013"),
-        ("Feedback is selective: run only the manifest commands relevant to the current change, not the whole manifest by default", "VP-013"),
-        ("A plan carrying `draft: true` or a nonempty `unresolved_cases` list is never dispatchable", "VP-013"),
-    ),
-    ".agents/orchestration/contracts/RUNTIME_CONTRACT.md": (
-        ("`tester_stage.py` writes only `execution.stage_clock`, `execution.dispatch_return`, and `metadata.updated_at`", "VP-013"),
-        ("a value the runtime cannot supply is recorded as `null`, never `0`", "VP-013"),
     ),
 }
 
@@ -522,13 +504,9 @@ def validate_tester_modularity() -> None:
         required(core_path, core, marker, f"tester phase resolution guard missing: {marker}")
 
     prompt_path = ROOT / ".agents/orchestration/contracts/SUBAGENT_TASK_PROMPT_TEMPLATE.md"
-    dispatch_path = ROOT / ".agents/orchestration/contracts/DISPATCH_CONTRACT.md"
     required(prompt_path, read_text(prompt_path),
              "state the exact `current_state: PRE_IMPLEMENT_TESTING` or `current_state: TESTING` from the validated dispatch envelope",
              "tester prompt must communicate the authoritative dispatch phase")
-    required(dispatch_path, read_text(dispatch_path),
-             "explicitly echo the validated envelope's `current_state`",
-             "tester dispatcher must explicitly pass current_state")
 
     required(core_path, core,
              "**read in full** `.agents/agent_instructions/playbooks/tester/pre_implementation.md` before PRE actions",

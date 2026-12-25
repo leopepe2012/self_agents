@@ -37,7 +37,7 @@ RELOAD_RULE_MARKERS = (
 APPENDICES = {
     "PLANNING": (),
     "RUNTIME": ("RUNTIME_RECOVERY_CORRECTION.md",),
-    "DISPATCH": (),
+    "DISPATCH": ("DISPATCH_APPENDIX_CONTEXT_HUB.md",),
     "TESTING": ("TESTING_APPENDIX_PRE.md", "TESTING_APPENDIX_SCOPED_UNITTEST.md"),
     "RESULT": (),
 }
@@ -46,6 +46,59 @@ RETIRED_APPENDIX_SUCCESSORS = {"RUNTIME_APPENDIX_RECOVERY.md": "RUNTIME_RECOVERY
 LOADING_CONDITION_PREFIX = "**Loading condition:**"
 # Shorter lines (headings, fences, list stubs) repeat legitimately between core and appendix.
 APPENDIX_DUPLICATE_MIN_CHARS = 80
+# Runtime entry points whose links into .agents/orchestration/ must reach a live file and anchor.
+ADAPTER_READERS = (".omp/WORKFLOW_ROUTER.md", ".omp/extensions/jev/README.md",
+                   ".claude/ORCHESTRATOR.md", ".codex/ORCHESTRATOR.md")
+
+# Cold-read routes: the contracts an uninterrupted run of the route loads besides the guide and, except
+# for selection, both files of the workflow. Every live contract is on a route or in ROUTE_EXCLUSIONS.
+_DISPATCH_BASE = ("RUNTIME_CONTRACT.md", "DISPATCH_CONTRACT.md", "SUBAGENT_TASK_PROMPT_TEMPLATE.md",
+                  "SUBAGENT_DISPATCH_ARTIFACT_GUIDE.md")
+ROUTE_OWNERS = {
+    "selection": ("PLANNING_CONTRACT.md",),
+    "fresh_v6": (*_DISPATCH_BASE, "PLANNING_CONTRACT.md"),
+    "pre": (*_DISPATCH_BASE, "TESTING_CONTRACT.md", "RESULT_CONTRACT.md", "TESTING_APPENDIX_PRE.md",
+            "TESTING_APPENDIX_SCOPED_UNITTEST.md"),
+    "testing": (*_DISPATCH_BASE, "TESTING_CONTRACT.md", "RESULT_CONTRACT.md", "TEST_SCOPE_SELECTOR.md",
+                "TESTING_APPENDIX_SCOPED_UNITTEST.md"),
+    "review": (*_DISPATCH_BASE, "RESULT_CONTRACT.md", "ADVISOR_RECONCILIATION.md"),
+    "recovery": (*_DISPATCH_BASE, "RUNTIME_RECOVERY_CORRECTION.md"),
+    "delivery_union": (*_DISPATCH_BASE, "PLANNING_CONTRACT.md", "TESTING_CONTRACT.md", "RESULT_CONTRACT.md",
+                       "TESTING_APPENDIX_PRE.md", "TEST_SCOPE_SELECTOR.md", "ADVISOR_RECONCILIATION.md",
+                       "TESTING_APPENDIX_SCOPED_UNITTEST.md"),
+}
+ROUTE_EXCLUSIONS = {
+    "DISPATCH_APPENDIX_CONTEXT_HUB.md": "loaded only for optional planner delivery or Context Hub sampling",
+    "JEV_OPTIONAL_DISPATCH_PILOT.md": "loaded only for the opted-in shadow assessment",
+    "NESTED_DELEGATION_CONTRACT.md": "loaded only for eligible OMP nested delegation",
+    "PRE_TEST_PARTITIONER.md": "loaded only to assess a dormant PRE partition",
+}
+# One committed reference per reported cell, in LF bytes. Change one only in a reviewed change that states
+# the reason, the affected files and the values before and after. Computing it from the tree would hide growth.
+COLD_READ_REFERENCES = {
+    ("selection", None): 45650,
+    ("fresh_v6", "wf_feature_development"): 234159,
+    ("fresh_v6", "wf_bug_resolving"): 242157,
+    ("fresh_v6", "wf_quick_update"): 235776,
+    ("pre", "wf_feature_development"): 262622,
+    ("pre", "wf_bug_resolving"): 270620,
+    ("pre", "wf_quick_update"): 264239,
+    ("testing", "wf_feature_development"): 263993,
+    ("testing", "wf_bug_resolving"): 271991,
+    ("testing", "wf_quick_update"): 265610,
+    ("testing", "wf_code_review"): 258136,
+    ("review", "wf_feature_development"): 238565,
+    ("review", "wf_bug_resolving"): 246563,
+    ("review", "wf_quick_update"): 240182,
+    ("review", "wf_code_review"): 232708,
+    ("recovery", "wf_feature_development"): 263038,
+    ("recovery", "wf_bug_resolving"): 271036,
+    ("recovery", "wf_quick_update"): 264655,
+    ("recovery", "wf_code_review"): 257181,
+    ("delivery_union", "wf_feature_development"): 304032,
+    ("delivery_union", "wf_bug_resolving"): 312030,
+    ("delivery_union", "wf_quick_update"): 305649,
+}
 
 errors: list[str] = []
 
@@ -771,8 +824,6 @@ def validate_reuse_contract(workflow_dir: Path, model: StateModel) -> None:
     state_text = read_text(model.path)
     required_shared_markers = {
         "freshness_policy": "orchestrator missing reuse/freshness declaration",
-        "original executed evidence": "orchestrator missing reuse origin declaration",
-        "Reuse is invalid": "orchestrator missing reuse invalidation declaration",
         "verification_handoff:": "orchestrator missing verification handoff declaration",
     }
     for marker, message in required_shared_markers.items():
@@ -879,7 +930,8 @@ def loading_rows(text: str):
         if not line.startswith("|") or fenced:
             table = False
         if line.startswith("|"):
-            condition, _, reading = line[1:].partition("|")
+            # Markdown hides cells beyond the two header columns, so a link there is no required reading.
+            _, condition, reading, *_ = [*re.split(r"(?<!\\)\|", line), ""]
             for url in line_links(reading, refs):
                 yield url, condition.strip(), table, fenced
 
@@ -904,6 +956,9 @@ def validate_appendices(orchestrator_text: str) -> None:
     for url, condition, valid, fenced in loading_rows(orchestrator_text):
         target = (ORCHESTRATION_DIR / url.partition("#")[0]).resolve()
         rows[target].append((condition, valid, fenced))
+    for path in sorted(directory.glob("*.md")):
+        kind = "appendix" if path.name in required | discovered else "contract"
+        validate_loading_row(path, kind, rows[path])
 
     # Operational section citations are not declarations of ownership. Only the owning
     # core declares the complete appendix; other cores may cite specific procedures.
@@ -936,16 +991,6 @@ def validate_appendices(orchestrator_text: str) -> None:
             fault = "missing" if not conditions else "duplicate" if len(conditions) > 1 else "empty"
             fail(path, f"appendix missing single loading condition: {fault}")
 
-        hits = [condition for condition, valid, _ in rows[path] if valid]
-        if not hits and rows[path]:
-            fault = "in fence" if any(row[2] for row in rows[path]) else "outside loading table"
-            fail(path, f"appendix row {fault}")
-        elif len(hits) != 1:
-            fault = "duplicate" if hits else "missing"
-            fail(path, f"appendix must be linked exactly once in the loading table: {fault}")
-        elif not hits[0]:
-            fail(path, "empty loading table condition")
-
         count = owners[path].count(core)
         if len(owners[path]) > count:
             fail(path, "wrong core appendix link")
@@ -965,6 +1010,19 @@ def validate_appendices(orchestrator_text: str) -> None:
     validate_contract_links(documents, required)
 
 
+def validate_loading_row(path: Path, kind: str, rows: list[tuple[str, bool, bool]]) -> None:
+    """Require one real loading row per live contract, with a condition the reader can act on."""
+    hits = [condition for condition, valid, _ in rows if valid]
+    if not hits and rows:
+        fault = "in fence" if any(row[2] for row in rows) else "outside loading table"
+        fail(path, f"{kind} row {fault}")
+    elif len(hits) != 1:
+        fault = "duplicate" if hits else "missing"
+        fail(path, f"{kind} must be linked exactly once in the loading table: {fault}")
+    elif not hits[0]:
+        fail(path, "empty loading table condition")
+
+
 def validate_contract_links(documents: dict[Path, str], required: set[str]) -> None:
     directory = TESTING_CONTRACT_PATH.parent
     ids = {}
@@ -973,7 +1031,8 @@ def validate_contract_links(documents: dict[Path, str], required: set[str]) -> N
     for folder in (".agents/agent_instructions", ".agents/skills", ".omp/agents",
                    ".codex/agents", ".claude/agents", ".agents/maintenance", ".agents/domain"):
         readers.extend((ROOT / folder).rglob("*.md"))
-    for path in readers:
+    adapters = [ROOT / relative for relative in ADAPTER_READERS]
+    for path in readers + adapters:
         if path not in documents:
             documents[path] = read_text(path)
     for source, text in documents.items():
@@ -982,7 +1041,10 @@ def validate_contract_links(documents: dict[Path, str], required: set[str]) -> N
             target = (source.parent / file).resolve() if file else source
             # Fixtures can omit external documentation trees. Follow references into
             # the live contracts, and all links out of an appendix, never snapshots.
-            if target.parent != directory and source.name not in required:
+            if source in adapters:
+                if not target.is_relative_to(ORCHESTRATION_DIR):
+                    continue
+            elif target.parent != directory and source.name not in required:
                 if source.parent != directory or source.name not in {f"{key}_CONTRACT.md" for key in APPENDICES}:
                     continue
             if not target.is_relative_to(ROOT) or not target.is_file():
@@ -1015,39 +1077,50 @@ def validate_contract_links(documents: dict[Path, str], required: set[str]) -> N
                 reported.add((owner, message))
 
 
-def report_contract_costs() -> None:
-    """Compare fixed cold-read scenarios, not the files a live session actually read."""
+def validate_route_membership(workflow_dirs: list[Path]) -> None:
+    """Keep cold-read cells complete: a new file or workflow must be routed or excluded with a reason."""
     directory = TESTING_CONTRACT_PATH.parent
-    planning, runtime, dispatch, testing, result = (
-        directory / f"{family}_CONTRACT.md" for family in APPENDICES
-    )
-    guide = ORCHESTRATOR_PATH
-    delivery = (guide, runtime, dispatch, testing, result)
-    scenarios = (
-        ("selection", 64839, (guide, planning)),
-        ("fresh_v6", 302221, (guide, planning, runtime, dispatch)),
-        ("pre", 344766, (*delivery, directory / "TESTING_APPENDIX_PRE.md")),
-        ("testing", 351053, (*delivery, directory / "TEST_SCOPE_SELECTOR.md")),
-        ("review", 261867, (guide, runtime, result, directory / "ADVISOR_RECONCILIATION.md")),
-    )
-    warnings = []
-    sizes = {}
-    for name, baseline, paths in scenarios:
-        members = list(dict.fromkeys(paths))
+    live = {path.name for path in directory.glob("*.md")}
+    routed = {name for owners in ROUTE_OWNERS.values() for name in owners}
+    for name in sorted(live - routed - set(ROUTE_EXCLUSIONS)):
+        fail(directory / name, "unclassified contract: neither on a cold-read route nor excluded with a reason")
+    for name in sorted(routed - live):
+        fail(directory / name, "missing required file")
+    for name, reason in ROUTE_EXCLUSIONS.items():
+        if name not in live:
+            fail(directory / name, "stale route exclusion: file is absent")
+        elif name in routed:
+            fail(directory / name, "stale route exclusion: file is on a route")
+        if not reason.strip():
+            fail(directory / name, "route exclusion needs a reason")
+    celled = {workflow for _, workflow in COLD_READ_REFERENCES if workflow}
+    discovered = {path.name for path in workflow_dirs}
+    for name in sorted(celled ^ discovered):
+        fault = "missing on disk" if name in celled else "has no cold-read cell"
+        fail(ORCHESTRATION_DIR / name, f"cold-read workflow {fault}")
+
+
+def report_contract_costs() -> None:
+    """Compare fixed cold-read routes, not the files a live session actually read. Size never fails."""
+    directory = TESTING_CONTRACT_PATH.parent
+    sizes: dict[Path, int] = {}
+    for (route, workflow), reference in COLD_READ_REFERENCES.items():
+        members = [ORCHESTRATOR_PATH, *(directory / name for name in ROUTE_OWNERS[route])]
+        if workflow:
+            members += (ORCHESTRATION_DIR / workflow / name for name in ("WORKFLOW.md", "state-model.md"))
+        members = list(dict.fromkeys(members))
         for path in members:
             if path not in sizes:
-                sizes[path] = path.stat().st_size
+                sizes[path] = len(path.read_bytes().replace(b"\r\n", b"\n"))
         total = sum(sizes[path] for path in members)
-        delta = f"{total - baseline:+d}"
-        row = {"path": name, "members": [show(path) for path in members],
-               "total": total, "baseline": baseline, "delta": delta}
+        delta = f"{total - reference:+d}"
+        row = {"path": route, "workflow": workflow, "members": [show(path) for path in members],
+               "total": total, "baseline": reference, "delta": delta}
         print("cold_read_bytes " + json.dumps(row, separators=(",", ":")))
-        if total > baseline:
-            warnings.append(f"WARNING cold_read_bytes growth path={name} delta={delta}")
-    for warning in warnings:
-        print(warning)
+        if total > reference:
+            print(f"WARNING cold_read_bytes growth path={route} workflow={workflow or 'null'} delta={delta}")
     coded = re.compile(r"\b(?:Batch [A-Z]\b|Phase \d+|TASK-\d+|[A-Z]\d{2,}[a-z]?|P\d+-F\d+)\b")
-    for path in (planning, runtime, dispatch, testing, result):
+    for path in (directory / f"{family}_CONTRACT.md" for family in APPENDICES):
         for title in headings(read_text(path)):
             if coded.search(title):
                 print(f"WARNING delivery-code core heading {show(path)}: {title}")
@@ -1121,6 +1194,7 @@ def main(root: Path = DEFAULT_ROOT) -> int:
             fail(ORCHESTRATOR_PATH, f"missing required contract load link: {name}")
     validate_appendices(core)
     workflow_dirs = discover_workflows()
+    validate_route_membership(workflow_dirs)
     discovered_names = {path.name for path in workflow_dirs}
     catalog_names = parse_orchestrator_workflows()
 

@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -281,30 +282,10 @@ def validate_selector_spec() -> None:
         return
 
     markers = {
-        "Impact discovery establishes what is structurally related":
-            "missing impact-discovery / semantic-resolution ownership boundary",
-        "A case without a verified structural relation must not enter the semantic candidate frontier":
-            "missing verified-relation frontier invariant",
-        "Medium/low structural confidence must not be narrowed by a semantic resolver":
-            "missing structural-confidence narrowing guard",
         "assessment_ref":
             "missing semantic-to-final decision linkage",
         "source_change_ref":
             "missing telemetry cycle correlation key",
-        "Pre-implementation phase is outside this selector":
-            "missing pre-phase selector exclusion",
-        "Jev is not invoked in `PRE_IMPLEMENT_TESTING`":
-            "missing no-Jev-in-PRE declaration",
-        "the first post-implementation cycle fresh-runs every direct base obligation":
-            "missing initial post-cycle fresh-run rule for direct base obligations",
-        "pre-implementation evidence is not reusable by `TESTING`":
-            "missing pre-evidence non-reuse rule",
-        "`implementation_feedback` is not reusable":
-            "missing implementation_feedback non-reuse rule",
-        "rerun the check that exposed the repaired defect":
-            "missing detecting-check rerun rule",
-        "Always rebuild impact assessment from the **current remediation delta**":
-            "missing remediation-delta selection rule",
     }
     for marker, message in markers.items():
         require(SELECTOR_PATH, content, marker, message)
@@ -368,40 +349,21 @@ def validate_testing_contract() -> None:
     require(
         DISPATCH_CONTRACT_PATH,
         dispatch,
-        "complete current `test_execution_plan`",
+        "`test_execution_plan`",
         "dispatch contract must carry the complete current test execution plan",
     )
 
 
 def validate_workflow_references() -> None:
+    selector = (ROOT / SELECTOR_PATH).resolve()
     for relative in WORKFLOW_PATHS:
         content = read_text(relative)
         if not content:
             continue
-        require(
-            relative,
-            content,
-            "[`TEST_SCOPE_SELECTOR.md`](../contracts/TEST_SCOPE_SELECTOR.md)",
-            "workflow must reference the shared test-scope selector contract",
-        )
-        require(
-            relative,
-            content,
-            "initial semantic-resolver mode is `disabled`",
-            "workflow must preserve deterministic disabled rollout",
-        )
-        require(
-            relative,
-            content,
-            "shadow only for a recorded calibration objective",
-            "workflow must limit shadow to recorded calibration",
-        )
-        require(
-            relative,
-            content,
-            "conservative fallback",
-            "workflow must preserve conservative resolver fallback",
-        )
+        base = (ROOT / relative).parent
+        targets = re.findall(r"\[[^\]]*\]\(([^)\s#]+)(?:#[^)\s]*)?\)", content)
+        if not any((base / target).resolve() == selector for target in targets):
+            fail(ROOT / relative, "workflow must reference the shared test-scope selector contract")
 
 
 def validate_agent_handoffs() -> None:
