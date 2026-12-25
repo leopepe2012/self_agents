@@ -134,6 +134,15 @@ Examples:
 
 `DIRECT` does not automatically require the full workflow tester/reviewer lifecycle. When a DIRECT change is assigned to `worker`, require explicit user write authorization, precise target/operation, correct context/skills, and applicable baseline and diff/static validation; no speculative behavior changes. If the required validation or discovered impact becomes equivalent to workflow-managed delivery, escalate before broadening execution.
 
+### Text-only contract edits
+
+An edit that touches only orchestration or agent-instruction Markdown stays `DIRECT`, whatever its size. This covers wording and also the meaning of a rule, when the user approved that change of meaning. Many changed files alone are not an escalation signal here. The other `DIRECT` conditions and escalation signals still apply.
+
+- Write no new tests for such an edit. Run the commands in [Validation](../.agents/orchestration/ORCHESTRATOR.md#validation) and the existing suites that read the changed files. Add no broader matrix.
+- For every such edit, except a plain typo, link or formatting fix, an independent `code_reviewer` compares the text with the original and the approved intent. This review is the main evidence, because tests do not detect a lost rule.
+- Restore any rule whose meaning changed without approval.
+- Use `WORKFLOW` when the change also touches a `state-model.md`, a schema or a script.
+
 ## Mandatory Escalation Signals
 
 Do not remain in `DIRECT` when evidence reveals any of these:
