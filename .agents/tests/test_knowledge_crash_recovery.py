@@ -1191,14 +1191,12 @@ class SessionlessCancelRaceTests(unittest.TestCase):
                     _s3_assert_recorded_once(self, ctx, result, revision, _b_cancel_payload(ctx), git)
 
     def test_s3_cancel_reports_partial_state(self):
-        with self.subTest(mix="live children, mismatched claims, hold, lost evidence, broken history"):
+        with self.subTest(mix="live children, mismatched claims, lost evidence, broken history"):
             self._s3_live_mix()
         with self.subTest(mix="known terminal, pending Git publication, broken history"):
             self._s3_pending_mix()
 
     def _s3_live_mix(self):
-        from check_knowledge_targets import canonical_digest
-        from knowledge_indexed_hold import CONTRACT as HOLD_CONTRACT, slot as hold_slot
         from test_runtime_state_publication import claim_payload_for_state, pointer_file
 
         ctx = _terminal_attempt_fixture(self)
@@ -1230,10 +1228,6 @@ class SessionlessCancelRaceTests(unittest.TestCase):
                 "claim": claim, "workspace": mismatched[other][0], "allowed_paths": mismatched[other][1]})
         lost = folder + "s3-attempt-lost.json"
         k["attempts"]["d" * 64] = {"ref": lost, "sha256": "0" * 64}
-        hold = {"contract": HOLD_CONTRACT, "workflow_id": workflow, "boundary": ctx["active"],
-                "decision": "retain_boundary_and_attempt"}
-        hold["audit_digest"] = canonical_digest(hold)
-        pointer_file(root, hold_slot(workflow, ctx["active"]), hold)
         (root / ctx["state_ref"]).write_bytes(canonical_bytes(state))
         _s3_break_history(ctx)
 

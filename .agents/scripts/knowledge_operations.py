@@ -40,7 +40,7 @@ ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SHA = re.compile(r"[a-f0-9]{64}")
 ACTIONS = frozenset(PUBLISH_OPERATIONS) | {"bootstrap-publish", "ordinary-publish", "transition-publish",
                                          "reconcile-snapshot", "cancel"}
-_RECEIPT_ONLY = frozenset({"record-indexed-hold", "record-finalization-hold", "request-stop"})
+_RECEIPT_ONLY = frozenset({"request-stop"})
 _UNRECEIPTED_REFUSALS = frozenset({"grant-attempt", "non-delivery", "successor", "cancel"})
 _UNRECEIPTED_CODES = frozenset({"slot_attempts_exhausted", "integrated_debt", "corrupt_control",
                                 "successor_correction_invalid"})
@@ -451,26 +451,6 @@ def _lookup(root, state, oid, request=None):
             "status": record["status"], "revision": revision, "result": result}
 
 
-def same_frontier(root, workflow, source, current):
-    """Walk only receipts which provably left the entire business preimage intact."""
-    if source == current:
-        return True
-    _, state, revision = _load(root, workflow)
-    if revision != current:
-        return False
-    for head, record in _records(root, state):
-        if record["status"] != "refused" and record["request"]["action"] not in _RECEIPT_ONLY:
-            return False
-        before = core.pointer(root, workflow, record["postimage"])
-        if (before.get("operation_head") != record["previous"] or
-                {**before, "operation_head": head} != state):
-            return False
-        if record["request"]["expected_revision"] == source:
-            return True
-        state = before
-    return False
-
-
 def operation(root, operation_id, *, host):
     # Direct read-only lookup remains available outside a request.
     if _DISPATCH.get() is not None:
@@ -770,7 +750,7 @@ def _inspect_view(root, workflow_id, ref, state, revision, host):
         else:
             actions.discard("bootstrap-publish")
             if not (k.get("outstanding_boundary") or k.get("expected_review")):
-                actions -= {"claim", "commit", "review-commit", "finalize-return", "no-start"}
+                actions -= {"claim", "finalize-return", "no-start"}
             else:
                 actions -= {"arm", "review-arm", "transition-publish", "complete", "bind"}
             if k.get("dispatch_claim"):
@@ -799,17 +779,7 @@ def _inspect_view(root, workflow_id, ref, state, revision, host):
         if stop_fence_status(root, workflow_id):
             blockers.append("stop_fence")
             actions &= {"recover-parent", "recover-writer", "request-stop", "no-start", "interrupted", "non-delivery",
-                        "reconcile-snapshot", "transition-publish", "record-indexed-hold", "record-finalization-hold"}
-        active = k.get("outstanding_boundary") or k.get("expected_review")
-        if active:
-            from knowledge_indexed_hold import load_hold
-            from knowledge_finalization import read_prepared
-            if load_hold(root, workflow_id, active):
-                blockers.append("indexed_hold")
-                actions &= {"request-stop", "finalize-return", "record-finalization-hold", "record-indexed-hold"}
-            if read_prepared(root, workflow_id, active):
-                blockers.append("prepared_finalization")
-                actions &= {"request-stop", "finalize-return", "record-finalization-hold"}
+                        "reconcile-snapshot", "transition-publish"}
         if state["current_state"] not in TERMINAL:
             actions.add("cancel")
         for marker in ("core-parent-live.json", "core-delegated-writer-live.json"):
@@ -972,11 +942,6 @@ def _active(root, state, aid, *, interrupt=False, operation=None, statuses=("ope
                 or k.get("partial_recovery")):
             break
         core._live_authority(root, state, intent, boundary=boundary, refusal="Recheck the original attempt approval")
-        from knowledge_indexed_hold import load_hold
-        from knowledge_finalization import require_unprepared
-        require_unprepared(root, state, operation or ("interrupted" if interrupt else "reconcile-snapshot"))
-        if load_hold(root, workflow, parent_ref):
-            raise CheckError(code, "Resolve the indexed hold before settling the attempt")
         return k, attempt, boundary, chain
     raise CheckError(code, "Inspect the exact open attempt and its approval")
 
@@ -2006,16 +1971,10 @@ def _publish(root, ref, state, request, host):
         raise CheckError("not_authorized", "Terminal workflows allow only maintenance actions")
     from knowledge_recovery import require_unfenced
     if action not in ("request-stop", "recover-parent", "recover-writer", "no-start",
-                      "interrupted", "non-delivery", "record-indexed-hold", "record-finalization-hold") and not (
+                      "interrupted", "non-delivery") and not (
             action == "reconcile-snapshot" and payload["decision"] == "reject") and not (
             action == "transition-publish" and payload["target"] in ("CANCELLED", "BLOCKED")):
         require_unfenced(root, workflow)
-    if action == "claim":
-        from knowledge_finalization import require_unprepared
-        from knowledge_indexed_hold import load_hold
-        require_unprepared(root, state, action)
-        if load_hold(root, workflow, payload["boundary"]):
-            raise CheckError("slot_busy", "Reconcile the original indexed return before dispatch")
     if action == "bootstrap-publish":
         from knowledge_bootstrap import publish_checked
         return publish_checked(root, ref, revision)
@@ -2069,7 +2028,7 @@ def _publish(root, ref, state, request, host):
     for attempt, _, chain in _attempts(root, workflow, k):
         if attempt["status"] != "open":
             continue
-        if action in ("request-stop", "recover-parent", "recover-writer", "record-indexed-hold", "record-finalization-hold"):
+        if action in ("request-stop", "recover-parent", "recover-writer"):
             continue
         if action == "no-start" and chain.get("veto"):
             continue

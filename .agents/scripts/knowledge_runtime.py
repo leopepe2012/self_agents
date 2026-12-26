@@ -69,9 +69,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--core-request",help="immutable request/source evidence; use core-request-build and core-request-preflight for non-authorizing previews")
     parser.add_argument("--expected-state-sha256", type=sha_arg,help="exact canonical state preimage; conflict requires reload/reconciliation, not blind retry")
     parser.add_argument("--phase", choices=("bootstrap", "scope-plan", "verify",
-                                         "core-admission-refusal", "core-prepare", "core-arm", "core-resolve", "core-commit",
+                                         "core-admission-refusal", "core-prepare", "core-arm", "core-resolve",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
-                                         "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-history", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent"), required=True)
+                                         "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-history", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent"), required=True)
     parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare","amend-staging-schedule","finalize-return"))
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
@@ -161,19 +161,16 @@ def main(argv: list[str] | None = None) -> int:
                 from knowledge_staging_schedule import proposal
                 output.update(proposal(root,state,request))
             elif operation=="finalize-return":
-                # Shape and pinned bytes only; no acceptance, journal or
-                # candidate is created by preflight. Live CAS revalidates all.
-                from knowledge_core import pointer, context
+                # Shape and pinned bytes only; the live CAS revalidates all.
+                from knowledge_core import pointer, context, MUTATION, REVIEW
                 k,_,workflow=context(root,state)
                 active=k.get("outstanding_boundary") or k.get("expected_review")
                 if active!=request["boundary"] or (k.get("outstanding_boundary") and k.get("expected_review")):
                     refuse("Finalization preflight requires exact outstanding boundary")
-                from knowledge_finalization import supports_finalization, check_prepared
-                if not supports_finalization(pointer(root,workflow,active)):
+                if pointer(root,workflow,active).get("contract") not in (MUTATION,REVIEW):
                     refuse("Unsupported finalization boundary")
                 for ref in request.values():
                     pointer(root,workflow,ref,json=False)
-                check_prepared(root,workflow,active,request,digest_bytes(raw))
                 output.update(outcome="preflight_checked",validation_scope="request_and_pinned_bytes_only")
             else:
                 from knowledge_core import prepare
@@ -199,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
                 refuse("Historical audit requires canonical state reference")
             output.update(historical(root, state))
         elif args.phase.startswith("core-"):
-            from knowledge_core import prepare, arm, resolve, commit_resolution, complete
+            from knowledge_core import prepare, arm, resolve, complete
             if args.state != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
                 refuse("Core operation requires canonical state reference")
             ignored_runtime_ref(root, state["workflow_id"], args.state)
@@ -231,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     operation = args.phase.split("-")[-1]
                 if operation is not None:
-                    fn = {"prepare": prepare, "arm": arm, "resolve": resolve, "commit": commit_resolution}[operation]
+                    fn = {"prepare": prepare, "arm": arm, "resolve": resolve}[operation]
                     output.update(fn(root, state, request, review=args.phase.startswith("core-review-")))
             output["transition_authorized"] = False
         elif args.core_request:

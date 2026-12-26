@@ -228,43 +228,6 @@ def commit_no_start(root, state, request):
     return {"outcome": "resolved", "project_knowledge": updated, "ordinary_success": False}
 
 
-def indexed_return_status(root, state, active, boundary):
-    """Read-only route selection; never index, retain, delete or accept a return."""
-    rows=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs",[])
-    def held(detail):
-        return {"action":"hold_or_quarantine_successor","reason":detail,
-                "retry_safe":False,"transition_authorized":False}
-    if not isinstance(rows,list):
-        return held("Ordinary result index is unreadable")
-    matches=[row for row in rows if isinstance(row,dict) and row.get("dispatch_id")==boundary["dispatch_id"]]
-    if not matches:
-        return None
-    if len(matches)!=1:
-        return held("Ambiguous indexed ordinary return")
-    row=matches[0]
-    k=state["execution"]["project_knowledge"]
-    workflow=state["workflow_id"]
-    try:
-        dispatch=pointer(root,workflow,boundary["dispatch"])
-        if any(row.get(field)!=dispatch.get(field) for field in ("result_contract","agent","variant","dispatch_id")):
-            return held("Indexed return identity differs from active dispatch")
-        # Legacy index stores aliases, not authoritative original digests.
-        # Do not repin them or fabricate the missing ordinary checker input.
-        result={"action":"reconcile_indexed_return","result_ref":row["result_ref"],
-                "acceptance_ref":row["acceptance_ref"],"requires_original_evidence":True,
-                "retry_safe":False,"transition_authorized":False}
-        from knowledge_finalization import supports_finalization, supports_review
-        if supports_finalization(boundary):
-            result.update(operation="finalize-return",
-                          required_original_pointers=["return","acceptance","ordinary_evidence"],
-                          boundary=active,if_original_evidence_unavailable="hold_or_quarantine_successor")
-            if supports_review(boundary):
-                result["completed_review_requires_original_review_report"]=True
-        return result
-    except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
-        return held(str(exc))
-
-
 def recovery_status(root,state):
     """Read-only classification. Never change ownership or authorize a transition."""
     k,_,workflow=context(root,state)
@@ -274,10 +237,6 @@ def recovery_status(root,state):
     guidance="Inspect the exact workflow attempt; reconcile a terminal or request interruption after verified host exit."
     if not active:
         result.update(status="no_outstanding_boundary")
-        from knowledge_finalization import committed_status
-        finalized=committed_status(root,state)
-        if finalized is not None:
-            result["finalization"]=finalized
         result["recovery_guidance"]=guidance
         # Read-only diagnostic for the bounded partial logical frontier; a
         # report or refusal must never change existing recovery authorization.
@@ -294,21 +253,6 @@ def recovery_status(root,state):
     chain=inspect_lifecycle(root,workflow,active,b,k.get("dispatch_claim"))
     result["attempt_id"]=b["attempt_id"]
     result.update(status=chain["status"],boundary=active,claim=k.get("dispatch_claim"),native_lifecycle=chain)
-    from knowledge_finalization import prepared_status
-    prepared=prepared_status(root,state,active)
-    if prepared is not None:
-        result["finalization"]=prepared
-    indexed=indexed_return_status(root,state,active,b)
-    if indexed is not None:
-        result["indexed_return_recovery"]=indexed
-        indexed["hold_operation"]="record-indexed-hold"
-    if indexed is not None or prepared is not None:
-        from knowledge_indexed_hold import read_hold
-        hold=read_hold(root,state,active)
-        if hold is not None:
-            result["indexed_hold"]=hold
-        if prepared is not None:
-            prepared["hold_operation"]="record-finalization-hold"
     if chain["status"] in ("unknown","admitted","started"):
         result["recovery_guidance"]=guidance
     folder=f".agents/orchestration/runtime/{workflow}-evidence/"

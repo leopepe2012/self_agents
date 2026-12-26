@@ -7,7 +7,7 @@ Follow the [recovery procedure](../../orchestration/contracts/RUNTIME_RECOVERY_C
 
 ## Business rules and invariants
 
-- Any main can inspect. Look up a lost reply by operation ID and check the original attempt, claim, lifecycle and holds. A recorded claim is not proof of execution. Only a durable synchronous pre-start veto proves claimed nonexecution.
+- Any main can inspect. Look up a lost reply by operation ID and check the original attempt, claim, lifecycle and state-linked resolution. Exact finalization replay returns the same resolution, receipt and acceptance pointers without a state write; altered replay refuses. A recorded claim is not proof of execution. Only a durable synchronous pre-start veto proves claimed nonexecution.
 - With terminal evidence, reconcile the frozen snapshot or no-delta disposition even if the host still lives. Without terminal, an open attempt blocks conflicting work in its own workflow. Verify the host's PID and OS start time; alive or unknown blocks interruption.
 - Match `attempt.host.domain` before interpreting PID or start. Windows uses `NtQuerySystemInformation`, boot GUID and hashed `MachineGuid`; Linux uses `/proc`, kernel boot ID and PID namespace inode. Linux `start_utc_ticks` is boot-relative, not UTC. macOS uses `ps` with one-second precision, `kern.boottime` and hostname. See [platform limits](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#host-liveness-and-one-way-descendant-scan).
 - A shared checkout does not imply the same process table. Cross-domain observations (including WSL versus Windows) are unknown. On macOS the descendant scan is always unknown. Neither permits interruption.
@@ -16,7 +16,7 @@ Follow the [recovery procedure](../../orchestration/contracts/RUNTIME_RECOVERY_C
 - No approval, retry credit, transition, integration or execution-charge exemption follows from interruption.
 - Historical audit judges each attempt with what its arm publication knew: earlier results, routes, grants and corrections. A later grant, invalidation or file change never alters an earlier verdict. A route that lacks its own provenance and publication reopens nothing.
 - A user correction withdraws only results that rest on its target, not everything published later. Its [rewind](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#stale-cutoff-and-rewind) re-enters one phase, which exits only on a new delivery; downstream results fall when that phase's replacement is accepted. Eligible independent units keep receipt and spend.
-- A delivery is dated by the publication that accepted it. Host finalization names boundary and return there, not the resolution, so the first citation of a resolution pointer is not its acceptance.
+- A delivery is dated by the single finalization CAS that accepts its boundary, return and resolution. Evidence written before that CAS is not a result. A later citation of a resolution never dates acceptance.
 - A completed review is retained by the host as an exact, content-addressed input and [published to its slot](../../orchestration/contracts/RUNTIME_CONTRACT.md#review-report-persistence) before finalization. Resolution and replay compare its bytes to the actual return; the file and its name carry no authority.
 - Cancellation is the user-consented host [`cancel` action](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action) from every nonterminal state in all four workflows, including `BLOCKED` and before bootstrap. It retains authentication, workflow identity, readable/writable state, the actual user decision and revision CAS, not deep control/history checks. A regular transition-publish cannot cancel.
 - Cancellation writes `CANCELLED` once and reports `outcome: cancelled`, `delivered: false`, `cancel` and always-present `open_attempts`, `unterminated_children`, `pending_publications`, `unreadable` arrays. Sources are observed independently; unknown IDs/paths are null. Preserve old controls, evidence, markers, workspaces and Git; no attempt cleanup or pending-effect settlement follows. Lookup and exact replay read the new cancellation facts without rewriting state or certifying earlier history.
@@ -41,7 +41,7 @@ OMP children may run inside their host. A host exit can leave independent shell 
 
 ## Known pitfalls
 
-- An interrupted publication can leave marker cleanup pending. Use exact replay or guarded admission of a new occurrence, not manual deletion. Uncertain controls, indexed deliveries or prepared finalization require independent reconciliation.
+- An interrupted publication can leave marker cleanup pending. Use exact replay or guarded admission of a new occurrence, not manual deletion. Uncertain controls or missing original result evidence require independent reconciliation; never insert a core index separately.
 - A correction may name evidence that no result of its phase used. That phase then redelivers its latest result; without this it could neither dispatch nor exit.
 - Limits of a rewind: staged plans keep their writer deadline, a dependent needs a real change because zero-delta revalidation belongs to failed tests, and CODE_REVIEW needs an accepted final test as latest result. Where these leave no route, cancel.
 - A launcher can establish its own channel. Server capability checks protect channel integrity, not host authenticity or files from deliberate same-user writes.
@@ -61,6 +61,8 @@ OMP children may run inside their host. A host exit can leave independent shell 
 Installed host acceptance, native macOS verification and protection against non-cooperating processes.
 
 ## Change history
+
+- [Committed return lookup without a separate acceptance path](../../plans/2026-12-26-guard-simplification-s2/).
 
 - [Immediate cancellation observations and automatic OS-lock release](../../plans/2026-12-26-guard-simplification-s2/).
 

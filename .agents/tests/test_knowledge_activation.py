@@ -818,14 +818,12 @@ class DefaultV6AmendedScheduleTests(core_admission.DefaultV6AdmissionFixture):
     def test_vp008_amended_schedule_prepares_arms_claims_and_commits_added_pre_retry(self):
         """VP-008: a verified amendment admits and settles the added PRE ID with approval unchanged.
 
-        Real amendment publication, prepare, arm, claim and commit run, and the amended-schedule
+        Real amendment publication, prepare, arm, claim and finalize-return run, and the amended-schedule
         pending decision is asserted. The reconcile receipt content itself is the fixture stub.
         """
-        import argparse
         import copy
         import shutil
         from check_knowledge_targets import canonical_digest
-        from check_result_contract import build_report
         from harness_evidence_fixture import MODEL, PREFIX, SCRIPTS, STATE_REF, WORKFLOW
         from knowledge_core import pointer
         from knowledge_staging_schedule import APPROVAL, CONTRACT
@@ -954,18 +952,8 @@ class DefaultV6AmendedScheduleTests(core_admission.DefaultV6AdmissionFixture):
             dispatch_id="P2", baseline_ref=request["baseline"]["ref"],
             actual_changed_paths=[], out_of_scope_paths=[]))
         self.chain(request["boundary"], boundary, claim)
-        code, report, _ = build_report(argparse.Namespace(
-            dispatch=dispatch_ref["ref"], result=return_ref["ref"],
-            boundary_evidence=ordinary["ref"], context_observation=None), self.root)
-        self.assertEqual(code, 0, report)
-        acceptance = self.store("fixture-amended-acceptance", report)
-        state = self.state()
-        state["metadata"]["raw_context"]["agent_outputs"].append({
-            "result_contract": "result-contract/v1", "dispatch_id": "P2",
-            "agent": "tester", "variant": "tester.pre",
-            "result_ref": return_ref["ref"], "acceptance_ref": acceptance["ref"]})
-        self.persist(state)
-        resolution_request = {"return": return_ref, "ordinary_evidence": ordinary, "acceptance": acceptance}
+        finalize_request = {"boundary": request["boundary"], "return": return_ref,
+                            "ordinary_evidence": ordinary}
         reconciliations = []
 
         def record_reconcile(root, workflow, k, intent, phase, *, boundary=None,
@@ -976,20 +964,14 @@ class DefaultV6AmendedScheduleTests(core_admission.DefaultV6AdmissionFixture):
                                     "dispatch_id": (boundary or {}).get("dispatch_id")})
             return copy.deepcopy(self.preflight)
         with patch("knowledge_core.reconcile", side_effect=record_reconcile):
-            proposed = core.resolve(self.root, self.state(), resolution_request)
-            self.assertEqual(proposed["receipt"]["outcome"], "pending")
-            self.assertEqual(proposed["receipt"]["pending"], [{"code": "target_doc_pending"}])
-            resolution_request["receipt"] = self.store("fixture-amended-receipt", proposed["receipt"])
-            resolution = {**proposed["resolution"], "receipt": resolution_request["receipt"]}
-            resolution_request["resolution"] = self.store("fixture-amended-resolution", resolution)
             committed = publish_update(self.root, STATE_REF,
-                                       digest_bytes((self.root / STATE_REF).read_bytes()), "commit",
-                                       resolution_request)
+                                       digest_bytes((self.root / STATE_REF).read_bytes()),
+                                       "finalize-return", finalize_request)
         result_reconciliations = [row for row in reconciliations if row["phase"] == "result"]
-        self.assertEqual(len(result_reconciliations), 2)
+        self.assertTrue(result_reconciliations)
         self.assertTrue(all(row["pending"] for row in result_reconciliations))
         self.assertTrue(all(row["dispatch_id"] == "P2" for row in result_reconciliations))
-        self.assertEqual(committed["outcome"], "resolved")
+        self.assertEqual(committed["outcome"], "finalized")
         self.assertTrue(committed["ordinary_success"])
         persisted = self.state()["execution"]["project_knowledge"]
         self.assertIsNone(persisted.get("outstanding_boundary"))

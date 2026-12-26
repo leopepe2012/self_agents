@@ -18,25 +18,6 @@ import knowledge_result_lineage as lineage
 _SHARED_G1_BUILD = None
 
 
-class IndexedReturnRoutingTests(unittest.TestCase):
-    def test_legacy_index_routes_only_to_original_evidence_reconciliation(self):
-        dispatch = {"dispatch_id": "d1", "result_contract": "result-contract/v1",
-                    "agent": "tester", "variant": "tester.pre"}
-        row = {**dispatch, "result_ref": "original.md", "acceptance_ref": "acceptance.json"}
-        state = {"workflow_id": "w", "execution": {"project_knowledge": {}},
-                 "metadata": {"raw_context": {"agent_outputs": [row]}}}
-        boundary = {"dispatch_id": "d1", "dispatch": {"ref": "dispatch.json"}}
-        with patch.object(recovery, "pointer", return_value=dispatch):
-            status = recovery.indexed_return_status(Path("."), state, {}, boundary)
-            self.assertEqual(status["action"], "reconcile_indexed_return")
-            self.assertTrue(status["requires_original_evidence"])
-            self.assertFalse(status["retry_safe"])
-            self.assertNotIn("request", status)
-            state["metadata"]["raw_context"]["agent_outputs"].append(dict(row))
-            self.assertEqual(recovery.indexed_return_status(Path("."), state, {}, boundary)["action"],
-                             "hold_or_quarantine_successor")
-
-
 class RetainedArtifactSnapshotTests(unittest.TestCase):
     def setup(self, tmp):
         root = Path(tmp)
@@ -1084,8 +1065,6 @@ class SessionlessAttemptLifecycleTests(unittest.TestCase):
         self.assertEqual((root / changed_path).read_bytes(), b"replacement implementation\n")
 
         from test_check_result_contract import build_evidence, build_result, GATE
-        from check_result_contract import build_report
-        import argparse
         self.assertTrue((root / GATE).is_file(), "capture root must contain the reported gate")
         dispatch_value = replacement_dispatch_value
         config = dispatch_value.get("agent_config") or {}
@@ -1111,43 +1090,11 @@ class SessionlessAttemptLifecycleTests(unittest.TestCase):
                            mutation_observed=False,
                            baseline_ref=replacement_boundary_value["baseline"]["ref"],
                            actual_changed_paths=[changed_path], gate_paths_read=[GATE]))
-        code, report, _ = build_report(
-            argparse.Namespace(dispatch=replacement_dispatch["ref"],
-                               result=delivery_return["ref"], boundary_evidence=ordinary["ref"],
-                               context_observation=None), root)
-        self.assertEqual(code, 0, report)
-        acceptance = pointer_file(
-            root, evidence_prefix + f"p1-delivery-acceptance-{uuid.uuid4().hex}.json", report)
-        state_now = json.loads((root / state_ref).read_text(encoding="utf-8"))
-        candidate = copy.deepcopy(state_now)
-        candidate["metadata"]["raw_context"]["agent_outputs"].append({
-            "result_contract": "result-contract/v1", "dispatch_id": replacement_dispatch_id,
-            "agent": "implementer", "variant": dispatch_value.get("variant", "implementer.change"),
-            "result_ref": delivery_return["ref"], "acceptance_ref": acceptance["ref"],
-        })
-        candidate_ptr = pointer_file(
-            root, evidence_prefix + f"p1-indexed-state-{uuid.uuid4().hex}.json", candidate)
-        index_view = operations.inspect(root, workflow, host=host)
-        indexed = host_submit(
-            root, workflow, index_view["revision"], f"{workflow}:index-return",
-            "ordinary-publish", {"candidate": candidate_ptr}, host=host)
-        self.assertEqual(indexed["status"], "committed")
-        state_now = json.loads((root / state_ref).read_text(encoding="utf-8"))
-        resolution_request = {"return": delivery_return, "ordinary_evidence": ordinary,
-                              "acceptance": acceptance}
-        proposal = core.resolve(root, state_now, resolution_request)
-        resolution_request["receipt"] = pointer_file(
-            root, evidence_prefix + f"p1-delivery-receipt-{uuid.uuid4().hex}.json",
-            proposal["receipt"])
-        resolution = dict(proposal["resolution"])
-        resolution["receipt"] = resolution_request["receipt"]
-        resolution_request["resolution"] = pointer_file(
-            root, evidence_prefix + f"p1-delivery-resolution-{uuid.uuid4().hex}.json",
-            resolution)
         commit_view = operations.inspect(root, workflow, host=host)
         committed = host_submit(
             root, workflow, commit_view["revision"], f"{workflow}:commit-replacement",
-            "commit", resolution_request, host=host)
+            "finalize-return", {"boundary": replacement_boundary, "return": delivery_return,
+                                "ordinary_evidence": ordinary}, host=host)
         self.assertEqual(committed["status"], "committed")
         state_now = json.loads((root / state_ref).read_text(encoding="utf-8"))
         self.assertIsNone(state_now["execution"]["project_knowledge"].get("outstanding_boundary"))
@@ -1608,7 +1555,6 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         view, entry = self.view(ctx)
         self.assertEqual(entry["status"], "integrated")
         self.assertEqual(self.debt_blockers(view), [], "integrated plus pending is waiting, not debt")
-        self.assertIn("commit", view["allowed_actions"])
         self.assertIn("finalize-return", view["allowed_actions"])
         for forward in ("transition-publish", "complete"):
             self.assertNotIn(forward, view["allowed_actions"])
@@ -1807,9 +1753,7 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
 
     def accept_delivery(self, ctx):
         """Commit the integrated implementer attempt through its ordinary return so its receipt is settled `delivered`."""
-        import argparse
         import uuid
-        from check_result_contract import build_report
         from test_check_result_contract import GATE, build_evidence, build_result
         from test_runtime_state_publication import pointer_file
         operations, root, workflow, state_ref, host = (
@@ -1836,36 +1780,32 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
             dispatch_id=dispatch_id, method="baseline_comparison", mutation_observed=False,
             baseline_ref=ctx["boundary"]["baseline"]["ref"], actual_changed_paths=[changed_path],
             gate_paths_read=[GATE]))
-        code, report, _ = build_report(argparse.Namespace(
-            dispatch=ctx["boundary"]["dispatch"]["ref"], result=delivery_return["ref"],
-            boundary_evidence=ordinary["ref"], context_observation=None), root)
-        self.assertEqual(code, 0, report)
-        acceptance = pointer_file(root, prefix + f"p2-delivery-acceptance-{uuid.uuid4().hex}.json", report)
         state = json.loads((root / state_ref).read_text(encoding="utf-8"))
-        candidate = copy.deepcopy(state)
-        candidate["metadata"]["raw_context"]["agent_outputs"].append({
-            "result_contract": "result-contract/v1", "dispatch_id": dispatch_id, "agent": "implementer",
-            "variant": variant, "result_ref": delivery_return["ref"], "acceptance_ref": acceptance["ref"]})
-        candidate_ptr = pointer_file(root, prefix + f"p2-indexed-state-{uuid.uuid4().hex}.json", candidate)
-        self.assertEqual(self.submit(ctx, "index-return", "ordinary-publish",
-                                     {"candidate": candidate_ptr})["status"], "committed")
-        state = json.loads((root / state_ref).read_text(encoding="utf-8"))
-        request = {"return": delivery_return, "ordinary_evidence": ordinary, "acceptance": acceptance}
-        proposal = core.resolve(root, state, request)
-        request["receipt"] = pointer_file(root, prefix + f"p2-delivery-receipt-{uuid.uuid4().hex}.json",
-                                          proposal["receipt"])
-        resolution = dict(proposal["resolution"])
-        resolution["receipt"] = request["receipt"]
-        request["resolution"] = pointer_file(root, prefix + f"p2-delivery-resolution-{uuid.uuid4().hex}.json",
-                                             resolution)
-        self.assertEqual(self.submit(ctx, "commit-delivery", "commit", request)["status"], "committed")
+        request = {"boundary": state["execution"]["project_knowledge"]["outstanding_boundary"],
+                   "return": delivery_return, "ordinary_evidence": ordinary}
+        response = self.submit(ctx, "commit-delivery", "finalize-return", request)
+        self.assertEqual(response["status"], "committed")
+        return request, response
 
     def test_p2_v007_invalidating_an_ordinarily_accepted_delivery_reopens_debt_and_blocks_progress(self):
         # CR-002: debt must follow the effective receipt settlement, not the retirement stamp that
         # only a non-delivery writes; an ordinarily accepted delivery never carries that stamp.
         ctx = self.fixture(change=True, integrate=True, capture="armed_implementation")
         root = ctx["root"]
-        self.accept_delivery(ctx)
+        request, committed = self.accept_delivery(ctx)
+        # A lost reply is settled by the operation record only.
+        state_bytes = (root / ctx["state_ref"]).read_bytes()
+        self.assertEqual(self.replay(ctx, "commit-delivery", "finalize-return", request), committed)
+        self.assertEqual((root / ctx["state_ref"]).read_bytes(), state_bytes, "same-ID replay writes nothing")
+        def accepted_fields():
+            state = json.loads((root / ctx["state_ref"]).read_text(encoding="utf-8"))
+            return (state["execution"]["project_knowledge"]["boundary_history"],
+                    state["metadata"]["raw_context"]["agent_outputs"], state["execution"]["review_cycle"])
+        accepted = accepted_fields()
+        with self.assertRaisesRegex(ctx["operations"].OperationError, "exact outstanding boundary"):
+            host_submit(root, ctx["workflow"], self.view(ctx)[0]["revision"],
+                        f"{ctx['workflow']}:p2-commit-delivery-again", "finalize-return", request, host=ctx["host"])
+        self.assertEqual(accepted_fields(), accepted, "a new-ID repeat must not accept or advance anything")
         view, entry = self.view(ctx)
         receipt = entry["receipt"]
         self.assertEqual(entry["delivery"], "accepted", "the ordinary commit must accept the delivery")

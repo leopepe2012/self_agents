@@ -1,6 +1,6 @@
 # Runtime — Recovery and correction
 
-**Loading condition:** Before acting on an interruption; no-start; partial mutation or partial recovery (not an accepted first unit that waits for the second); uncertain or abandoned claim (not one that is executing normally); attempt exhaustion or grant; further attempt for a work that already has one; request for or interpretation of the partial-unit frontier diagnostic `knowledge-partial-unit-frontier/v1` (not ordinary progress between accepted units); actual admission refusal; operational `BLOCKED`; launched attempt without acceptable delivery; lost terminal callback or recovery from a retained terminal snapshot; open integration debt (not the ordinary waiting debt between integration and valid finalization); any route that withdraws an existing accepted head, including `production_failure` and `findings_found` (see the [route table](#effective-work)) but not a first forward transition that has no earlier head, before the route is published; successor correction; recording of the user's stop intent; cancellation; stop fence; recovery-lease check; damaged ref; marker repair; abnormal hold; quarantine; ambiguous publication or one that stays pending after a crash; confirmed post-commit failure; lost finalization acknowledgment; investigation of an abnormal status or history; replay of a pre-cutover record; more than one declared PRE unit; stale, skipped or failed PRE unit; PRE revision; PRE debt migration; POST repair, also of an unstaged shared path; or post-unit remediation reapproval.
+**Loading condition:** Before acting on an interruption; no-start; partial mutation or partial recovery (not an accepted first unit that waits for the second); uncertain or abandoned claim (not one that is executing normally); attempt exhaustion or grant; further attempt for a work that already has one; request for or interpretation of the partial-unit frontier diagnostic `knowledge-partial-unit-frontier/v1` (not ordinary progress between accepted units); actual admission refusal; operational `BLOCKED`; launched attempt without acceptable delivery; lost terminal callback or recovery from a retained terminal snapshot; open integration debt (not the ordinary waiting debt between integration and valid finalization); any route that withdraws an existing accepted head, including `production_failure` and `findings_found` (see the [route table](#effective-work)) but not a first forward transition that has no earlier head, before the route is published; successor correction; recording of the user's stop intent; cancellation; stop fence; recovery-lease check; damaged ref; marker repair; quarantine; ambiguous publication or one that stays pending after a crash; confirmed post-commit failure; lost finalization acknowledgment; investigation of an abnormal status or history; replay of a pre-cutover record; more than one declared PRE unit; stale, skipped or failed PRE unit; PRE revision; PRE debt migration; POST repair, also of an unstaged shared path; or post-unit remediation reapproval.
 
 Orchestrator only. Apply with [RUNTIME](./RUNTIME_CONTRACT.md), which owns every rule of an ordinary successful delivery. Never infer cessation or retry automatically. No correction or maintenance action launches work, accepts an unevidenced delivery or skips PRE, TESTING or review.
 
@@ -76,7 +76,7 @@ RUNTIME owns the ordinary [accounting and admission](./RUNTIME_CONTRACT.md#attem
 | `interrupted` | No terminal; [interruption procedure](#interrupted-work-and-retained-evidence) passed | Orchestrator | Retires as non-delivery |
 | `non-delivery` | `terminal` or interruption passed; return missing, invalid or unacceptable | Orchestrator | An unintegrated snapshot becomes `git=rejected`. An integrated snapshot keeps `git=integrated` and opens debt. No Git effect. |
 
-A `terminal` attempt with a valid return and a reconciled snapshot is an ordinary delivery and goes through RUNTIME [finalization](./RUNTIME_CONTRACT.md#finalization-and-indexed-holds).
+A `terminal` attempt with a valid return and a reconciled snapshot is an ordinary delivery and goes through RUNTIME [finalization](./RUNTIME_CONTRACT.md#core-return-finalization).
 
 ### Integration debt and remediation
 
@@ -127,7 +127,7 @@ Conflict or drift before the Git CAS refuses without effect. The user then appro
 **What a correction withdraws**
 
 - `target_seq` is the earliest CAS that created, sealed or accepted the target. `correction_seq` is the CAS of the successor.
-- Host finalization publishes no resolution pointer. The `target_seq` of a delivery is therefore the CAS that carries its boundary and return, or its resolution. A later citation never dates it. `0` means older than the log. A delivery that the log armed but never accepted refuses with `successor_target_undated`.
+- The `target_seq` of a delivery is the finalization CAS that carries its boundary, return and resolution. A later citation never dates it. `0` means older than the log. A delivery that the log armed but never accepted refuses with `successor_target_undated`.
 - Invalidated: the target, business results bound to it (its atomic group included) and the linked delivery or receipt. A delivery is bound when one of its own publications, from arm through acceptance, sealed the target or used it stale; when it pins the withdrawn evidence; or when it is a later delivery of the corrected receipt's own work.
 - Stale: every use with `target_seq < seq < correction_seq` along the execution line, loops included. This applies to evidence, returns, approvals and aggregates only. Controls, provenance, grants, user decisions, budgets and facts in the correction's own atomic group never go stale.
 - Withdrawal covers unsuccessful returns too: a withdrawn failure or finding authorizes no transition. A fresh attempt in that phase follows under the normal retry and budget rules, and its result can exit.
@@ -142,7 +142,7 @@ Conflict or drift before the Git CAS refuses without effect. The user then appro
 
 **Rewind**
 
-- The host transition `successor-rewind` returns to the earliest of: the phase that created the target, phases with a stale use, and approval when its basis is stale. It needs a closed frontier: no open attempt, unrecorded pending effect, hold or conflicting fence. Otherwise the successor refuses and lists the prerequisite work. It opens occurrences only for invalidated or stale work and runs nothing.
+- The host transition `successor-rewind` returns to the earliest of: the phase that created the target, phases with a stale use, and approval when its basis is stale. It needs a closed frontier: no open attempt, unrecorded pending effect or conflicting fence. Otherwise the successor refuses and lists the prerequisite work. It opens occurrences only for invalidated or stale work and runs nothing.
 - A re-entered phase exits only on a delivery accepted since the rewind. A withdrawn delivery exits nothing, also without a rewind. If no result of the target phase is bound to the target, its latest accepted one is delivered again; otherwise the phase could neither dispatch nor exit.
 - A rewind to CODE_REVIEW still needs an accepted final test as the latest result. After a later remediation or unsuccessful test only `cancel` leaves it.
 - Rewind into IMPLEMENTATION: [survivors that may carry](./PLANNING_CONTRACT.md#successor-rewind-re-entry) keep their receipt and spend. The default work and units that cannot carry are delivered again.
@@ -197,7 +197,7 @@ Receipt-specific `accept-as-is` remains a successor only for open receipt debt w
 
 ## Damaged data
 
-For non-cancel operations, classify a ref by its role, not file type. Damaged control (attempt, boundary, claim, operation chain, journal or marker) refuses dependent actions; never integrate or revert by a caller-supplied OID. A damaged sealed return, report, manifest or evidence payload requires a quarantine record with pointer, recorded and observed SHA and user decision. Replay verifies that record and provenance, never reuses its payload.
+For non-cancel operations, classify a ref by its role, not file type. Damaged control (attempt, boundary, claim, operation chain or marker) refuses dependent actions; never integrate or revert by a caller-supplied OID. A damaged sealed return, report, manifest or evidence payload requires a quarantine record with pointer, recorded and observed SHA and user decision. Replay verifies that record and provenance, never reuses its payload.
 
 Host cancellation remains available if the state itself, workflow identity and user decision can be read and the state can be written. It reports independent faults rather than requiring a complete control chain, known paths, a recovery anchor or a repaired operation head. An unreadable or truncated state JSON is outside this guarantee. `inspect` may return a degraded view; such a view grants no authority for other writes.
 
@@ -318,17 +318,16 @@ Core rechecks the settled frontier under the normal transition CAS and pins the 
 | Tester | Cycle token and stage or dispatch envelope |
 | Host | Original operation ID, request, attempt, native chain, snapshot and disposition |
 
-- **Without equivalence hold.** Never delete orphan evidence, repeat external work or repin immutable pointers. Indexed returns need original evidence, never automatic reindexing or redispatch. Use `core-recovery-status`, the existing resolution or commit, exact recovery or historical audit.
+- **Without equivalence hold.** Never delete orphan evidence, repeat external work or repin immutable pointers. Accepted returns need original evidence, never automatic reindexing or redispatch. Inspect the original operation and resolution, or use historical audit.
 
-## Indexed and finalization holds
+## Committed return lookup
 
-- After a lost acknowledgment only a verified, state-linked, journaled resolution with the original index row and matching attempt permits `already_committed`. State is not replaced and nothing is redispatched.
-- `core-recovery-status` reports prepared or conflicting journals without execution authority.
-- `record-indexed-hold` takes only the exact outstanding mutation or reviewer `boundary` and a nonblank `reason`. `record-finalization-hold` also permits an unindexed prepared journal. Under the state lock both check the exact state digest, claim, attempt, intent and idle markers and retain their audit in one immutable slot.
-- The `knowledge-core-indexed-hold/v1` audit keeps exact index rows, observed alias digests (not originals), native lifecycle, retained markers, delta paths, pending obligations and the declared reason. New holds also capture baseline-format identity (path, SHA-256, mode), the original HEAD and the matching observed delta. Record unknown for an unavailable or inconsistent capture. This is neither a byte backup nor proof of cessation. Reviewer holds keep exact readiness, never invented baselines.
-- Exact repeats preserve the state bytes. Changed inputs cannot replace the audit. Index, state, worktree, boundary and claim stay intact for exact original reconciliation.
-- A new journal for an indexed return pins the matching hold by immutable pointer and verifies profile, boundary, claim, intent, baseline and index. Committed and historical checks verify the pinned audit and snapshot without current Git. Never rewrite a prepared journal for a later hold, and never retrofit older holds.
-- If the originals stay unavailable, keep the hold. It gives no abort, rollback, terminal resolution, retry, transition or successor authority. Quarantine unrecoverable work without bypassing attempt settlement or successor approval.
+After a lost acknowledgment settle the reply through the original operation record: look up the original operation ID or resubmit the same request with that ID. Both return the recorded operation without a state write, review-cycle increment or launch. A verified state-linked resolution, its original index row and the matching attempt remain required for acceptance.
+
+- Finalization has no separate replay path. A `finalize-return` with another operation ID after the boundary closes is an ordinary refusal: `Finalization requires the exact outstanding boundary`. It returns no finalization result, changes no resolution and advances no review cycle. The host may record that refusal like any other one.
+- Changed request content cannot reuse the original operation ID.
+- Evidence files without the state CAS are not a result. Use the original raw return, ordinary evidence and required review report with `finalize-return`; never insert a core index separately or reuse caller-supplied acceptance.
+- Missing, changed or contradictory originals grant no rollback, retry, transition or successor authority. Preserve evidence for diagnosis. No old-format reader is retained; old cancellation records may be partly unreadable as described under [historical disposition](#historical-disposition).
 
 ## Interrupted work and retained evidence
 
@@ -336,7 +335,7 @@ From any actual main, `inspect(workflow_id)` and look up the original `operation
 
 Inspection, planning and read-only reconciliation remain possible while an attempt is unresolved. A missing reply, missing event or restarted UI says nothing about whether a launch ran.
 
-- **Terminal recorded:** follow [snapshot reconciliation](./RUNTIME_CONTRACT.md#attempts-and-writer-routing) even if the host is alive. An open terminal writer cannot be interrupted. A rejected snapshot is not a delivered result. A missing ordinary return, existing index or prepared journal requires original evidence and [finalization checks](./RUNTIME_CONTRACT.md#finalization-and-indexed-holds), not another launch. An unacceptable return retires through `non-delivery`.
+- **Terminal recorded:** follow [snapshot reconciliation](./RUNTIME_CONTRACT.md#attempts-and-writer-routing) even if the host is alive. An open terminal writer cannot be interrupted. A rejected snapshot is not a delivered result. A valid return needs its original evidence and [finalization checks](./RUNTIME_CONTRACT.md#core-return-finalization); existing evidence alone grants no acceptance. An unacceptable return retires through `non-delivery`.
 - **Positive pre-start veto:** only the exact durable synchronous veto from the cooperating guard proves that a claimed invocation did not start. Use `core-no-start` to propose the diagnostic and then the resolution. Retain both and submit `no-start` where eligible. Neither external denial nor silence qualifies.
 - **Open, no terminal or veto:** only the explicit `interrupted` CAS below can retire uncertain execution. Do not fabricate a diagnostic, result, acceptance, veto or terminal. An unclaimed arm is not an attempt.
 

@@ -6,7 +6,8 @@ Distinguish a child's schema-valid context receipt from independent evidence tha
 
 ## Business rules and invariants
 
-- Default v6 finalization uses ordinary indexes. A rejected return retains mismatch evidence, never a successful receipt. Retired S/Harness records fail closed; they have no indexing, resolution or correction route.
+- Default v6 accepts a core return only through [`finalize-return`](../../orchestration/contracts/RUNTIME_CONTRACT.md#core-return-finalization), reviews included. One state CAS writes the index, receipt, resolution and result and clears the claim and boundary. Evidence written before it is not a result. A valid failure stays a failure. Retired S/Harness records fail closed; they have no indexing, resolution or correction route.
+- Exact committed replay returns the same resolution, receipt and acceptance pointers without a state write. Look up the original operation after reply loss. Altered replay refuses. When normalization was needed, the resolution retains `normalized_return`; history re-derives it from retained bytes and compares raw, acceptance, ordinary and envelope evidence.
 - `local_legacy_ref` still checks implementation and remediation report membership. The selector uses the current delta, not a planner-specific mutation receipt. Static fingerprints and witnesses do not authorize cross-instance reuse.
 
 - Declared `result-contract/v1` dispatches never downgrade to legacy.
@@ -38,7 +39,7 @@ python .agents/scripts/capture_context_observation.py --root . --workflow-id <wo
 python .agents/scripts/check_result_contract.py --root . --dispatch <dispatch-record> --result <return-file> --boundary-evidence <boundary-evidence> --context-observation .agents/orchestration/runtime/<workflow>-evidence/context-observation.json
 ```
 
-Pass the digest-pinned observation pointer to core return reconciliation. Do not supply a synthetic transcript or have the child capture its own observation. `capture_context_observation.py` parses native metadata; `check_result_contract.py` checks dispatch/lifecycle/receipt relationships. `impact_handoff_normalization.py` and `build_test_execution_plan.py` preserve exact path transport. These scripts live under `.agents/scripts/`.
+Use the digest-pinned observation for the independent checker, not as a `finalize-return` input. Finalization accepts only `boundary`, `return`, `ordinary_evidence` and the required `review_report`. Do not supply a synthetic transcript or have the child capture its own observation. `capture_context_observation.py` parses native metadata; `check_result_contract.py` checks dispatch/lifecycle/receipt relationships. `impact_handoff_normalization.py` and `build_test_execution_plan.py` preserve exact path transport. These scripts live under `.agents/scripts/`.
 
 ## Not yet surveyed
 
@@ -47,6 +48,8 @@ Installed runtime acceptance and release are separately authorized. Non-cooperat
 Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/commit/3d12569c9918861fec68c4692475c36cda099a18): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
+
+- [Single-CAS core return acceptance and retained normalization](../../plans/2026-12-26-guard-simplification-s2/).
 
 - [Non-delivery, integration debt and successor correction kept distinct from delivered returns](../../plans/2026-12-20-sessionless-phase2/).
 

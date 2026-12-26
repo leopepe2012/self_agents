@@ -10,28 +10,6 @@ from check_knowledge_targets import CheckError
 
 
 class NormalizedFinalizationCompatibilityTests(unittest.TestCase):
-    def test_w05a2b3_nonprotected_only_omission_or_reference_changes_journal(self):
-        import json
-        from knowledge_core import finalization_normalizes, MUTATION
-        from knowledge_finalization import CONTRACT, CONTRACT_V4
-        dispatch={"result_contract":"result-contract/v1","variant":"implementer.change",
-                  "invocation_kind":"workflow","dispatch_id":"fixture","agent":"implementer",
-                  "workflow_id":"wf-fixture","current_state":"IMPLEMENTATION"}
-        full={**dispatch,"executor_agent":"implementer","result":{}}
-        short={"result":{}}
-        boundary={"contract":MUTATION,"state":"IMPLEMENTATION","role":"implementer","dispatch":{},"dispatch_id":"fixture"}
-        request={"return":{}}
-        k={}
-        def decide(raw,prepared=None,knowledge=k,req=request):
-            with patch("knowledge_core.pointer",side_effect=lambda *args,**kwargs:json.dumps(raw).encode() if kwargs.get("json") is False else dispatch):
-                return finalization_normalizes(Path("."),"wf-fixture",knowledge,boundary,req,prepared)
-        self.assertFalse(decide(full))
-        self.assertTrue(decide(short))
-        self.assertFalse(decide(short,({},{"contract":CONTRACT})))
-        self.assertTrue(decide(short,({},{"contract":CONTRACT_V4})))
-        self.assertFalse(decide(short,req={**request,"acceptance":{}}))
-        self.assertFalse(decide({**short,"dispatch_id":"foreign"}))
-
     def test_w05b_preparation_approved_shape_and_compile_consistency(self):
         from knowledge_stage_evidence import verify_preparation
         state={"execution":{"project_knowledge":{}}}
@@ -56,31 +34,6 @@ class NormalizedFinalizationCompatibilityTests(unittest.TestCase):
             with self.assertRaisesRegex(CheckError,"differing fields commands"):
                 verify_preparation(Path("."),state,{"result":{"compile_validation":{**actual,"commands":["other"]}}})
             self.assertEqual(verify_preparation(Path("."),state,payload),{"manifest":manifest_ref,"compile":compile_ref})
-
-    def test_w05a2a_prepared_v1_replay_preserves_original_encoding(self):
-        from knowledge_finalization import CONTRACT, record, prepare
-        workflow="wf-fixture"
-        active={"ref":"boundary","sha256":"a"*64}
-        boundary={"intent_digest":"b"*64, "attempt_id":"e"*64}
-        source="c"*64
-        resolution={"boundary":active,"claim":{"ref":"claim","sha256":"d"*64},
-                    "return":{"ref":"return","sha256":"e"*64},
-                    "diagnostic":{"ref":"ordinary","sha256":"f"*64},
-                    "receipt":{"ref":"receipt","sha256":"1"*64},
-                    "native_lifecycle":{"status":"completed"},
-                    "result_candidate":{"ref":"candidate","sha256":"2"*64}}
-        entry={"candidate":resolution["result_candidate"]}
-        old=record(workflow,boundary,resolution,entry,source)
-        self.assertEqual(old["contract"],CONTRACT)
-        self.assertNotIn("normalized_return",old)
-        original_pointer={"ref":"journal","sha256":"3"*64}
-        with patch("runtime_state_publication.read_expected_state"), \
-                patch("knowledge_finalization.check_prepared",return_value=(original_pointer,old)), \
-                patch("knowledge_finalization.normalized_return_v1",side_effect=AssertionError("v1 cannot be rewritten")), \
-                patch("knowledge_provenance.store",return_value=original_pointer) as store:
-            result=prepare(Path("."),workflow,boundary,old["request"],resolution,entry,source)
-        self.assertEqual(result,original_pointer)
-        store.assert_called_once_with(Path("."),workflow,"finalization-journal",old,identity=active["sha256"])
 
 
 class CanonicalStateModelTests(unittest.TestCase):

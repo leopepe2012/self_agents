@@ -20,7 +20,7 @@ This is the canonical runtime contract. The orchestrator reads and applies it wh
 | Results | A launched attempt without acceptable delivery; a lost terminal callback or recovery from a retained terminal snapshot; open integration debt |
 | Routes | Publishing any route that withdraws an existing accepted head, including `production_failure` and `findings_found` (see the [route table](./RUNTIME_RECOVERY_CORRECTION.md#effective-work)): read it before you publish the route |
 | User decisions | Successor correction; recording the user's stop intent; cancellation |
-| Controls | A stop fence; a recovery-lease check; a damaged ref; marker repair; an abnormal hold; quarantine |
+| Controls | A stop fence; a recovery-lease check; a damaged ref; marker repair; quarantine |
 | Publication | An ambiguous publication, or one that stays pending after a crash; a confirmed post-commit failure; a lost finalization acknowledgment |
 | History | Investigation of an abnormal status or history; replay of a pre-cutover record |
 | PRE | More than one declared PRE unit; a stale, skipped or failed PRE unit; a PRE revision |
@@ -342,7 +342,7 @@ Pruning is manual and opt-in. Suggest it only after termination. Never delete au
 
 ## Default v6 core lifecycle
 
-Any actual main may continue a workflow from its canonical checkout. The ID locates state and grants no permission. Check the current phase, role, approval, evidence, holds and scope at each operation. Standalone review and DIRECT are not core deliveries. Definition-6 standalone review permits inspection, saving user-decision evidence, operation lookup and host cancellation only; this grants no creation, bootstrap, dispatch or knowledge-write capability. There is no pilot fallback.
+Any actual main may continue a workflow from its canonical checkout. The ID locates state and grants no permission. Check the current phase, role, approval, evidence and scope at each operation. Standalone review and DIRECT are not core deliveries. Definition-6 standalone review permits inspection, saving user-decision evidence, operation lookup and host cancellation only; this grants no creation, bootstrap, dispatch or knowledge-write capability. There is no pilot fallback.
 
 State writers share one short-lived OS publication lock and `expected_revision` checks, including a final check before replacement. The OS releases the lock when its owner dies. Legacy state-update and bootstrap `.lock` files are inert: do not create, inspect, remove or repair them. This does not change checkout-creation, host, snapshot or advisor-ledger locks.
 
@@ -382,7 +382,7 @@ The decision is an `orchestrator-transition-decision/v1` with `workflow_id`, `fr
 | Before mutation | Run the ordinary dispatch preflight, and tester open where applicable. Run `core-prepare` with `{dispatch,allowed_paths}`. Retain baseline and preflight and put their pointers in the boundary. Submit `arm` with dispatch, allowed_paths, baseline, preflight and boundary. |
 | Before reviewer | Run `core-review-prepare` with the dispatch pointer. Retain readiness, and a boundary that contains the readiness pointer. Submit `review-arm` with dispatch, readiness and boundary. |
 | Dispatch | Submit `claim` with `{boundary,claim}` pointers. Prepare, arm and claim once. Only the fresh claimant issues one native main task, with the exact line `KNOWLEDGE_CORE_BOUNDARY <dispatch_id> <boundary_sha256>`. Then follow [attempt handling](#attempts-and-writer-routing). |
-| After return | Normally reconcile the snapshot (integrate), publish the ordinary artifact slots, close the tester stage where applicable and submit [`finalize-return`](#finalization-and-indexed-holds). A completed review also needs its [stored report](#review-report-persistence). |
+| After return | Normally reconcile the snapshot (integrate), publish the ordinary artifact slots, close the tester stage where applicable and submit [`finalize-return`](#core-return-finalization). A completed review also needs its [stored report](#review-report-persistence). |
 | Completion | In CODE_REVIEW run `core-complete` and retain its receipt. Check applicable advisor obligations. Publish COMPLETED with `transition-publish` and the completion pointer. Then validate the persisted state and run [`core-history`](#retained-history-verification). |
 
 **Approved plans.** The planner writes only its declared plan files under `.agents/plans/**` in the target checkout, without an attempt or linked writer root. Path escapes and runtime aliases refuse.
@@ -732,7 +732,7 @@ These checks stay independent of each other:
 
 **After the commit point.** `publication_status: committed` means the state was committed although a later step failed. Never replay it and never claim success. Any other failure after publisher entry has unknown attribution. For both read [Ambiguous publication](./RUNTIME_RECOVERY_CORRECTION.md#ambiguous-publication) before you act.
 
-**Failed PRE close.** `tester_stage.py close` may expose `preseal_recovery` when a canonical unsealed PRE fails validation. Identifiable original report and manifest bytes are retained immutably only for the exact current claimed tester boundary, plan and cycle, with a completed native lifecycle and a delta inside the scope. State, claim, cycle, index and execution result stay intact. Infer no seal, acceptance, enrollment, receipt or result. Never rerun only to repair the format. Indexed returns need ordinary reconciliation; otherwise hold.
+**Failed PRE close.** `tester_stage.py close` may expose `preseal_recovery` when a canonical unsealed PRE fails validation. Identifiable original report and manifest bytes are retained immutably only for the exact current claimed tester boundary, plan and cycle, with a completed native lifecycle and a delta inside the scope. State, claim, cycle, index and execution result stay intact. Infer no seal, acceptance, enrollment, receipt or result. Never rerun only to repair the format. This neither accepts the return nor permits another test run.
 
 `check_result_contract.py --describe-dispatch` derives the [producer template](./RESULT_CONTRACT.md#producer-discovery-read-only) from the actual dispatch. No template or candidate authorizes a return, claim, transition or profile.
 
@@ -751,9 +751,9 @@ These checks stay independent of each other:
 
 **User cancellation (definition 6).** In all four workflows use the user-consented host [`cancel`](./RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action) from every nonterminal state, including `BLOCKED` and before bootstrap. A regular transition-publish cannot cancel. An actual explicit user decision, correct workflow identity, readable/writable state, authenticated main and current revision remain required. Never infer consent from an agent return, a generic exit request or a timeout. Damaged controls, history, markers or other evidence do not block cancellation. The result has `outcome: cancelled`, `delivered: false`, `cancel` and the four observation arrays defined in the recovery contract. Cancellation neither completes work nor stops a child; preserve existing data and let the user inspect `git diff`, workspaces and refs.
 
-## Finalization and indexed holds
+## Core return finalization
 
-**Before indexing a mutating return** reconcile the raw result read-only with the actual armed dispatch baseline, never with an aggregate replacement:
+**Before finalizing a mutating return** reconcile the raw result read-only with the actual armed dispatch baseline, never with an aggregate replacement:
 
 ```bash
 python .agents/scripts/check_knowledge_targets.py reconcile --contract v2 --root . --workflow-id <id> --phase result --intent <original-intent-ref> --intent-sha256 <sha> --dispatch-id <actual-id> --dispatch-baseline <armed-baseline-ref> --dispatch-baseline-sha256 <sha>
@@ -764,40 +764,34 @@ python .agents/scripts/check_knowledge_targets.py reconcile --contract v2 --root
 - Supply paired previous-result evidence when the current lineage requires it.
 - Success is not acceptance.
 
-**Then finalize.** Publish the canonical slots under their guards, close the tester stage where applicable, and submit `finalize-return` with exactly the immutable `boundary`, `return` and `ordinary_evidence` pointers. A completed review adds `review_report`. Only the [versioned projection](./RESULT_CONTRACT.md#versioned-finalization-projection) may omit deterministic fields. Actual facts are always mandatory. Never index a fresh return first.
+**Then finalize.** Publish the canonical slots under their guards, close the tester stage where applicable, and submit `finalize-return`. This is the only core return acceptance path, reviews included. Its payload is exactly the immutable `boundary`, `return` and `ordinary_evidence` pointers, plus `review_report` when required. Only the [normalized return projection](./RESULT_CONTRACT.md#normalized-return-projection) may omit deterministic fields. Actual facts are always mandatory.
 
-- Finalization validates the original boundary, claim, intent, attempt, terminal lifecycle, ordinary return, actual Git delta, scope and reconciliation. It creates acceptance, receipt and resolution itself.
-- One immutable `knowledge-core-finalization-journal/v1` per boundary is created under the state lock. It pins the request, preimage, claim, native lifecycle, receipt, proposed resolution digest, contract profile, exact candidate row and applicable artifact snapshots. A journal alone is not acceptance.
-- Immediately before the CAS the original state, claim, intent, attempt lifecycle, live reconciliation and all journaled evidence are revalidated. One state CAS then publishes index and resolution together and closes the boundary. The stage transition stays separate.
-- History pins and validates the journal and verifies the retained candidate, not aliases. Older mutation and tester journals keep their format and stay valid.
-- A prepared journal blocks competing core and tester-stage publication, interruption and any publication bypass, except user-consented host cancellation. Exact replay and existing marker cleanup stay available. Changed input, preimage or projection refuses without overwriting. Hold drift for authorized recovery. Never edit a journal, redispatch, restore source or supersede it automatically.
-- Ordinary publication cannot delete or replace an active implementer or tester index row.
+- Finalization checks the original boundary, claim, approval, slot, role, intent, attempt, scope, exact child's terminal, schema, allowed event, ordinary return, actual Git delta and reconciliation. Compile evidence and gaps, tester token and reports, review snapshot and advisor evidence remain required where applicable. A valid failure stays a failure.
+- Live authority and mutable evidence are checked again immediately before the CAS. One state CAS writes the index, receipt, resolution and operation result, clears the claim and boundary, links the result and advances the review cycle when applicable. Evidence files written before the CAS are not a result. The stage transition stays separate.
+- The result has `outcome: finalized`, `resolution`, `receipt`, `acceptance` pointers, `ordinary_success`, `retry_safe: false`, `transition_authorized: false` and `state_sha256`.
+- Ordinary publication may update the current stage's artifact slots. It cannot insert an index for an open core dispatch or delete or replace an active implementer or tester index row.
+- Retained history compares the raw return, acceptance, ordinary evidence and envelope. A normalized return is re-derived from retained bytes; aliases or altered projections refuse.
 
-**Already indexed returns, every lane.** These also need the original immutable `acceptance` pointer beside return and ordinary evidence. Verify the exact index row and checker output. Never regenerate acceptance, rehash aliases as originals, or append or replace the row. If the original pins are missing or contradictory, keep boundary, claim and index and hold.
+**Stage checks.** `tester.pre` and `tester.verify` require the matching PRE_IMPLEMENT_TESTING or TESTING mutation boundary, cycle token, plan, canonical report or manifest and actual delivery. Stage open and close stay independent. Review requires the exact CODE_REVIEW / `code_reviewer` boundary, readiness, native completion or advisor marker, canonical projection and cycle. Never synthesize delivery or success.
 
-| Lane | Additional conditions |
-|---|---|
-| Implementer, delegated worker included | None. An existing index gains no proof of when it was written. |
-| `tester.pre`, `tester.verify` | Only on the matching PRE_IMPLEMENT_TESTING or TESTING mutation boundary. Cycle token, plan, canonical report or manifest, and delivery must match. Stage open and close stay independent. Never synthesize delivery or success. |
-| Reviewer | Exact CODE_REVIEW / `code_reviewer` boundary, with matching readiness, native completion or advisor marker, canonical projection and cycle. |
+**Review cycle.** Finalizing a verified `review_accepted` or `findings_found` advances `execution.review_cycle` exactly once and keeps `dispatch_cycle` and the completed cycle in the receipt. Immediately before the CAS the review projection, receipt and completed cycle are compared with the proposal. The profile guard and installed-routing guard stay separate. Never increment the cycle separately, also not before advisor reconciliation. Findings complete the cycle but are not ordinary success.
+- A reviewer that completed natively and returned verified `blocked` requires its exact review report. Its resolution is failed, not acceptance, but records `completed_review_cycle` and advances the cycle exactly once. The later `blocked` transition checks advisor reconciliation with an outstanding checkpoint allowed.
+- A review whose child did not complete natively may settle a verified `blocked` return without a report or receipt. Its resolution is failed, is not acceptance and does not advance the cycle.
+Settlement neither consumes the advisor checkpoint nor authorizes a transition.
 
-A review or profiled finalization that these lanes do not support refuses explicitly.
-
-**Review cycle.** Finalizing a verified `review_accepted` or `findings_found` advances `execution.review_cycle` exactly once and keeps `dispatch_cycle` and the completed cycle in the receipt. Immediately before the CAS the fresh review projection, receipt and completed cycle are compared with the proposal. The profile guard and the installed-routing guard stay separate. One CAS commits resolution, index, review projection and completed cycle together. Never increment the cycle separately, also not before advisor reconciliation. Findings complete the cycle but are not ordinary success. A blocked or incomplete review has no report and no receipt, is not acceptance and cannot advance the cycle. An exact replay after a lost acknowledgment increments nothing. Settlement neither consumes the advisor checkpoint nor authorizes a transition.
-
-**After a lost acknowledgment** look up the operation first. Read [Indexed and finalization holds](./RUNTIME_RECOVERY_CORRECTION.md#indexed-and-finalization-holds) before you reconcile the finalization or submit `record-indexed-hold` or `record-finalization-hold`. If originals are missing, drifted or contradictory, hold. A hold proves neither original hashes, cessation nor acceptance, and authorizes no retry, transition or successor. Certification of the installed OMP remains a release gate.
+**After a lost acknowledgment** look up the original operation ID or resubmit the same request with that ID. [Committed return lookup](./RUNTIME_RECOVERY_CORRECTION.md#committed-return-lookup) returns the recorded operation without a state write or review-cycle increment. Finalization has no separate replay path: another operation ID after the boundary closes receives `Finalization requires the exact outstanding boundary`. The host may record that ordinary refusal; it returns no finalization result, changes no resolution and advances no review cycle. Missing, drifted or contradictory evidence grants no retry, transition or successor. Certification of the installed OMP remains a release gate.
 
 ### Review report persistence
 
-The reviewer returns only, and main writes no runtime file. On OMP main therefore stores a completed review in this order:
+The reviewer returns only, and main writes no runtime file. On OMP main therefore stores a natively completed review, including a verified `blocked` result, in this order:
 
 1. `put_evidence` with `name_hint: "review-report"` and `content` set to the `result` object of the actual return, not its envelope. Identical bytes return the same pointer.
-2. `ordinary-publish` with that `ref` as `artifacts.review_report`, before indexing or finalization.
+2. `ordinary-publish` with that `ref` as `artifacts.review_report`, before finalization.
 3. `finalize-return` with the original raw return, ordinary evidence and the same pointer as `review_report`.
 
-Only an active CODE_REVIEW reviewer boundary admits `core-input-review-report-<sha256>.json`, and only in this slot. Every other `core-` name is refused. Slot, resolution and replay require the canonical object that its name digests. Resolution and replay also require exactly the bytes of the returned `result`. The file alone grants nothing. An incomplete review stores no report.
+Only an active CODE_REVIEW reviewer boundary admits `core-input-review-report-<sha256>.json`, and only in this slot. Every other `core-` name is refused. Slot publication and resolution require the canonical object that its name digests; resolution also requires exactly the bytes of the returned `result`. The file alone grants nothing. A review whose child did not complete natively stores no report.
 
-After an interruption inspect the operation and the slot, then repeat identical bytes. Once a journal is prepared, resume its exact request and never republish the slot. An allocated `review-report.json` or one fenced JSON projection stays valid.
+After reply loss look up the original operation ID or resubmit the same request with that ID to retrieve the recorded operation without writing state. A committed finalization needs no slot publication or new finalization operation; a new ID after the boundary closes receives the ordinary refusal described above. Before finalization, identical report bytes retain the same pointer. An allocated `review-report.json` or one fenced JSON projection stays valid.
 
 ## Workflow and Runtime Contract Validation
 

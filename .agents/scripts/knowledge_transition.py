@@ -649,16 +649,10 @@ def ordinary_update(root,state,request):
     _retired_refusal(k)
     active=k.get("outstanding_boundary") or k.get("expected_review")
     if active:
-        from knowledge_finalization import read_prepared
-        if read_prepared(root,workflow,active):
-            reject("Prepared finalization holds ordinary publication; reconcile exact original input")
         boundary=pointer(root,workflow,active)
-        from knowledge_finalization import supports_finalization
-        if supports_finalization(boundary):
-            from knowledge_result_lineage import matches
-            previous=matches(state,boundary["dispatch_id"])
-            if previous and matches(updated,boundary["dispatch_id"])!=previous:
-                reject("Existing indexed ordinary return must be retained for original reconciliation")
+        from knowledge_result_lineage import matches
+        if matches(updated,boundary["dispatch_id"])!=matches(state,boundary["dispatch_id"]):
+            reject("Core return must be indexed only by finalize-return")
         if state.get("artifacts")!=updated.get("artifacts"):
             from knowledge_stage_evidence import verify_stage_artifact_update
             verify_stage_artifact_update(root,state,updated,pointer(root,workflow,active))

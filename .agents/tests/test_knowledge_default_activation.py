@@ -85,7 +85,7 @@ class DefaultActivationTests(unittest.TestCase):
                "current_state":"COMPLETED","execution":{"project_knowledge":k}}
         self.assertEqual(wd.phase_kind(state,"core-history"),"core")
         with self.assertRaisesRegex(ValueError,"Historical state is read-only"):
-            wd.phase_kind(state,"core-commit")
+            wd.phase_kind(state,"core-resolve")
         self.assertEqual(k,before)
         self.assertEqual(wd.lifecycle_kind({"workflow_definition_version":6,
             "workflow_name":"wf_code_review","execution":{}}),"excluded")

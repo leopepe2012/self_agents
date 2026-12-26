@@ -5,8 +5,8 @@ from check_knowledge_targets import CheckError, digest_bytes, evidence_bytes
 
 # Public activation operations.
 PUBLISH_OPERATIONS=(
-    "amend-staging-schedule","finalize-return","record-indexed-hold","record-finalization-hold","request-stop",
-    "bind","arm","commit","review-arm","review-commit","no-start","interrupted","record-partial",
+    "amend-staging-schedule","finalize-return","request-stop",
+    "bind","arm","review-arm","no-start","interrupted","record-partial",
     "recover-parent","recover-writer","recover-lease","claim","complete",
     "grant-attempt","non-delivery","successor",
 )
@@ -16,9 +16,8 @@ EXACT_OPERATIONS=frozenset(PUBLISH_OPERATIONS)|{"bootstrap-publish","ordinary-pu
                                                 "reconcile-snapshot","cancel"}
 # Declared optional fields of those actions (keyed like `fields`); their shape is checked below.
 _OPTIONAL={"core-arm":{"reason_ref","debt_refs","consent"},"core-review-arm":{"reason_ref"},
-           "core-commit":{"context_observation"},"core-review-commit":{"context_observation","review_report"},
            "bind":{"revision_decision"},"transition-publish":{"completion"},"interrupted":{"consent"},
-           "finalize-return":{"acceptance","review_report"}}
+           "finalize-return":{"review_report"}}
 # Command (3), design §5.1: every correction kind shares one payload and one validation.
 SUCCESSOR_KINDS=("invalidate","revert","accept-as-is")
 
@@ -52,8 +51,6 @@ def validate_request(operation,request):
         "core-admission-refusal":{"dispatch":"EvidencePointer","allowed_paths":"path list"},
         "amend-staging-schedule":{"amendment":"EvidencePointer"},
         "finalize-return":{"boundary":"EvidencePointer","return":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
-        "record-indexed-hold":{"boundary":"EvidencePointer","reason":"nonblank string"},
-        "record-finalization-hold":{"boundary":"EvidencePointer","reason":"nonblank string"},
         "request-stop":{"boundary":"EvidencePointer","confirmation":"EvidencePointer"},
         "bind":{"plan_check":"EvidencePointer","baseline":"EvidencePointer","intent":"EvidencePointer"},
         "claim":{"boundary":"EvidencePointer","claim":"EvidencePointer"},
@@ -65,10 +62,6 @@ def validate_request(operation,request):
         "core-review-arm":{"dispatch":"EvidencePointer","boundary":"EvidencePointer","readiness":"EvidencePointer"},
         "core-resolve":{"return":"EvidencePointer","acceptance":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
         "core-review-resolve":{"return":"EvidencePointer","acceptance":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
-        "core-commit":{"return":"EvidencePointer","acceptance":"EvidencePointer","ordinary_evidence":"EvidencePointer",
-                       "receipt":"EvidencePointer","resolution":"EvidencePointer"},
-        "core-review-commit":{"return":"EvidencePointer","acceptance":"EvidencePointer","ordinary_evidence":"EvidencePointer",
-                              "resolution":"EvidencePointer"},
         "no-start":{"diagnostic":"EvidencePointer","resolution":"EvidencePointer"},
         "interrupted":{"attempt_id":"nonblank string"},
         "reconcile-snapshot":{"attempt_id":"nonblank string","oid":"nonblank string",
@@ -83,8 +76,7 @@ def validate_request(operation,request):
                      "user_decision_ref":"EvidencePointer"},
         "cancel":{"user_decision_ref":"EvidencePointer"},
     }
-    aliases={"arm":"core-arm","review-arm":"core-review-arm","commit":"core-commit",
-             "review-commit":"core-review-commit"}
+    aliases={"arm":"core-arm","review-arm":"core-review-arm"}
     # Read-only recovery proposals may generate rather than consume a
     # diagnostic; the existing guards retain conditional requirements.
     declared=aliases.get(operation,operation)
@@ -99,13 +91,11 @@ def validate_request(operation,request):
 
     if not isinstance(request,dict):
         reject("request_field_invalid","request","object","inspect_operation_request")
-    if operation in ("record-indexed-hold","record-finalization-hold") and set(request)!={"boundary","reason"}:
-        reject("request_field_invalid","request","boundary and reason only","inspect_operation_request")
     if operation=="finalize-return":
         required={"boundary","return","ordinary_evidence"}
-        optional={"acceptance","review_report"}
+        optional={"review_report"}
         if not required<=set(request) or set(request)-required-optional:
-            reject("request_field_invalid","request","boundary, return, ordinary_evidence and optional original acceptance/review report only","inspect_operation_request")
+            reject("request_field_invalid","request","boundary, return, ordinary_evidence and optional review_report only","inspect_operation_request")
         fields={**fields,**{key:"EvidencePointer" for key in optional if key in request}}
     if operation=="interrupted":
         if set(request)!={"attempt_id","consent"}:
@@ -130,8 +120,6 @@ def validate_request(operation,request):
         unknown=sorted(set(request)-set(fields)-_OPTIONAL.get(declared,set()))
         if unknown:
             reject("request_field_invalid",unknown[0],"absent: not a declared "+operation+" field","remove_undeclared_request_field")
-        if declared in ("core-commit","core-review-commit"):
-            fields={**fields,**{key:"EvidencePointer" for key in ("context_observation","review_report") if key in request}}
         if operation=="bind" and "revision_decision" in request:
             fields={**fields,"revision_decision":"EvidencePointer"}
     if operation=="core-interrupted" and "retained_disposition" in request:
@@ -190,10 +178,6 @@ def build_request(root,state,operation,source):
     if not isinstance(fields,dict) or not isinstance(refs,dict) or set(fields)&set(refs):
         raise CheckError("request_builder_invalid","Request fields and evidence refs must be disjoint objects")
     request=copy.deepcopy(fields)
-    if operation=="finalize-return" and "acceptance" in refs:
-        raise CheckError("request_builder_invalid","Original indexed acceptance requires retained explicit pointer, not a rehashed alias")
-    if operation=="finalize-return" and "acceptance" in fields and refs:
-        raise CheckError("request_builder_invalid","Indexed reconciliation requires all original evidence pointers, not alias rehashing")
     from knowledge_core import pointer
     for key,ref in refs.items():
         if not isinstance(ref,str) or not ref:

@@ -33,11 +33,7 @@ STAGE_GUIDANCE = {
     "tester_delivery_changed": (
         "reconcile_current_tester_delivery",
         "Report and dependency bytes must match the validated delivery at the publication boundary.",
-        "Retain the exact cycle and claim; reconcile the current delivery and any prepared/committed evidence before considering repair."),
-    "core_finalization_conflict": (
-        "reconcile_finalization_journal",
-        "Prepared journal, original request and state preimage must agree.",
-        "Inspect retained journal and current runtime state; use exact replay or the existing hold/recovery route. Never rewrite a prepared journal."),
+        "Retain the exact cycle and claim; reconcile the current delivery and committed evidence before considering repair."),
     "evidence_unusable": (
         "inspect_immutable_evidence",
         "An exact permitted evidence reference with matching bytes and digest is required.",
@@ -103,15 +99,13 @@ def guidance(finding, outcome=None, *, operation=None, details=None):
         retry_type = "explicit_successor_reapproval"
     elif outcome.get("failure_boundary") == "publication_or_cleanup" or outcome.get("publication_retry_stop"):
         action = outcome.get("action", "reconcile_publication")
-        next_step = "Reconcile the exact state, journal and owner/claim before any retry. Do not assume execution or publication did not occur."
+        next_step = "Reconcile the exact state and owner/claim before any retry. Do not assume execution or publication did not occur."
         retry_type = "hold_and_reconcile"
     elif code == "state_precondition_mismatch":
         next_step = "Reload canonical runtime state and reconcile the original invocation and publication evidence."
         retry_type = "reload_and_reconcile"
     elif code.startswith("request_field_"):
         next_step = "Build a corrected request from explicit values or exact evidence using the existing request builder/preflight."
-    elif code == "core_finalization_conflict":
-        retry_type = "exact_replay_or_hold"
     elif code == "evidence_unusable":
         retry_type = "inspect_retained_evidence"
     return {

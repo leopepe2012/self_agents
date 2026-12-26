@@ -11,7 +11,7 @@ from check_knowledge_targets import (
     strict_json, strict_v6_git_boundary,
 )
 from knowledge_bootstrap import canonical_bytes, verify_default_policy, _temporary, _sync_dir
-from knowledge_core import arm, commit_resolution, context, latest, pointer, closed, approved_scope, claim_dispatch, complete, same_reconciliation
+from knowledge_core import arm, context, latest, pointer, closed, approved_scope, claim_dispatch, complete, same_reconciliation
 from workflow_definition import requires_default, TERMINAL, default_live_enabled, reject_retired_knowledge
 import knowledge_worktree as worktree
 from runtime_state_publication import state_lock, replace_locked, read_expected_state, observe_state_commit
@@ -561,14 +561,12 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         from knowledge_staging_schedule import proposal as amend_schedule
         operations = {
             "amend-staging-schedule": amend_schedule,
-            "finalize-return": lambda r,s,q: finalize_return(r,s,q,expected_sha=expected_sha),
+            "finalize-return": finalize_return,
             "bind": bind_fragment,
             "claim": claim_dispatch,
             "complete": completion_fragment,
             "arm": arm,
-            "commit": commit_resolution,
             "review-arm": lambda r, s, q: arm(r, s, q, review=True),
-            "review-commit": lambda r, s, q: commit_resolution(r, s, q, review=True),
             "no-start": commit_no_start,
             "interrupted": commit_interrupted,
             "record-partial": commit_partial,
@@ -577,9 +575,6 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         if operation=="request-stop":
             from knowledge_recovery import record_stop_fence
             return record_stop_fence(root,state,request,expected=expected_sha)
-        if operation in ("record-indexed-hold","record-finalization-hold"):
-            from knowledge_indexed_hold import record_hold
-            return record_hold(root,state,request,expected=expected_sha,operation=operation)
         if operation=="recover-writer":
             return recover_writer(root,state,request)
         if operation=="recover-parent":
@@ -590,9 +585,6 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         if operation != "claim":
             worktree.require_parent_idle(root, workflow)
         k = state["execution"]["project_knowledge"]
-        if operation not in ("finalize-return","recover-lease"):
-            from knowledge_finalization import require_unprepared
-            require_unprepared(root,state,operation)
         arming = operation in ("arm", "review-arm")
         if arming:
             if k.get("outstanding_boundary") or k.get("expected_review"):
@@ -603,15 +595,10 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             read_expected_state(root,state_ref,expected_sha)
             proposal.update(state_sha256=expected_sha,transition_authorized=False)
             return proposal
-        if proposal.get("outcome") == "already_committed":
-            # Exact replay is a true state-byte no-op, not another publication.
-            read_expected_state(root,state_ref,expected_sha)
-            proposal.update(state_sha256=expected_sha,transition_authorized=False)
-            return proposal
         state["execution"]["project_knowledge"] = proposal["project_knowledge"]
         if operation=="finalize-return":
             state["metadata"]["raw_context"]["agent_outputs"]=proposal["agent_outputs"]
-        if operation in ("review-commit","finalize-return") and "completed_review_cycle" in proposal:
+        if operation=="finalize-return" and "completed_review_cycle" in proposal:
             cycle = proposal["completed_review_cycle"]
             if cycle != state["execution"]["review_cycle"] + 1:
                 reject("Review completion must advance the dispatch cycle exactly once")
@@ -629,7 +616,7 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             if operation=="finalize-return":
                 from knowledge_core import verify_finalization_before_cas
                 verify_finalization_before_cas(root,strict_json(original,state_ref,"activation_integration_invalid"),
-                                               request,proposal,expected_sha)
+                                               request,proposal)
             if operation=="interrupted" and request.get("retained_disposition") is not None:
                 from knowledge_recovery import interrupted
                 fresh=interrupted(root,strict_json(original,state_ref,"activation_integration_invalid"),request)

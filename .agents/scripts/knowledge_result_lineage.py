@@ -88,21 +88,20 @@ COMMITTED_FIELDS={"return":("return","raw_snapshot"),
                   "diagnostic":("ordinary_evidence","ordinary_snapshot")}
 
 
-def nonprotected_journal_projection(root,workflow,boundary,resolution,*,historical=False):
-    from knowledge_core import pointer
-    from knowledge_finalization import CONTRACT_V4, verify_committed
-    if "finalization_journal" not in resolution or "result_candidate" in resolution:
+def normalized_projection(root,workflow,boundary,resolution,*,historical=False):
+    from knowledge_core import normalized_return_projection
+    if "normalized_return" not in resolution:
         return None
-    value=pointer(root,workflow,resolution["finalization_journal"],historical=historical)
-    if value.get("contract")!=CONTRACT_V4:
-        return None
-    return verify_committed(root,workflow,boundary,resolution,historical=historical)["normalized_return"]
+    projection=normalized_return_projection(root,workflow,boundary,resolution,historical=historical)
+    if resolution["normalized_return"]!=projection:
+        reject("Committed normalized return differs from retained ordinary bytes")
+    return projection
 
 
 def committed_pointer(root,workflow,boundary,resolution,field,*,historical=False):
     """Resolve only an exact committed ordinary-evidence pointer, never an arbitrary alias."""
     if "result_candidate" not in resolution:
-        projection=nonprotected_journal_projection(root,workflow,boundary,resolution,historical=historical)
+        projection=normalized_projection(root,workflow,boundary,resolution,historical=historical)
         return projection[COMMITTED_FIELDS[field][1]] if projection is not None else resolution[field]
     record=verify_committed_candidate(root,workflow,boundary,resolution,historical=historical)
     original,snapshot=COMMITTED_FIELDS[field]
@@ -115,11 +114,9 @@ def committed_payload(root,workflow,boundary,resolution,*,historical=False):
     """Versioned committed payload; never reinterpret a legacy raw return."""
     from knowledge_core import pointer
     from check_result_contract import extract_payload
-    if "finalization_journal" in resolution:
-        from knowledge_finalization import verify_committed, CONTRACT_V4
-        journal=verify_committed(root,workflow,boundary,resolution,historical=historical)
-        if journal["contract"]==CONTRACT_V4:
-            return journal["normalized_return"]["envelope"], []
+    projection=normalized_projection(root,workflow,boundary,resolution,historical=historical)
+    if projection is not None:
+        return projection["envelope"], []
     raw=pointer(root,workflow,committed_pointer(root,workflow,boundary,resolution,"return",historical=historical),
                 json=False,historical=historical)
     return extract_payload(raw.decode("utf-8-sig"))
@@ -147,7 +144,7 @@ def committed_evidence_map(root,workflow,records,*,historical):
                 reject("Stage artifact snapshot bytes differ")
             retained[(original["ref"],original["sha256"])]=saved
         if "result_candidate" not in resolution:
-            projection=nonprotected_journal_projection(root,workflow,boundary,resolution,historical=historical)
+            projection=normalized_projection(root,workflow,boundary,resolution,historical=historical)
             if projection is not None:
                 for field,(_,snapshot) in COMMITTED_FIELDS.items():
                     p=resolution[field]

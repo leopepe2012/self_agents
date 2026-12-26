@@ -14,7 +14,7 @@ Keep bounded core work progressing or return an honest BLOCKED outcome without f
 - Claim reserves one attempt with workflow, dispatch, slot, boundary, approval, role, phase, host PID/start and baseline. Only a fresh reservation permits the exact spawn. Admission, actual child start and terminal must agree. The child-session digest is provenance, not authority.
 - Each managed writer attempt gets a linked Git root. Check edits and writes against live attempt, phase, role and approved paths. Implementer owns production, tester tests, reviewer no writes. A nested worker needs a separate `delegated-writer` reservation and unchanged parent bytes on reserved paths. Only a verified completed handback can change the parent workspace; its branch does not advance.
 - Terminal freezes a commit. Validate the whole delta against current role and scope, then integrate the checked OID by target-base CAS or explicitly reject it. Keep unrelated staged, unstaged and untracked paths; block intersecting dirtiness or changed plan bytes. Host worktrees preserve bytes across CRLF and filter settings. Later edits cannot change a frozen tree. Reconcile pending Git effects before further publication.
-- Terminal plus reconciled delta (including no-delta or rejection), or committed [interruption](./core-owner-recovery.md) without delivery, retires launched work. No scope expansion, result acceptance or refund follows. `finalize-return` checks original evidence, actual delta or review readiness and lifecycle. A prepared journal alone grants nothing. Completion audits attempts, controls, approvals, PRE, final TESTING, review and applicable advisor evidence before the terminal transition.
+- Terminal plus reconciled delta (including no-delta or rejection), or committed [interruption](./core-owner-recovery.md) without delivery, retires launched work. No scope expansion, result acceptance or refund follows. Only `finalize-return` accepts a core return, reviews included. It checks original boundary, claim, approval, slot, role, scope, exact child terminal, schema, allowed event, actual delta, compile and gaps, tester evidence, review snapshot and advisor evidence. A valid failure stays a failure. One CAS writes index, receipt, resolution and result, clears claim and boundary and advances the review cycle when applicable. Evidence files alone are not a result. Completion still audits attempts, controls, approvals, PRE, final TESTING, review and applicable advisor evidence.
 - Admission failure is not no-start proof. An observation-bound refusal requires an eligible stage/code and no uncertain claim, native lifecycle or marker. Transition publication re-observes state, history, intent, dispatch records, markers and workspace under the OS state lock and revision CAS; legacy lock files, guard metadata and unpublished arm artifacts are not observation inputs. The blocker must already exist.
 - Every state writer uses the same short-lived OS publication lock with a revision check before writing and again before replacement. Owner death releases it automatically; old state-update and bootstrap lock files stay untouched and inert. Checkout-creation, host, snapshot and advisor-ledger locks are unchanged.
 - User-consented host [`cancel`](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action) is available from every nonterminal state in all four workflows, before bootstrap and from `BLOCKED` included. It bypasses damaged controls/history, not authentication, workflow identity, state readability/writability, the actual decision or CAS. Standalone review gains only inspection, user-decision evidence, lookup and cancellation, not delivery creation or dispatch.
@@ -36,7 +36,7 @@ Keep bounded core work progressing or return an honest BLOCKED outcome without f
 - Existing digest-only workspace pins keep the sparse control membership from their immutable dispatch/correction baseline. Delivery, correction, impact and witness readers use that frontier rather than adding clean controls to old hashes. No retained receipt is rewritten. A zero delta cannot grant cross-instance reuse.
 
 - Historical stage replay requires an exact matching resolution-boundary entry and retained `intent_provenance` before effective-schedule replay. Missing either fails closed with a specific refusal; a valid frontier at index zero is not missing. No prior evidence is rewritten.
-- Amended PRE reservation coverage now includes fixture exercise of actual amendment publication, prepare, arm, claim and commit and the real pending decision; the reconciliation receipt itself remains fixture-supplied. This is source/test coverage, not installed acceptance.
+- Amended PRE reservation coverage includes fixture exercise of actual amendment publication, prepare, arm, claim and finalization and the real pending decision; the reconciliation receipt itself remains fixture-supplied. This is source/test coverage, not installed acceptance.
 
 - Only unprofiled default v6 delivery remains. Python, schema and native admission reject explicit B1–B4, F, S (`flex-v2`) and Harness profile records, pilot enrollment and pinned-v5 records like any unknown profile. There is no migration, fallback, repin, return correction or tester abandonment route.
 - Deploy compatible readers and the publication fence together. Quiesce incompatible writers. Restart OMP at a settled frontier before native reliance on the changed guard.
@@ -97,7 +97,7 @@ Never restore/edit a failed return's bytes as orchestrator. A linked worktree is
 
 Never cache `optional_regular_path` liveness or `closed()` integrity in the membership pass, and never widen the pass to process lifetime or across an operation that stages, commits or edits ignore rules. The pass only batches Git membership; check order, error codes and messages stay contractual, and the next pass must re-query.
 
-Raw read-only result reconciliation runs with the actual armed baseline before indexing; only eligible earlier scheduled IDs outside TESTING may leave pending. Amendments additionally require paired canonical schedule-state ref/hash. Result validation, tester close, indexing, core resolution and commit still follow; pre-index success is not acceptance. See the [orchestrator checklist](../../../.agents/orchestration/ORCHESTRATOR.md#operating-loop).
+Raw read-only result reconciliation runs with the actual armed baseline before finalization; only eligible earlier scheduled IDs outside TESTING may leave pending. Amendments also require paired canonical schedule-state ref/hash. Publish canonical slots, close the tester stage where applicable, then submit `finalize-return` with boundary, raw return, ordinary evidence and the required review report. It creates acceptance itself. Reconciliation success is not acceptance. See the [orchestrator checklist](../../../.agents/orchestration/ORCHESTRATOR.md#operating-loop).
 
 Install compatible readers and writers together. Restart OMP at a settled frontier; do not infer installed acceptance from compile/unit checks. Preserve evidence through drain or quarantine.
 
@@ -106,7 +106,7 @@ Install compatible readers and writers together. Restart OMP at a settled fronti
 - `workflow_definition.py`: raw definition validation that refuses retired profile records, and `phase_kind`. `knowledge_runtime.main` passes the selected root through `phase_kind`; `knowledge_bootstrap._publish` binds checked admission to the locked proposal.
 - `knowledge_inventory.py`: `inventory` supplies the checkout scan to `knowledge_operations._create_workflow` and the external writer guard.
 - `knowledge_operations.py` and `knowledge_snapshot.py`: host operations, attempt history, approval publication, linked roots and CAS integration.
-- `knowledge_worktree.py`, `knowledge_bootstrap.py`, `knowledge_indexed_hold.py`: workflow markers, bootstrap and indexed holds.
+- `knowledge_worktree.py`, `knowledge_bootstrap.py`: workflow markers and bootstrap.
 - `runtime_state_publication.py`: shared OS state lock and revision-checked replacement.
 - `knowledge_core.py`, `knowledge_recovery.py`, `knowledge_transition.py`, `knowledge_transition_history.py`: retry, refusal, settlement and historical validation.
 - `knowledge_projection.py`: publication log and fold, `effective_works`, `corrected_records`, `transition_seqs`; `knowledge_core.effective_work` and `reopened_work` supply the verified facts.
@@ -115,7 +115,7 @@ Install compatible readers and writers together. Restart OMP at a settled fronti
 - `knowledge-scope-guard.mjs`: external writer `TARGETS:` declarations, batch admission, child pinning and checkout conflicts.
 - `tester_stage.py`: tester open/close and cycle-token validation.
 - `knowledge_lifecycle.py`: admission, start, terminal and veto verification.
-- `knowledge_finalization.py`, `knowledge_candidate_validation.py`: committed-journal verification and live/terminal retirement readers.
+- `knowledge_core.py`: `finalize_return` and retained normalization; `knowledge_activation.py`: publication under CAS; `knowledge_result_lineage.py`: committed return readers; `knowledge_candidate_validation.py`: live/terminal retirement validation.
 - `check_knowledge_targets.py`: `evidence_membership_pass` and `ignored_runtime_ref` own the bounded membership rule; its pass scopes are entered by `runtime_state_publication.observe_state_commit`, `knowledge_candidate_validation.candidate_errors` and `knowledge_core.closed`.
 - `knowledge_staging_schedule.py`: exact-approved proposal, append-only chain and effective schedule; `knowledge_request_validation.py` and `knowledge_activation.py` route the preflight/CAS operation.
 - Units: `knowledge_execution_units.py` (`projection`, `handover_hops`, `unit_edits`, `require_supported_execution`, `aggregate`), `knowledge_staging_schedule.py` (`check_unit_frontier`, `require_writer_frontier`), `knowledge_core.py` (`check_dispatch_schedule`, settlement), `knowledge_recovery.py` (unit slot and edit replay); tests in `test_knowledge_core.py`.
@@ -130,6 +130,8 @@ Installed acceptance, restart and profile activation are separate work. R0 is st
 Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/commit/3d12569c9918861fec68c4692475c36cda099a18): static review of changes to the indexed sources since the previous substantive document commit; no installed acceptance, test pass or release approval is inferred.
 
 ## Change history
+
+- [Single-path return acceptance, review persistence and retained evidence checks](../../plans/2026-12-26-guard-simplification-s2/).
 
 - [OS state locking and cancellation without control settlement](../../plans/2026-12-26-guard-simplification-s2/).
 

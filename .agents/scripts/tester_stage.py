@@ -263,12 +263,6 @@ def commit_candidate(staged: Path, state_path: Path, expected_sha: str, *, befor
         elif requires_default(json.loads(state_path.read_bytes())):
             return [_HOST_REQUIRED]
         with state_lock(state_path, expected_sha):
-            if operation:
-                from knowledge_finalization import require_unprepared
-                from check_knowledge_targets import strict_json
-                current=strict_json(state_path.read_bytes(), str(state_path), "tester_stage_invalid")
-                root=state_path.parents[3]
-                require_unprepared(root,current,"tester stage publication")
             if before_replace is not None:
                 before_replace()
             replace_locked(staged, state_path, expected_sha)
@@ -1012,8 +1006,8 @@ def preseal_parent(root, state, expected_state_sha256, phase):
             "claim": claim, "lifecycle": lifecycle, "plan_ref": plan_ref, "plan": plan, "token": token}
 
 
-def retain_preseal_originals(root, state, parent, pairs, expected_state_sha256):
-    """Retain exact original bytes, recheck the state bytes, and route to the indexed return or a hold."""
+def retain_preseal_originals(root, parent, pairs, expected_state_sha256):
+    """Retain exact original bytes and recheck the revision for a non-authorizing PRE hold."""
     from check_knowledge_targets import digest_bytes, evidence_bytes
     from knowledge_artifact_history import retain_bytes
     from knowledge_core import pointer
@@ -1025,12 +1019,8 @@ def retain_preseal_originals(root, state, parent, pairs, expected_state_sha256):
             _preseal_uncertain("PRE original changed before retention")
         originals.append({"original": original, "snapshot": retain_bytes(root, workflow, data)})
     evidence_bytes(root, parent["state_ref"], expected_state_sha256)
-    outputs = state.get("metadata", {}).get("raw_context", {}).get("agent_outputs", [])
-    if not isinstance(outputs, list):
-        _preseal_uncertain("PRE result index unavailable")
     boundary = parent["boundary"]
-    indexed = any(isinstance(row, dict) and row.get("dispatch_id") == boundary["dispatch_id"] for row in outputs)
-    return {"action": "reconcile_indexed_return" if indexed else "hold_unprofiled_preseal",
+    return {"action": "hold_unprofiled_preseal",
             "workflow_id": workflow, "boundary": parent["active"], "claim": parent["claim"],
             "dispatch": boundary["dispatch"], "dispatch_id": boundary["dispatch_id"], "cycle_token": parent["token"],
             "native_lifecycle": parent["lifecycle"], "originals": originals,
@@ -1068,7 +1058,7 @@ def retain_preseal_evidence(root, state, report, raw, expected_state_sha256):
             or manifest.get("verification_plan_ref") != plan.get("verification_plan_ref")
             or manifest.get("source_snapshot_ref") != plan.get("source_snapshot_ref")):
         _preseal_uncertain("PRE manifest identity differs from current plan")
-    return retain_preseal_originals(root, state, parent, ((report_ref, raw), (manifest_ref, manifest_raw)),
+    return retain_preseal_originals(root, parent, ((report_ref, raw), (manifest_ref, manifest_raw)),
                                     expected_state_sha256)
 
 
