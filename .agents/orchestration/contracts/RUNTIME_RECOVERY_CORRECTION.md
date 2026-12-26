@@ -98,7 +98,7 @@ A `terminal` attempt with a valid return and a reconciled snapshot is an ordinar
 
 Physical history is immutable. Replay verifies each record's provenance at its original time, except quarantined payloads. The projection folds that history in CAS order. Each publication has a per-workflow monotonic `publication_seq`, and the facts written by one CAS form one atomic group, ordered by request position.
 
-It yields effective heads, occurrences, consumed attempts, budgets, debt, fences, resource conflicts, the stale set, `cancel_plan` and the permitted maintenance. Admission, transition, PRE aggregation, completion, `inspect`, inventory and the scope guard all read it. Evidence sealed outside a publication binds to the first publication that recognizes it. Each later reference is a use.
+It yields effective heads, occurrences, consumed attempts, budgets, debt, fences, the stale set, `cancel_plan` and the permitted maintenance. Managed admission, transition, PRE aggregation, completion and `inspect` read it. Evidence sealed outside a publication binds to the first publication that recognizes it. Each later reference is a use.
 
 ## Successor correction
 
@@ -143,7 +143,6 @@ Conflict or drift before the Git CAS refuses without effect. The user then appro
 - Known limits:
   - Other publication groups are not compared, although they help decide what a correction withdraws.
   - A `cancel` over an unreadable postimage makes the log it commits the new reference.
-  - The inventory, which admits external writers, reads settlements without this check.
   - Recording a `happened` revert during `cancel` reads the live log and can fail on an unreadable fact.
 
 **Rewind**
@@ -179,13 +178,13 @@ Conflict or drift before the Git CAS refuses without effect. The user then appro
 
 When a marker proves that a pending effect happened but the host died before the state CAS, record the receipt for the actual effect (integrated, reverted, plan committed) at the marker's OID and never run Git again. If checkout, index or target files differ from the postimage, add a `checkout_drift` diagnostic with paths and fence those paths. Never overwrite newer changes or auto-approve a publication proposal.
 
-An integrated effect without accepted delivery becomes debt that stays with the CANCELLED workflow. It is reported to the user and blocks [external writers](#inventory-and-grants) until settled. Cancel then proceeds normally.
+An integrated effect without accepted delivery becomes debt that stays with the CANCELLED workflow. Report it to the user. Cancel then proceeds normally.
 
 ### Writer fences
 
-- Retiring an attempt fences what its writer could write when the writer has not passed the [interruption procedure](#interrupted-work-and-retained-evidence), or with `checkout_drift`. The fence covers allowed paths, worktree, `knowledge-attempt/*` branch, delegated-writer paths and drifted paths. Host-only target refs are checked against fenced paths under exclusion before each Git publication.
+- Retiring an attempt fences what its writer could write when the writer has not passed the [interruption procedure](#interrupted-work-and-retained-evidence), or with `checkout_drift`. The fence covers allowed paths, worktree, `knowledge-attempt/*` branch, delegated-writer paths and drifted paths.
 - Each fence records its cause, `writer_alive_or_unknown` or `checkout_drift`, and each cause has its own release obligation.
-- A fence blocks admission, grants and host publication of every workflow whose requested resources intersect it. Main is never blocked; `inspect` and the main hook warn when main writes a fenced path.
+- `inspect` reports unreleased fences. A writer fence on the affected paths prevents that workflow from [settling an uncertain effect](#uncertain-effects).
 
 ### Races
 
@@ -199,17 +198,15 @@ CAS under publication exclusion decides:
 
 ### Inventory and grants
 
-RUNTIME owns the [classification](./RUNTIME_CONTRACT.md#inventory-classification-and-admission) of remaining live controls. It also states what they and open integration debt block for managed claims and external writers.
-
-A terminal workflow stays unsettled until [terminal maintenance](#terminal-maintenance) settles every such control and debt.
+RUNTIME defines [checkout admission](./RUNTIME_CONTRACT.md#inventory-classification-and-admission) by `current_state`. Terminal debt and fences remain [maintenance obligations](#terminal-maintenance), not barriers to external writers or another workflow. A settled inventory row does not prove the writer stopped.
 
 ### Terminal maintenance
 
 A terminal workflow allows only maintenance, never business actions: `recover-lock` (including bootstrap), replay of retirement cleanup, recording a pending effect, `settle-uncertain-effect`, `release-fence`, and receipt-specific `accept-as-is`. `revert` and `invalidate` are refused after terminal.
 
-`accept-as-is` is the only successor after terminal. It needs open debt on the receipt (including `uncertain`), no linked accepted delivery, prior advisory and a separate user decision bound to that receipt. It moves the receipt to `kept_as_is` on the checked baseline under CAS and exclusion, without delivery, staleness, rewind, Git or reopened business actions. Until every open debt of a terminal workflow is settled this way, it keeps blocking [external writers](#inventory-and-grants).
+`accept-as-is` is the only successor after terminal. It needs open debt on the receipt (including `uncertain`), no linked accepted delivery, prior advisory and a separate user decision bound to that receipt. It moves the receipt to `kept_as_is` on the checked baseline under workflow CAS, without delivery, staleness, rewind, Git or reopened business actions.
 
-`release-fence` settles one cause. A resource is free only when every obligation on it is settled.
+`release-fence` settles one cause. Other obligations on the same paths remain open.
 
 | Cause | Release condition |
 |---|---|
@@ -223,7 +220,7 @@ A settled stop fence and an unreleased writer fence can coexist; the projection 
 `settle-uncertain-effect` applies to a pending integrate, revert or plan publication that can be proven neither to have happened nor not (for example a damaged marker or moved ref) while reservation, target ref and paths are known.
 
 1. It requires the publisher host to have exited (PID and start time), every `writer_alive_or_unknown` obligation on those paths settled, and a user decision.
-2. Under CAS and exclusion the user confirms the current baseline on the checked ref and paths, recording ref OID, per-path hashes and `user_decision_ref`. The reservation becomes immutable `settled_uncertain`, keeping its history. It assumes no outcome, creates no delivery, runs no Git and releases no other fence obligation.
+2. Under the workflow state lock the host checks the user-confirmed baseline on the ref and paths, recording ref OID, per-path hashes and `user_decision_ref`. The CAS makes the reservation immutable as `settled_uncertain`, keeping its history. It assumes no outcome, creates no delivery, runs no Git and releases no other fence obligation.
 3. A related integrate/revert receipt becomes `uncertain`. Its debt closes only by a later user-chosen settlement (any settlement before terminal, only `accept-as-is` after).
 4. If target ref or paths are unknown, essential control is lost and these actions cannot recover it. Report `unsupported_live_control` for operator quarantine. Never silently treat the effect as not having happened.
 
@@ -410,7 +407,7 @@ Different or unverifiable domains (for example WSL and Windows sharing a checkou
    - It brings no integration, ordinary success, no-start, refund, stage transition or automatic retry. No stage, scope or retry permission is implied.
    - Late callbacks remain evidence on that original attempt. If a terminal won the race, reconcile normally.
    - If cleanup was interrupted, inspect `interruption_cleanup_pending`. Exact replay or replacement admission can finish matching retirement. Changed markers stay held.
-5. **Replace.** A replacement is a new attempt in the same occurrence and needs ordinary [admission](./RUNTIME_CONTRACT.md#attempt-accounting-and-admission): remaining budget, approval, schedule, no stop and no conflicting fence or debt. Arm and claim it with a new dispatch, attempt and workspace; never reuse a reservation. After valid replacement delivery the retired attempt is not outstanding. All independent transition and review gates still apply.
+5. **Replace.** A replacement is a new attempt in the same occurrence and needs ordinary [admission](./RUNTIME_CONTRACT.md#attempt-accounting-and-admission). It requires remaining budget, approval, an effective schedule, no durable stop fence, no pending Git effect requiring reconciliation and no blocking integration debt. Arm and claim it with a new dispatch, attempt and workspace; never reuse a reservation. After valid replacement delivery the retired attempt is not outstanding. All independent transition and review gates still apply.
 
 ### Publication and marker repair
 

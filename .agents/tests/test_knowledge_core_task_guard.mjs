@@ -2203,7 +2203,7 @@ test('CR-001: a live workflow of any state refuses declared writers before spawn
     { name: 'approval-waiting', state: 'PLAN_REVIEW', agent: 'main', previous: 'QUICK_PLANNING',
       status: 'running', approvalRequired: true, approvalStatus: 'pending' },
   ];
-  const conflict = /settle every workflow|incomplete workflow inventory|workflow conflict/;
+  const conflict = /workflow conflict/;
   for (const variant of variants) {
     const f = p2v016Root(t);
     const guard = f.guard();
@@ -2236,51 +2236,6 @@ test('CR-001: a live workflow of any state refuses declared writers before spawn
     expectScopeBlock(p2v016Write(guard, child, 'src/c.py', 'edit'), conflict, variant.name + ' at write');
   }
 });
-
-test('CR-001: a workflow in a linked worktree and an incomplete inventory refuse declared writers', async t => {
-  {
-    const f = p2v016Root(t);
-    const guard = f.guard();
-    const wf = scopeWorkflow(f, { id: 'wf-linked', state: 'IMPLEMENTATION', agent: 'implementer' });
-    const linked = path.join(f.base, 'linked');
-    execFileSync('git', ['worktree', 'add', '--detach', linked], { cwd: f.root,
-      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    const linkedRuntime = path.join(linked, '.agents/orchestration/runtime');
-    fs.mkdirSync(linkedRuntime, { recursive: true });
-    fs.copyFileSync(path.join(f.root, wf.ref), path.join(linkedRuntime, 'wf-linked.json'));
-    // Only the other checkout holds the live workflow: this checkout's batch is still refused.
-    fs.rmSync(path.join(f.root, wf.ref));
-    const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/a.py'))]);
-    p2v016Refused(f, guard, d, 'workflow only in a linked root', { item: null, reason: /settle every workflow|workflow conflict|incomplete workflow inventory/ });
-  }
-  {
-    const f = p2v016Root(t);
-    const guard = f.guard();
-    const runtimeDir = path.join(f.root, '.agents/orchestration/runtime');
-    fs.mkdirSync(runtimeDir, { recursive: true });
-    const incomplete = /incomplete workflow inventory|settle every workflow|cannot inventory/;
-    fs.writeFileSync(path.join(runtimeDir, 'stray.txt'), 'incomplete\n');
-    const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/a.py'))]);
-    p2v016Refused(f, guard, d, 'incomplete inventory before the batch', { item: null, reason: incomplete });
-    fs.rmSync(path.join(runtimeDir, 'stray.txt'));
-
-    const admitted = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/b.py'))]);
-    p2v016Admitted(admitted, 'inventory is complete again');
-    const child = await p2v016Start(f, guard, admitted, 0, 'incomplete-child');
-    fs.writeFileSync(path.join(runtimeDir, 'stray.txt'), 'incomplete\n');
-    expectScopeBlock(p2v016Write(guard, child, 'src/b.py', 'edit'), incomplete, 'incomplete inventory at write');
-  }
-});
-
-function coordinationInventory(root) {
-  const output = execFileSync(g1Python, ['-B',
-    path.join(REPO_ROOT, '.agents/scripts/knowledge_runtime.py'), '--inventory', '--root', root],
-  { cwd: root, encoding: 'utf8', timeout: 120000, maxBuffer: 1 << 28 });
-  const report = JSON.parse(output.trim().split('\n').at(-1));
-  assert.equal(report.complete, true, 'real inventory must be complete: ' + JSON.stringify(report));
-  return report;
-}
-
 
 async function withSpawnSync(handler, run) {
   const original = cp.spawnSync;
@@ -2475,81 +2430,6 @@ test('CR-015: scoped reads do not start inventory or mutation scans', async t =>
   } finally {
     cp.spawnSync = original;
     syncBuiltinESMExports();
-  }
-});
-
-test('CR-012: active standalone nested support refuses declared writers until finished', async t => {
-  const files = { ...p2v016Files(), 'evidence/baseline.json': '{"baseline":true}\n' };
-  const f = scopeRoot(t, { files });
-  const guard = f.guard();
-  const pkg = '.agents/plans/pkg-a';
-  const wf = scopeWorkflow(f, { id: 'wf-control', state: 'QUICK_PLANNING', agent: 'planner',
-    previous: 'QUICK_ANALYSIS', artifacts: { spec: pkg + '/spec.md', implementation_plan: pkg + '/implementation-plan.md',
-      tasks: pkg + '/tasks.md', verification_plan: pkg + '/verification-plan.md' } });
-  const planner = { kind: 'sub', name: 'planner', id: 'planner-control', depth: 1 };
-  const name = 'nd-live';
-  const envelope = { protocol: 'nested-delegation/v1', delegation_id: name,
-    parent: { id: planner.id, role: planner.name }, child: { role: 'explorer' },
-    source: { kind: 'request', reference: 'standalone support allocation' },
-    context: { repository_root: '.', requirements: ['Bounded repository inspection'], artifact_refs: [] },
-    mutation_boundary: { ownership: 'workspace_write', write_intent: 'support_artifacts', baseline_required: true,
-      workspace_baseline_ref: 'evidence/baseline.json',
-      allowed_paths: ['.agents/orchestration/runtime/nested-support/' + name] },
-    handoff: { context_preflight: true, evidence_refs: true } };
-  const item = { name, agent: 'explorer', solutionSpace: 'Bounded repository inspection and exact evidence',
-    task: ['Assignment', 'References', 'Scope and constraints', 'Completion and verification', 'Handoff',
-      ENVELOPE_BEGIN, JSON.stringify(envelope), ENVELOPE_END].join('\n') };
-  const ng = nestedGuardHarness();
-  const parentCtx = { cwd: f.root, agent: planner };
-  const callId = 'cr012-support-call';
-  assert.equal(ng.toolCall({ toolName: 'task', toolCallId: callId,
-    input: { context: 'shared support context', tasks: [item] } }, parentCtx), undefined);
-  const spawn = await ng.beforeSpawn({ agent: 'explorer', invocationKind: 'task',
-    spawnKey: nestedChildId(planner.id, name), parentToolCallId: callId, itemIndex: 0 }, parentCtx);
-  assert.equal(spawn, undefined, JSON.stringify(spawn));
-  const recordFile = path.join(f.root, '.agents/orchestration/runtime/nested-support', name + '.delegation.json');
-  assert.equal(JSON.parse(fs.readFileSync(recordFile, 'utf8')).status, 'active');
-  // Real inventory reports the live standalone control on the checkout.
-  const live = coordinationInventory(f.root);
-  assert.equal(live.unsettled, true);
-  assert.equal(live.controls.length, 1, JSON.stringify(live.controls));
-  assert.equal(live.controls[0].delegation_id, name);
-  assert.equal(live.controls[0].reason, 'nested_support_active');
-  const activeBatch = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/app.py'))]);
-  p2v016Refused(f, guard, activeBatch, 'writer while nested support is active',
-    { item: null, reason: /workflow conflict: active checkout-level controls/ });
-  await ng.lifecycle({ id: nestedChildId(planner.id, name), parentToolCallId: callId, status: 'completed' });
-  assert.equal(JSON.parse(fs.readFileSync(recordFile, 'utf8')).status, 'finished');
-  const settled = coordinationInventory(f.root);
-  assert.deepEqual(settled.controls, []);
-  // The planning workflow itself still blocks writers; settling it admits them.
-  const liveWorkflow = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/app.py'))]);
-  p2v016Refused(f, guard, liveWorkflow, 'writer beside a live planning workflow', { item: null, reason: /settle every workflow/ });
-  fs.rmSync(path.join(f.root, wf.ref));
-  const admitted = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/app.py'))]);
-  p2v016Admitted(admitted, 'writer after everything settled');
-});
-
-test('CR-012: inventory without an array controls field refuses declared writers', async t => {
-  const f = p2v016Root(t);
-  const guard = f.guard();
-  const baseReport = coordinationInventory(f.root);
-  assert.equal(Array.isArray(baseReport.controls), true);
-  const variants = [
-    ['missing', report => { const copy = { ...report }; delete copy.controls; return copy; }],
-    ['object', report => ({ ...report, controls: {} })],
-    ['string', report => ({ ...report, controls: 'none' })],
-    ['null', report => ({ ...report, controls: null })],
-  ];
-  for (const [label, mutate] of variants) {
-    const payload = JSON.stringify(mutate(baseReport));
-    await withSpawnSync((command, args) => {
-      if (pythonInventory(command, args))
-        return { error: undefined, status: 0, signal: null, stdout: payload, stderr: '' };
-    }, async () => {
-      const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/a.py'))]);
-      p2v016Refused(f, guard, d, `${label} controls`, { item: null, reason: /incomplete workflow inventory/ });
-    });
   }
 });
 
@@ -2757,7 +2637,6 @@ function p2v011Admitted() {
     P2V011_REQUEST, '--preflight-operation amend-staging-schedule', `--expected-state-sha256 ${P2V011_SHA}`);
   return forms;
 }
-// A child root keeps no runtime files: a placeholder state would make the workflow inventory incomplete.
 function p2v011Seed(f, { runtime = true } = {}) {
   const files = {};
   if (runtime) files[P2V011_STATE] = '{}\n';
@@ -3348,9 +3227,7 @@ async function p2v016Registered() {
   return names;
 }
 
-// TASK-011 / design §6.5(1), §9.1 item 4: the planning admission of the single
-// unsettled workflow keeps the phase 1 rule. The inventory has no workflow-id
-// selector; the host infers the one unsettled owner that reports planner_permitted.
+// S1: a planner writes only the plan files its TARGETS line declares, whatever the live workflow records.
 const P2_PLAN_PKG = '.agents/plans/demo';
 const P2_PLAN_SLOTS = ['spec', 'implementation_plan', 'tasks', 'verification_plan'];
 const p2PlanSlotRefs = (pkg = P2_PLAN_PKG, slots = P2_PLAN_SLOTS) => Object.fromEntries(slots.map(slot =>
@@ -3360,9 +3237,8 @@ function p2PlanWorkflow(f, options = {}) {
     ...options });
 }
 const p2PlanSpec = f => fs.readFileSync(path.join(f.root, `${P2_PLAN_PKG}/spec.md`), 'utf8');
-const P2_PLAN_WINDOW = /workflow|plann|settle|slot|package|plan/i;
 
-test('p2-v016: a planner TARGETS batch matching the live workflow slot refs is admitted and writes its declared plan files', async t => {
+test('p2-v016: a planner TARGETS batch beside a live workflow is admitted and writes its declared plan files', async t => {
   const f = p2v016Root(t);
   const guard = f.guard();
   const refs = p2PlanSlotRefs();
@@ -3372,7 +3248,7 @@ test('p2-v016: a planner TARGETS batch matching the live workflow slot refs is a
     p2v016Task('code_reviewer', null),
     p2v016Task('planner', p2v016Line(refs.spec, refs.tasks)),
   ]);
-  p2v016Admitted(d, 'planner batch inside the planning window of the one unsettled workflow');
+  p2v016Admitted(d, 'planner batch beside the one live workflow');
   await p2v016Start(f, guard, d, 0, 'p2v016-plan-reader');
   const planner = await p2v016Start(f, guard, d, 1, 'p2v016-planner-window');
   p2v016Open(p2v016Write(guard, planner, refs.spec), 'planner declared spec slot');
@@ -3383,17 +3259,17 @@ test('p2-v016: a planner TARGETS batch matching the live workflow slot refs is a
   assert.equal(p2PlanSpec(f), before);
 });
 
-test('p2-v016: a planner batch is admitted while the workflow names no plan slot yet', async t => {
+test('p2-v016: a planner batch is admitted while the workflow records no plan file yet', async t => {
   const f = p2v016Root(t);
   const guard = f.guard();
   p2PlanWorkflow(f);
   const d = await p2v016Dispatch(f, guard, [p2v016Task('planner', p2v016Line(`${P2_PLAN_PKG}/spec.md`))]);
-  p2v016Admitted(d, 'planner batch before any slot is named');
+  p2v016Admitted(d, 'planner batch before any plan file is recorded');
   const planner = await p2v016Start(f, guard, d, 0, 'p2v016-planner-fresh');
   p2v016Open(p2v016Write(guard, planner, `${P2_PLAN_PKG}/spec.md`), 'planner declared spec');
 });
 
-test('p2-v016: an implementer writer is refused inside the planning window, with the planner item', async t => {
+test('p2-v016: an implementer writer is refused beside a live workflow, with the planner item', async t => {
   const f = p2v016Root(t);
   const guard = f.guard();
   const refs = p2PlanSlotRefs();
@@ -3403,86 +3279,67 @@ test('p2-v016: an implementer writer is refused inside the planning window, with
     p2v016Task('planner', p2v016Line(refs.spec)),
     p2v016Task('implementer', p2v016Line('src/a.py')),
   ]);
-  p2v016Refused(f, guard, d, 'implementer beside a planner in the planning window', { item: null, reason: /workflow|settle|planner|writer/i });
+  p2v016Refused(f, guard, d, 'implementer beside a planner', { item: null, reason: /workflow conflict/ });
   assert.equal(p2PlanSpec(f), before);
   assert.equal(fs.readFileSync(path.join(f.root, 'src/a.py'), 'utf8'), 'a = 1\n');
 });
 
-test('p2-v016: a planner batch is refused when the workflow is not in a planner state', async t => {
+test('S1: linked workflow', async t => {
   const f = p2v016Root(t);
   const guard = f.guard();
-  const refs = p2PlanSlotRefs();
-  scopeWorkflow(f, { id: 'wf-p2-plan', state: 'IMPLEMENTATION', agent: 'implementer', artifacts: { spec: refs.spec } });
-  const d = await p2v016Dispatch(f, guard, [p2v016Task('planner', p2v016Line(refs.spec))]);
-  p2v016Refused(f, guard, d, 'planner while planner_permitted is false', { item: null, reason: P2_PLAN_WINDOW });
-  assert.equal(p2PlanSpec(f), '# demo spec\n');
+  const wf = scopeWorkflow(f, { id: 'wf-linked', state: 'IMPLEMENTATION', agent: 'implementer' });
+  const linked = path.join(f.base, 'linked');
+  execFileSync('git', ['worktree', 'add', '--detach', linked], { cwd: f.root,
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const linkedRuntime = path.join(linked, '.agents/orchestration/runtime');
+  fs.mkdirSync(linkedRuntime, { recursive: true });
+  fs.copyFileSync(path.join(f.root, wf.ref), path.join(linkedRuntime, 'wf-linked.json'));
+  // Only the other checkout holds the running workflow.
+  fs.rmSync(path.join(f.root, wf.ref));
+  const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/a.py'))]);
+  p2v016Admitted(d, 'implementer beside a workflow of another checkout');
+  const child = await p2v016Start(f, guard, d, 0, 's1-linked-child');
+  p2v016Open(p2v016Write(guard, child, 'src/a.py', 'edit'), 'declared file beside a workflow of another checkout');
 });
 
-test('p2-v016: a planner batch is refused when the declared slot file differs from the workflow slot ref', async t => {
+test('S1: unreadable state', async t => {
   const f = p2v016Root(t);
   const guard = f.guard();
-  const refs = p2PlanSlotRefs();
-  p2PlanWorkflow(f, { artifacts: { spec: refs.spec } });
-  for (const [label, target] of [['another package', '.agents/plans/other/spec.md'], ['a nested directory', `${P2_PLAN_PKG}/nested/spec.md`]]) {
-    const d = await p2v016Dispatch(f, guard, [p2v016Task('planner', p2v016Line(target))]);
-    p2v016Refused(f, guard, d, `spec slot declared in ${label}`, { item: null, reason: P2_PLAN_WINDOW });
-  }
-  assert.equal(p2PlanSpec(f), '# demo spec\n');
+  const runtimeDir = path.join(f.root, '.agents/orchestration/runtime');
+  fs.mkdirSync(runtimeDir, { recursive: true });
+  fs.writeFileSync(path.join(runtimeDir, 'wf-broken.json'), '{"current_state": "IMPLEM');
+  const original = console.warn;
+  const warnings = [];
+  console.warn = (...args) => warnings.push(args.join(' '));
+  let child;
+  try {
+    const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/a.py'))]);
+    p2v016Admitted(d, 'implementer beside an unreadable state file');
+    assert.ok(warnings.some(text => text.includes('wf-broken.json')), 'spawn warning names the file: ' + warnings);
+    child = await p2v016Start(f, guard, d, 0, 's1-unreadable-child');
+    warnings.length = 0;
+    p2v016Open(p2v016Write(guard, child, 'src/a.py', 'edit'), 'declared file beside an unreadable state file');
+    assert.ok(warnings.some(text => text.includes('wf-broken.json')), 'write warning names the file: ' + warnings);
+  } finally { console.warn = original; }
+  // A readable running state beside the broken one refuses the next write.
+  scopeWorkflow(f, { id: 'wf-live', state: 'IMPLEMENTATION', agent: 'implementer' });
+  expectScopeBlock(p2v016Write(guard, child, 'src/a.py', 'edit'), /workflow conflict/, 'write beside a readable running state');
 });
 
-test('p2-v016: a planner batch spread over two packages is refused', async t => {
-  const f = p2v016Root(t);
+test('S1: planner', async t => {
+  const f = scopeRoot(t, { files: { ...p2v016Files(), '.agents/plans/other/spec.md': '# other spec\n' } });
   const guard = f.guard();
-  p2PlanWorkflow(f);
-  for (const [label, tasks] of [
-    ['one item', [p2v016Task('planner', p2v016Line(`${P2_PLAN_PKG}/spec.md`, '.agents/plans/other/tasks.md'))]],
-    ['two items', [p2v016Task('planner', p2v016Line(`${P2_PLAN_PKG}/spec.md`)),
-      p2v016Task('planner', p2v016Line('.agents/plans/other/tasks.md'))]],
-  ]) {
-    const d = await p2v016Dispatch(f, guard, tasks);
-    p2v016Refused(f, guard, d, `planner targets over two packages (${label})`, { item: null, reason: P2_PLAN_WINDOW });
-  }
-  assert.equal(p2PlanSpec(f), '# demo spec\n');
-});
-
-test('p2-v016: a planner batch is refused beside a second unsettled workflow', async t => {
-  const f = p2v016Root(t);
-  const guard = f.guard();
-  const refs = p2PlanSlotRefs();
-  p2PlanWorkflow(f, { artifacts: { spec: refs.spec } });
-  p2PlanWorkflow(f, { id: 'wf-p2-plan-second' });
-  const d = await p2v016Dispatch(f, guard, [p2v016Task('planner', p2v016Line(refs.spec))]);
-  p2v016Refused(f, guard, d, 'planner with two unsettled workflows', { item: null, reason: P2_PLAN_WINDOW });
-  assert.equal(p2PlanSpec(f), '# demo spec\n');
-});
-
-test('p2-v016: a planner batch is refused while the workflow carries a live control', async t => {
-  const f = p2v016Root(t);
-  const guard = f.guard();
-  const refs = p2PlanSlotRefs();
-  p2PlanWorkflow(f, { artifacts: { spec: refs.spec } });
-  f.write('.agents/orchestration/runtime/wf-p2-plan-evidence/core-parent-live.json', '{}\n');
-  const d = await p2v016Dispatch(f, guard, [p2v016Task('planner', p2v016Line(refs.spec))]);
-  p2v016Refused(f, guard, d, 'planner with a live workflow control', { item: null, reason: P2_PLAN_WINDOW });
-  assert.equal(p2PlanSpec(f), '# demo spec\n');
-});
-
-test('p2-v016: a bound planner is refused on its next write once the workflow leaves the planning window', async t => {
-  const f = p2v016Root(t);
-  const guard = f.guard();
-  const refs = p2PlanSlotRefs();
-  p2PlanWorkflow(f, { artifacts: { spec: refs.spec, tasks: refs.tasks } });
-  const d = await p2v016Dispatch(f, guard, [p2v016Task('planner', p2v016Line(refs.spec, refs.tasks))]);
-  p2v016Admitted(d, 'planner batch inside the planning window');
-  const planner = await p2v016Start(f, guard, d, 0, 'p2v016-planner-leaves');
-  p2v016Open(p2v016Write(guard, planner, refs.spec), 'planner write inside the window');
-  scopeWorkflow(f, { id: 'wf-p2-plan', state: 'IMPLEMENTATION', agent: 'implementer',
-    artifacts: { spec: refs.spec, tasks: refs.tasks } });
-  expectScopeBlock(p2v016Write(guard, planner, refs.spec), P2_PLAN_WINDOW, 'planner write after the window closed');
-  // The first refused write revokes the bound planner row, so the second target is refused either by the
-  // window reason (row still live) or by the generic revoked-row reason (read-only agent / declared writer).
-  expectScopeBlock(p2v016Write(guard, planner, refs.tasks, 'edit'), /read-only agent|declared writer|workflow|plann|settle|slot|package|plan/i, 'planner second target after the window closed');
-  assert.equal(p2PlanSpec(f), '# demo spec\n');
+  const declared = ['.agents/plans/demo/spec.md', '.agents/plans/other/spec.md'];
+  scopeWorkflow(f, { id: 'wf-s1-plan', state: 'IMPLEMENTATION', agent: 'implementer',
+    artifacts: { spec: '.agents/plans/third/spec.md' } });
+  const d = await p2v016Dispatch(f, guard, [p2v016Task('planner', p2v016Line(...declared))]);
+  p2v016Admitted(d, 'planner over two plan directories beside a live workflow');
+  const planner = await p2v016Start(f, guard, d, 0, 's1-planner');
+  for (const ref of declared) p2v016Open(p2v016Write(guard, planner, ref), 'planner declared ' + ref);
+  scopeWorkflow(f, { id: 'wf-s1-plan', state: 'TESTING', agent: 'tester', previous: 'IMPLEMENTATION' });
+  for (const ref of declared) p2v016Open(p2v016Write(guard, planner, ref), 'planner after a phase change ' + ref);
+  expectScopeBlock(p2v016Write(guard, planner, '.agents/plans/demo/tasks.md'), null, 'planner undeclared plan file');
+  expectScopeBlock(p2v016Write(guard, planner, 'src/a.py'), null, 'planner production file');
 });
 
 const p2v017Commands = [

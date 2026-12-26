@@ -115,10 +115,10 @@ The user's explicit execution request authorizes only the exact bounded `DIRECT`
 
 If the user requested only analysis, review, planning, or a proposed diff, do not treat that request as mutation approval.
 
-Before a DIRECT write or test run, check `python .agents/scripts/knowledge_runtime.py --inventory --root <checkout>`.
-An incomplete inventory or **any unsettled v6 workflow across linked worktrees** blocks the whole checkout, even if idle, blocked or awaiting approval. Inspect the listed reasons and reconcile managed work first; do not dispatch an undeclared writer.
+Before a DIRECT write or test run, check `python -B .agents/scripts/knowledge_inventory.py --inventory --root <checkout>`.
+Only this checkout counts. If `unsettled` is true, refuse the batch unless all writers are planners writing declared `.agents/plans/` targets (any phase). Unreadable state files warn by name; they do not block writers or override a readable running workflow. A failed scan is not clearance. `create_workflow` refuses both running workflows and unreadable state files.
 
-Put one line naming the exact files in each `implementer`, `worker` or `tester` task, for example `TARGETS: src/app.py` or `TARGETS: tests/test_app.py`. Readers need none. Grammar, path kinds, whole-batch refusal and exceptions: [scoped admission](../.agents/orchestration/contracts/RUNTIME_CONTRACT.md#omp-scoped-admission).
+Put one line naming the exact files in each external `implementer`, `worker`, `tester` or `planner` task, for example `TARGETS: src/app.py` or `TARGETS: tests/test_app.py`. Readers need none. Grammar, path kinds, whole-batch refusal and exceptions: [scoped admission](../.agents/orchestration/contracts/RUNTIME_CONTRACT.md#omp-scoped-admission).
 
 ## DIRECT Validation
 

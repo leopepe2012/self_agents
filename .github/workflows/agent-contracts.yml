@@ -286,7 +286,7 @@ jobs:
             test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done \
             test_knowledge_round2.HostDispatcherAuthorityTests.test_cr011_create_bootstrap_capability_identity_reset_and_read_only_projection \
             test_knowledge_round2.RecoveryMarkerTests.test_cr013_marker_survives_wrong_snapshot_baseline_drift_and_retires_on_integrate \
-            test_knowledge_round2.NestedSupportInventoryTests.test_cr012_standalone_active_live_and_unknown_host_are_controls_exited_is_ignored \
+            test_knowledge_round2.CheckoutCreationTests \
             test_knowledge_round2.SessionlessSuccessorTests.test_p2_v008_revert_receipt_refused_while_frontier_open_then_reverts_once_when_closed
       - name: Test Windows shared publication locking
         if: github.event_name == 'workflow_dispatch'

@@ -62,11 +62,8 @@ The JSON envelope must appear as raw text in **each item's** actual `task` promp
 
 Before allocating the explorer directory, the guard records its parent, host process instance and
 status in the sibling `nested-support/<delegation_id>.delegation.json`, outside the explorer's writable
-scope. A veto or terminal result finishes the record; a record without a directory is valid. Inventory
-reports active workflow support as `nested_support_active` on that workflow. Request/review support
-blocks checkout grants while active unless the original host is proven exited; uncertain liveness
-still blocks. Finished allocations are ignored. An orphan directory, unknown owner, malformed record,
-link or unexpected entry makes inventory incomplete.
+scope. A veto or terminal result finishes the record; a record without a directory is valid.
+Support records govern explorer writes, not checkout admission.
 
 ### Implementer → Worker (OMP only)
 

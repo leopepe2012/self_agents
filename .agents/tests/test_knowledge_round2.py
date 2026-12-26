@@ -11,6 +11,7 @@ import contextlib
 import copy
 import hashlib
 import json
+import multiprocessing
 import os
 import re
 import shutil
@@ -35,14 +36,12 @@ from check_knowledge_targets import (  # noqa: E402
 from knowledge_activation import bind_checked, plan_check  # noqa: E402
 from knowledge_bootstrap import canonical_bytes, fragment  # noqa: E402
 from knowledge_projection import envelope as projection_envelope  # noqa: E402
-from inventory_cr010_vectors import valid_attempt  # noqa: E402
 import knowledge_activation as activation  # noqa: E402
 import knowledge_bootstrap as bootstrap  # noqa: E402
 import knowledge_core as core  # noqa: E402
 import knowledge_operations as operations  # noqa: E402
 import knowledge_process as process  # noqa: E402
 import knowledge_recovery_control as recovery_control  # noqa: E402
-import knowledge_runtime as runtime  # noqa: E402
 import knowledge_snapshot as snapshot  # noqa: E402
 import knowledge_transition as transition  # noqa: E402
 import tester_stage  # noqa: E402
@@ -146,6 +145,38 @@ def _simple_delivery_repo(case):
     ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
     ws.commit("base")
     return ws, root
+
+
+def _inventory_cli(case, root):
+    """Run the S1 inventory CLI on a checkout (a missing script or a non-zero exit fails here)."""
+    proc = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS / "knowledge_inventory.py"), "--inventory", "--root", str(root)],
+        capture_output=True, text=True, encoding="utf-8", timeout=120)
+    case.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+    return json.loads(proc.stdout)
+
+
+CRASH_EXIT = 75
+
+
+def _create_child(root, queue, barrier=None, crash=False):
+    """Create one workflow in its own process; `crash` dies right before the state file is linked."""
+    if crash:
+        real_link = os.link
+
+        def link(source, destination, *args, **kwargs):
+            if Path(destination).parent.name == "runtime":
+                os._exit(CRASH_EXIT)
+            return real_link(source, destination, *args, **kwargs)
+
+        os.link = link
+    if barrier is not None:
+        barrier.wait(120)
+    try:
+        created = serve(root, "create-workflow", {"workflow_name": "wf_quick_update"})["result"]
+        queue.put(("ok", created["workflow_id"]))
+    except operations.OperationError as error:
+        queue.put(("error", error.code, str(error)))
 
 
 def _plan_workspace(case, workflow="p1-plan-publish"):
@@ -623,9 +654,10 @@ class HostDispatcherAuthorityTests(unittest.TestCase):
         self.assertEqual(projection["workflow_id"], workflow)
         stored = operations.operation(root, operation_id, host=host)
         self.assertEqual(stored["operation_id"], operation_id)
-        inventory = runtime.inventory(root)
-        self.assertIsInstance(inventory, dict)
-        self.assertIn("workflows", inventory)
+        listed = _inventory_cli(self, root)
+        self.assertEqual([(row["file"], row["settled"]) for row in listed["workflows"]],
+                         [(f"{workflow}.json", False)])
+        self.assertTrue(listed["unsettled"], listed)
         self.assertEqual(repo_bytes(root), after)
         self.assertIsNone(operations._DISPATCH.get())
 
@@ -849,429 +881,118 @@ class RecoveryMarkerTests(unittest.TestCase):
         self.assertFalse((root / fx["source"]).exists())
 
 
-class NestedSupportInventoryTests(unittest.TestCase):
-    """CR-012: sibling delegation records govern nested-support inventory."""
-
-    def _root(self):
-        temporary = tempfile.TemporaryDirectory(prefix="round2-inventory-")
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name).resolve()
-        _git(root, "init", "-q")
-        _git(root, "config", "user.name", "fixture")
-        _git(root, "config", "user.email", "fixture@example.invalid")
-        _git(root, "config", "commit.gpgsign", "false")
-        source = REPO / ".agents/orchestration"
-        target = root / ".agents/orchestration"
-        target.mkdir(parents=True)
-        shutil.copytree(source / "wf_feature_development", target / "wf_feature_development")
-        shutil.copy2(source / "runtime-state.common.schema.json",
-                     target / "runtime-state.common.schema.json")
-        (root / ".gitignore").write_text(".agents/orchestration/runtime/\n", encoding="utf-8")
-        _git(root, "add", ".gitignore", ".agents/orchestration")
-        _git(root, "commit", "-q", "-m", "fixture")
-        return root
-
-    def _state(self, workflow, *, phase="COMPLETED"):
-        text = (REPO / ".agents/orchestration/wf_feature_development/state-model.md").read_text(
-            encoding="utf-8")
-        template = json.loads(re.search(
-            r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```", text).group(1))
-        state = copy.deepcopy(template)
-        state["workflow_id"] = workflow
-        state["workflow_name"] = "wf_feature_development"
-        state["current_state"] = phase
-        state["status"] = "completed" if phase == "COMPLETED" else "running"
-        state["previous_state"] = "CODE_REVIEW" if phase == "COMPLETED" else None
-        state["active_agent"] = "main" if phase == "COMPLETED" else state["active_agent"]
-        state["history"] = ([{"state": "CODE_REVIEW", "agent": "code_reviewer",
-                              "outcome": "completed", "at": "2026-10-24T12:00:00+00:00"}]
-                            if phase == "COMPLETED" else [])
-        state.setdefault("metadata", {})["updated_at"] = "2026-10-24T12:00:00+00:00"
-        execution = state.setdefault("execution", {})
-        if not isinstance(execution.get("project_knowledge"), dict):
-            execution["project_knowledge"] = {}
-        return state
-
-    def _write_workflow(self, root, workflow):
-        folder = root / ".agents/orchestration/runtime"
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"{workflow}.json").write_bytes(canonical_bytes(self._state(workflow)))
-        return workflow
-
-    def _support_dir(self, root):
-        directory = root / ".agents/orchestration/runtime/nested-support"
-        directory.mkdir(parents=True, exist_ok=True)
-        return directory
-
-    def _record(self, root, did, *, parent_kind="request", workflow_id=None, attempt_id=None,
-                host=None, status="active", started_at="2026-12-20T00:00:00+00:00",
-                finished_at=None, parent_id="parent-1", create_dir=True):
-        directory = self._support_dir(root)
-        value = {
-            "delegation_id": did, "parent_kind": parent_kind, "workflow_id": workflow_id,
-            "attempt_id": attempt_id, "parent_id": parent_id,
-            "child_id": parent_id + "." + did, "host": host or host_identity(),
-            "status": status, "started_at": started_at, "finished_at": finished_at,
-        }
-        path = directory / f"{did}.delegation.json"
-        path.write_bytes(canonical_bytes(value))
-        child = directory / did
-        if status == "active" and create_dir:
-            child.mkdir()
-        return path, child
-
-    def _exited_host(self):
-        return {"pid": 2_000_000_000, "start_utc_ticks": "1000",
-                "domain": host_identity()["domain"]}
-
-    def _unknown_host(self):
-        return {"pid": 12345, "start_utc_ticks": "1000",
-                "domain": {"provider": "linux", "boot_id": "fixture-boot",
-                           "pid_namespace": "fixture-namespace"}}
-
-    def test_cr012_workflow_parent_active_keeps_parent_unsettled(self):
-        root = self._root()
-        workflow = self._write_workflow(root, "wf-parent")
-        baseline = runtime.inventory(root)
-        self.assertTrue(baseline["complete"], baseline)
-        self.assertFalse(baseline["unsettled"], baseline)
-        self._record(root, "delegation-a", parent_kind="workflow", workflow_id=workflow)
-        result = runtime.inventory(root)
-        self.assertTrue(result["complete"], result)
-        self.assertTrue(result["unsettled"], result)
-        row = next(row for row in result["workflows"] if row["workflow_id"] == workflow)
-        self.assertFalse(row["settled"], row)
-        self.assertIn("nested_support_active", row["reasons"], row)
-        self.assertEqual(result["controls"], [], result)
-
-    def test_cr012_standalone_active_live_and_unknown_host_are_controls_exited_is_ignored(self):
-        live_root = self._root()
-        workflow = self._write_workflow(live_root, "wf-base")
-        live_path, _ = self._record(live_root, "delegation-live", parent_kind="request")
-        live = runtime.inventory(live_root)
-        self.assertTrue(live["complete"], live)
-        self.assertTrue(live["unsettled"], live)
-        self.assertEqual(live["controls"], [{"root": str(live_root),
-                                             "delegation_id": "delegation-live",
-                                             "reason": "nested_support_active"}], live)
-        self.assertTrue(next(row for row in live["workflows"]
-                             if row["workflow_id"] == workflow)["settled"])
-        self.assertNotIn(str(live_path), live["ignored"])
-
-        exited_root = self._root()
-        self._write_workflow(exited_root, "wf-base")
-        _, exited_dir = self._record(exited_root, "delegation-exited", parent_kind="request",
-                                     host=self._exited_host())
-        exited = runtime.inventory(exited_root)
-        self.assertTrue(exited["complete"], exited)
-        self.assertFalse(exited["unsettled"], exited)
-        self.assertEqual(exited["controls"], [], exited)
-        self.assertIn(str(exited_dir), exited["ignored"], exited)
-
-        unknown_root = self._root()
-        self._write_workflow(unknown_root, "wf-base")
-        self._record(unknown_root, "delegation-unknown", parent_kind="review",
-                     host=self._unknown_host())
-        unknown = runtime.inventory(unknown_root)
-        self.assertTrue(unknown["complete"], unknown)
-        self.assertTrue(unknown["unsettled"], unknown)
-        self.assertEqual(len(unknown["controls"]), 1, unknown)
-        self.assertEqual(unknown["controls"][0]["reason"], "nested_support_active")
-
-    def test_cr012_finished_delegation_is_ignored(self):
-        root = self._root()
-        workflow = self._write_workflow(root, "wf-base")
-        standalone, _ = self._record(
-            root, "delegation-done", parent_kind="request", status="finished", create_dir=False,
-            finished_at="2026-12-20T00:05:00+00:00")
-        workflow_done, _ = self._record(
-            root, "delegation-wf-done", parent_kind="workflow", workflow_id=workflow,
-            status="finished", create_dir=False, finished_at="2026-12-20T00:05:00+00:00")
-        result = runtime.inventory(root)
-        self.assertTrue(result["complete"], result)
-        self.assertFalse(result["unsettled"], result)
-        self.assertEqual(result["controls"], [], result)
-        self.assertIn(str(standalone), result["ignored"], result)
-        self.assertIn(str(workflow_done), result["ignored"], result)
-        row = next(row for row in result["workflows"] if row["workflow_id"] == workflow)
-        self.assertTrue(row["settled"], row)
-        self.assertEqual(row["reasons"], [], row)
-
-    def test_cr012_orphan_malformed_and_stray_entries_are_incomplete(self):
-        for label in ("orphan", "malformed", "stray", "unsafe-child"):
-            with self.subTest(entry=label):
-                root = self._root()
-                folder = root / ".agents/orchestration/runtime"
-                directory = self._support_dir(root)
-                if label == "orphan":
-                    (directory / "orphan-delegation").mkdir()
-                elif label == "malformed":
-                    record, _ = self._record(root, "bad-delegation", create_dir=False)
-                    value = json.loads(record.read_text(encoding="utf-8"))
-                    value["status"] = "active"
-                    value["finished_at"] = "2026-12-20T00:05:00+00:00"
-                    record.write_bytes(canonical_bytes(value))
-                elif label == "stray":
-                    (directory / "stray.txt").write_text("not delegated\n", encoding="utf-8")
-                else:
-                    record, _ = self._record(root, "bad-child", create_dir=False)
-                    value = json.loads(record.read_text(encoding="utf-8"))
-                    value["child_id"] = "another-parent.bad-child"
-                    record.write_bytes(canonical_bytes(value))
-                result = runtime.inventory(root)
-                self.assertFalse(result["complete"], result)
-                self.assertTrue(result["unsettled"], result)
-                self.assertTrue(folder.is_dir())
-
-
-class InventoryAuditBoundaryTests(unittest.TestCase):
-    """CR-015: default inventory reports live controls only; audit adds historical warnings."""
-
-    def _root(self):
-        temporary = tempfile.TemporaryDirectory(prefix="round2-audit-")
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name).resolve()
-        _git(root, "init", "-q")
-        _git(root, "config", "user.name", "fixture")
-        _git(root, "config", "user.email", "fixture@example.invalid")
-        _git(root, "config", "commit.gpgsign", "false")
-        source = REPO / ".agents/orchestration"
-        target = root / ".agents/orchestration"
-        target.mkdir(parents=True)
-        shutil.copytree(source / "wf_feature_development", target / "wf_feature_development")
-        shutil.copytree(source / "wf_quick_update", target / "wf_quick_update")
-        shutil.copy2(source / "runtime-state.common.schema.json",
-                     target / "runtime-state.common.schema.json")
-        (root / ".gitignore").write_text(".agents/orchestration/runtime/\n", encoding="utf-8")
-        _git(root, "add", ".gitignore", ".agents/orchestration")
-        _git(root, "commit", "-q", "-m", "fixture")
-        runtime_dir = root / ".agents/orchestration/runtime"
-        runtime_dir.mkdir(parents=True, exist_ok=True)
-        return root
-
-    def _template(self, phase="COMPLETED", workflow_name="wf_feature_development"):
-        text = (REPO / ".agents/orchestration" / workflow_name / "state-model.md").read_text(
-            encoding="utf-8")
-        template = json.loads(re.search(
-            r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```", text).group(1))
-        state = copy.deepcopy(template)
-        if phase == "COMPLETED":
-            state.update(current_state="COMPLETED", status="completed",
-                         previous_state="CODE_REVIEW", active_agent="main",
-                         history=[{"state": "CODE_REVIEW", "agent": "code_reviewer",
-                                   "outcome": "completed", "at": "2026-10-24T12:00:00+00:00"}])
-        elif phase == "DEFERRED":
-            state.update(current_state="DEFERRED", status="deferred",
-                         previous_state="CODE_REVIEW", active_agent="main",
-                         history=[])
-        state.setdefault("metadata", {})["updated_at"] = "2026-10-24T12:00:00+00:00"
-        execution = state.setdefault("execution", {})
-        if not isinstance(execution.get("project_knowledge"), dict):
-            execution["project_knowledge"] = {}
-        execution["project_knowledge"].update(projection_envelope(5))
-        return state
-
-    def _write_state(self, root, workflow, state, workflow_name="wf_feature_development"):
-        folder = root / ".agents/orchestration/runtime"
-        folder.mkdir(parents=True, exist_ok=True)
-        target = folder / f"{workflow}.json"
-        state["workflow_id"] = workflow
-        state["workflow_name"] = workflow_name
-        target.write_bytes(canonical_bytes(state))
-        return target
-
-    def _pointer(self, root, workflow, name, value):
-        ref = f".agents/orchestration/runtime/{workflow}-evidence/{name}"
-        target = root / ref
-        target.parent.mkdir(parents=True, exist_ok=True)
-        raw = canonical_bytes(value)
-        target.write_bytes(raw)
-        return {"ref": ref, "sha256": digest_bytes(raw)}
-
-    def _build_live_kinds(self):
-        root = self._root()
-        self._write_state(root, "wf-nonterminal", self._template("REQUIREMENT_ANALYSIS"))
-        self._write_state(root, "wf-deferred", self._template("DEFERRED", "wf_quick_update"),
-                          workflow_name="wf_quick_update")
-        self._write_state(root, "wf-completed", self._template())
-        for key in ("outstanding_boundary", "expected_review", "dispatch_claim",
-                    "partial_recovery"):
-            workflow = "wf-" + key.replace("_", "-")
-            state = self._template()
-            state["execution"]["project_knowledge"][key] = {
-                "ref": f".agents/orchestration/runtime/{workflow}-evidence/control.json",
-                "sha256": "a" * 64}
-            self._write_state(root, workflow, state)
-        # Pending publication control with a valid pending operation receipt.
-        workflow = "wf-pending-publication"
-        state = self._template()
-        request = {"workflow_id": workflow, "expected_revision": "a" * 64,
-                   "operation_id": f"{workflow}:pending-1", "action": "transition-publish",
-                   "payload": {"event": "approved", "target": "PLAN_REVIEW",
-                               "decision": {"ref": "x", "sha256": "a" * 64}}}
-        record = self._pointer(root, workflow, "pending-operation.json", {
-            "contract": "knowledge-operation/v1", "request": request,
-            "request_sha256": operations._request_digest(request),
-            "status": "pending", "previous": None})
-        state["operation_head"] = record
-        self._write_state(root, workflow, state)
-        # Unmatched claim and outstanding attempt.
-        workflow = "wf-attempt-controls"
-        state = self._template()
-        aid, attempt = valid_attempt(self._pointer, root, workflow, "open")
-        state["execution"]["project_knowledge"]["attempts"] = {aid: attempt}
-        self._write_state(root, workflow, state)
-        # Interruption cleanup pending with its original claim record.
-        workflow = "wf-interruption"
-        state = self._template()
-        aid, attempt = valid_attempt(self._pointer, root, workflow, "interrupted")
-        claim_request = {"workflow_id": workflow, "operation_id": f"{workflow}:claim-1",
-                         "action": "claim", "expected_revision": "a" * 64, "payload": {}}
-        claim = self._pointer(root, workflow, "claim.json", {
-            "contract": "knowledge-operation/v1", "request": claim_request,
-            "request_sha256": operations._request_digest(claim_request),
-            "result": {"attempt_id": aid}, "status": "committed",
-            "error": None, "previous": None})
-        post_state = copy.deepcopy(state)
-        post_state["execution"]["project_knowledge"]["attempts"] = {aid: attempt}
-        post = self._pointer(root, workflow, "post-interruption.json", post_state)
-        interrupted_request = {"workflow_id": workflow, "operation_id": f"{workflow}:interrupt-1",
-                               "action": "interrupted", "expected_revision": "a" * 64,
-                               "payload": {"attempt_id": aid, "consent": None}}
-        interrupted = self._pointer(root, workflow, "interrupted.json", {
-            "contract": "knowledge-operation/v1", "request": interrupted_request,
-            "request_sha256": operations._request_digest(interrupted_request),
-            "result": {"attempt_id": aid}, "status": "committed", "error": None,
-            "postimage": post, "previous": claim})
-        state["execution"]["project_knowledge"]["attempts"] = {aid: attempt}
-        state["operation_head"] = interrupted
-        self._write_state(root, workflow, state)
-        # Evidence-directory marker controls.
-        for workflow, marker in (
-            ("wf-parent-marker", "core-parent-live.json"),
-            ("wf-delegated-marker", "core-delegated-writer-live.json"),
-            ("wf-stop-fence", "core-stop-fence-a.json"),
-            ("wf-evidence-lock", "fixture.lock"),
-        ):
-            self._write_state(root, workflow, self._template())
-            target = root / f".agents/orchestration/runtime/{workflow}-evidence/{marker}"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("{\"marker\":true}\n", encoding="utf-8")
-        # Delegated writer reservation without its terminal proof.
-        workflow = "wf-unsettled-writer"
-        self._write_state(root, workflow, self._template())
-        writer = root / f".agents/orchestration/runtime/{workflow}-evidence/core-writer-{'d' * 64}.json"
-        writer.parent.mkdir(parents=True, exist_ok=True)
-        writer.write_bytes(canonical_bytes({
-            "contract": "knowledge-core-delegated-writer/v1", "workflow_id": workflow,
-            "attempt_id": "missing-attempt"}))
-        # Unresolved finalization journal.
-        workflow = "wf-unresolved-finalization"
-        self._write_state(root, workflow, self._template())
-        journal = root / f".agents/orchestration/runtime/{workflow}-evidence/core-finalization-journal-abc.json"
-        journal.parent.mkdir(parents=True, exist_ok=True)
-        journal.write_text("{\"journal\":true}\n", encoding="utf-8")
-        # Publication lock file and its workflow.
-        workflow = "wf-publication-lock"
-        self._write_state(root, workflow, self._template())
-        (root / ".agents/orchestration/runtime" / f"{workflow}-core-update.lock").write_text(
-            "{}\n", encoding="utf-8")
-        # Workflow-parent nested support active.
-        workflow = "wf-nested-parent"
-        self._write_state(root, workflow, self._template())
-        support = root / ".agents/orchestration/runtime/nested-support"
-        support.mkdir(parents=True, exist_ok=True)
-        did = "wf-nested-delegation"
-        (support / f"{did}.delegation.json").write_bytes(canonical_bytes({
-            "delegation_id": did, "parent_kind": "workflow", "workflow_id": workflow,
-            "attempt_id": None, "parent_id": "parent-1", "child_id": "parent-1." + did,
-            "host": host_identity(), "status": "active",
-            "started_at": "2026-12-20T00:00:00+00:00", "finished_at": None}))
-        (support / did).mkdir()
-        # Standalone nested support active with a live host is a checkout-level control.
-        did = "standalone-delegation"
-        (support / f"{did}.delegation.json").write_bytes(canonical_bytes({
-            "delegation_id": did, "parent_kind": "request", "workflow_id": None,
-            "attempt_id": None, "parent_id": "parent-2", "child_id": "parent-2." + did,
-            "host": host_identity(), "status": "active",
-            "started_at": "2026-12-20T00:00:00+00:00", "finished_at": None}))
-        (support / did).mkdir()
-        return root
+class CheckoutCreationTests(unittest.TestCase):
+    """S1 (REQ-003): one running workflow per checkout; creation is serialized at the checkout."""
 
     @staticmethod
-    def _live_projection(result):
-        return {
-            "complete": result["complete"],
-            "roots": result["roots"],
-            "unsettled": result["unsettled"],
-            "ignored": sorted(result["ignored"]),
-            "controls": sorted(result["controls"], key=lambda item: item["delegation_id"]),
-            "workflows": {
-                row["workflow_id"]: {key: row[key] for key in
-                                     ("root", "workflow_id", "revision", "state", "status",
-                                      "planner_permitted", "settled", "reasons")}
-                for row in result["workflows"]},
-        }
+    def states(runtime_dir):
+        return sorted(path.name for path in runtime_dir.glob("*.json") if not path.name.startswith("."))
 
-    def test_cr015_default_and_audit_agree_on_live_controls_and_default_has_no_warnings(self):
-        root = self._build_live_kinds()
-        default = runtime.inventory(root)
-        audited = runtime.inventory(root, audit=True)
-        self.assertTrue(default["complete"], default)
-        self.assertEqual(self._live_projection(default), self._live_projection(audited))
-        self.assertTrue(all(row["warnings"] == [] for row in default["workflows"]), default)
-        self.assertTrue(any(row["warnings"] for row in audited["workflows"]), audited)
-        reasons = {row["workflow_id"]: row["reasons"] for row in default["workflows"]}
-        expected = {
-            "wf-nonterminal": "nonterminal",
-            "wf-outstanding-boundary": "outstanding_boundary",
-            "wf-expected-review": "expected_review",
-            "wf-dispatch-claim": "dispatch_claim",
-            "wf-partial-recovery": "partial_recovery",
-            "wf-pending-publication": "pending_publication",
-            "wf-attempt-controls": "outstanding_attempt",
-            "wf-interruption": "interruption_cleanup_pending",
-            "wf-parent-marker": "core-parent-live.json",
-            "wf-delegated-marker": "core-delegated-writer-live.json",
-            "wf-stop-fence": "core-stop-fence-a.json",
-            "wf-evidence-lock": "fixture.lock",
-            "wf-unsettled-writer": "unsettled_delegated_writer",
-            "wf-unresolved-finalization": "unresolved_finalization",
-            "wf-publication-lock": "publication_lock",
-            "wf-nested-parent": "nested_support_active",
-        }
-        for workflow, reason in expected.items():
-            with self.subTest(workflow=workflow, reason=reason):
-                self.assertIn(reason, reasons[workflow], reasons[workflow])
-        self.assertEqual(reasons["wf-deferred"], [],
-                         "Phase 2 behavior missing: a clean DEFERRED workflow is terminal and is not a control")
-        self.assertIn("unmatched_claim", reasons["wf-attempt-controls"], reasons["wf-attempt-controls"])
-        self.assertEqual(len(default["controls"]), 1, default)
-        self.assertEqual(default["controls"][0]["reason"], "nested_support_active")
-        self.assertTrue(default["unsettled"])
-        self.assertTrue(next(row for row in default["workflows"]
-                             if row["workflow_id"] == "wf-completed")["settled"])
-        self.assertTrue(next(row for row in default["workflows"]
-                             if row["workflow_id"] == "wf-deferred")["settled"],
-                        "Phase 2 behavior missing: a clean DEFERRED workflow must be settled")
+    def test_corrupt_restore_move(self):
+        _, root = _simple_delivery_repo(self)
+        runtime_dir = root / ".agents/orchestration/runtime"
+        params = {"workflow_name": "wf_quick_update"}
+        first = serve(root, "create-workflow", params)["result"]["workflow_id"]
+        state_file = runtime_dir / f"{first}.json"
+        original = state_file.read_bytes()
+        damaged = original[:len(original) // 2]
+        state_file.write_bytes(damaged)
 
-    def test_cr015_inventory_cli_default_and_audit(self):
-        root = self._root()
-        self._write_state(root, "wf-term", self._template())
-        script = SCRIPTS / "knowledge_runtime.py"
-        default_proc = subprocess.run(
-            [sys.executable, str(script), "--inventory", "--root", str(root)],
-            capture_output=True, text=True, encoding="utf-8", timeout=120)
-        audit_proc = subprocess.run(
-            [sys.executable, str(script), "--inventory", "--root", str(root), "--audit"],
-            capture_output=True, text=True, encoding="utf-8", timeout=120)
-        self.assertEqual(default_proc.returncode, 0, default_proc.stdout + default_proc.stderr)
-        self.assertEqual(audit_proc.returncode, 0, audit_proc.stdout + audit_proc.stderr)
-        default = json.loads(default_proc.stdout)
-        audited = json.loads(audit_proc.stdout)
-        self.assertEqual(self._live_projection(default), self._live_projection(audited))
-        self.assertTrue(all(row["warnings"] == [] for row in default["workflows"]), default)
-        self.assertTrue(any(row["warnings"] for row in audited["workflows"]), audited)
+        with self.assertRaises(operations.OperationError) as refused:
+            serve(root, "create-workflow", params)
+        self.assertEqual(refused.exception.code, "operation_conflict", str(refused.exception))
+        self.assertIn(state_file.name, str(refused.exception))
+        self.assertIn("out of .agents/orchestration/runtime/", str(refused.exception))
+        self.assertEqual(state_file.read_bytes(), damaged, "the unreadable file is never overwritten")
+        self.assertEqual(self.states(runtime_dir), [state_file.name])
+
+        state_file.write_bytes(original)
+        with self.assertRaises(operations.OperationError) as running:
+            serve(root, "create-workflow", params)
+        self.assertEqual(running.exception.code, "operation_conflict", str(running.exception))
+        self.assertIn(first, str(running.exception))
+        self.assertEqual(self.states(runtime_dir), [state_file.name])
+        self.assertEqual(state_file.read_bytes(), original)
+
+        outside = tempfile.TemporaryDirectory(prefix="round2-moved-")
+        self.addCleanup(outside.cleanup)
+        shutil.move(str(state_file), str(Path(outside.name) / state_file.name))
+        second = serve(root, "create-workflow", params)["result"]["workflow_id"]
+        self.assertNotEqual(second, first)
+        self.assertEqual(self.states(runtime_dir), [f"{second}.json"])
+
+    def test_duplicate_key_state(self):
+        _, root = _simple_delivery_repo(self)
+        runtime_dir = root / ".agents/orchestration/runtime"
+        params = {"workflow_name": "wf_quick_update"}
+        first = serve(root, "create-workflow", params)["result"]["workflow_id"]
+        state_file = runtime_dir / f"{first}.json"
+        text = state_file.read_text(encoding="utf-8")
+        self.assertEqual(text.count('"current_state"'), 1, text)
+        duplicated = re.sub(r'("current_state"\s*:\s*"[^"]*")',
+                            r'\1, "current_state": "CANCELLED"', text, count=1).encode("utf-8")
+        state_file.write_bytes(duplicated)
+
+        listing = _inventory_cli(self, root)
+        self.assertFalse(listing["complete"], listing)
+        self.assertTrue(any(state_file.name in str(item) for item in listing["warnings"]), listing)
+        self.assertEqual([row["file"] for row in listing["workflows"]], [], listing)
+
+        with self.assertRaises(operations.OperationError) as refused:
+            serve(root, "create-workflow", params)
+        self.assertEqual(refused.exception.code, "operation_conflict", str(refused.exception))
+        self.assertIn(state_file.name, str(refused.exception))
+        self.assertEqual(state_file.read_bytes(), duplicated)
+        self.assertEqual(self.states(runtime_dir), [state_file.name])
+
+    def test_concurrent_create(self):
+        _, root = _simple_delivery_repo(self)
+        runtime_dir = root / ".agents/orchestration/runtime"
+        context = multiprocessing.get_context("spawn")
+        barrier, queue = context.Barrier(2), context.Queue()
+        children = [context.Process(target=_create_child, args=(root, queue, barrier)) for _ in range(2)]
+        for child in children:
+            child.start()
+        try:
+            outcomes = [queue.get(timeout=180) for _ in children]
+        finally:
+            for child in children:
+                child.join(60)
+                if child.is_alive():
+                    child.kill()
+        self.assertEqual(sorted(item[0] for item in outcomes), ["error", "ok"], outcomes)
+        refused = next(item for item in outcomes if item[0] == "error")
+        self.assertEqual(refused[1], "operation_conflict", refused)
+        winner = next(item[1] for item in outcomes if item[0] == "ok")
+        self.assertEqual(self.states(runtime_dir), [f"{winner}.json"])
+        self.assertEqual(json.loads((runtime_dir / f"{winner}.json").read_bytes())["workflow_id"], winner)
+
+    def test_dead_creator(self):
+        _, root = _simple_delivery_repo(self)
+        runtime_dir = root / ".agents/orchestration/runtime"
+        context = multiprocessing.get_context("spawn")
+        queue = context.Queue()
+        dead = context.Process(target=_create_child, args=(root, queue, None, True))
+        dead.start()
+        dead.join(180)
+        if dead.is_alive():
+            dead.kill()
+            self.fail("the crashing creator did not exit")
+        self.assertEqual(dead.exitcode, CRASH_EXIT)
+        self.assertTrue((runtime_dir / ".workflow-create-core-update.guard").is_file(),
+                        "the dead creator's guard file is left in place, not cleaned up")
+        self.assertEqual(self.states(runtime_dir), [])
+
+        survivor = context.Process(target=_create_child, args=(root, queue))
+        survivor.start()
+        try:
+            outcome = queue.get(timeout=30)
+        finally:
+            survivor.join(30)
+            if survivor.is_alive():
+                survivor.kill()
+        self.assertEqual(outcome[0], "ok", outcome)
+        self.assertEqual(self.states(runtime_dir), [f"{outcome[1]}.json"])
 
 
 class SessionlessSuccessorTests(unittest.TestCase):
@@ -1640,15 +1361,11 @@ class CorrectedDeliveryMembershipTests(unittest.TestCase):
 
 
 class SessionlessResourceConflictTests(unittest.TestCase):
-    """Phase 2 PRE (VP-012, REQ-007, AC21-24): terminal workflows block only through their remaining
-    resource controls (a clean DEFERRED does not), legacy records are read for envelope and controls only,
-    and a CANCELLED writer fence is released per obligation (host exit + scan or consent; consent never
-    replaces exit; an unrelated settlement never clears the writer)."""
+    """S1 (REQ-001) and Phase 2 PRE (VP-012): terminal state files settle a checkout whatever controls remain,
+    legacy records are read for their envelope only, and a CANCELLED writer fence is released per obligation
+    (host exit + scan or consent; consent never replaces exit; an unrelated settlement never clears the writer)."""
 
-    # Reuse the CR-015 inventory fixture builders and the B03 host helpers unchanged.
-    _root = InventoryAuditBoundaryTests._root
-    _template = InventoryAuditBoundaryTests._template
-    _write_state = InventoryAuditBoundaryTests._write_state
+    # Reuse the B03 host helpers unchanged.
     decision = SessionlessSuccessorTests.decision
     state = SessionlessSuccessorTests.state
     knowledge = SessionlessSuccessorTests.knowledge
@@ -1659,14 +1376,65 @@ class SessionlessResourceConflictTests(unittest.TestCase):
     refused = SessionlessSuccessorTests.refused
     attempt = SessionlessSuccessorTests.attempt
 
-    UNSUPPORTED = "unsupported_live_control"
     DESCENDANT_PID = 999001
     OTHER_WORKFLOW = "p2-writer-other"
 
-    def row(self, result, workflow):
-        rows = [item for item in result["workflows"] if item["workflow_id"] == workflow]
-        self.assertEqual(len(rows), 1, f"Phase 2 behavior missing: inventory has no row for {workflow}: {result}")
-        return rows[0]
+    def _root(self):
+        temporary = tempfile.TemporaryDirectory(prefix="round2-audit-")
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        _git(root, "init", "-q")
+        _git(root, "config", "user.name", "fixture")
+        _git(root, "config", "user.email", "fixture@example.invalid")
+        _git(root, "config", "commit.gpgsign", "false")
+        source = REPO / ".agents/orchestration"
+        target = root / ".agents/orchestration"
+        target.mkdir(parents=True)
+        shutil.copytree(source / "wf_feature_development", target / "wf_feature_development")
+        shutil.copytree(source / "wf_quick_update", target / "wf_quick_update")
+        shutil.copy2(source / "runtime-state.common.schema.json",
+                     target / "runtime-state.common.schema.json")
+        (root / ".gitignore").write_text(".agents/orchestration/runtime/\n", encoding="utf-8")
+        _git(root, "add", ".gitignore", ".agents/orchestration")
+        _git(root, "commit", "-q", "-m", "fixture")
+        runtime_dir = root / ".agents/orchestration/runtime"
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        return root
+
+    def _template(self, phase="COMPLETED", workflow_name="wf_feature_development"):
+        text = (REPO / ".agents/orchestration" / workflow_name / "state-model.md").read_text(
+            encoding="utf-8")
+        template = json.loads(re.search(
+            r"## Runtime state template[\s\S]*?```json\n([\s\S]*?)\n```", text).group(1))
+        state = copy.deepcopy(template)
+        if phase == "COMPLETED":
+            state.update(current_state="COMPLETED", status="completed",
+                         previous_state="CODE_REVIEW", active_agent="main",
+                         history=[{"state": "CODE_REVIEW", "agent": "code_reviewer",
+                                   "outcome": "completed", "at": "2026-10-24T12:00:00+00:00"}])
+        elif phase == "DEFERRED":
+            state.update(current_state="DEFERRED", status="deferred",
+                         previous_state="CODE_REVIEW", active_agent="main",
+                         history=[])
+        state.setdefault("metadata", {})["updated_at"] = "2026-10-24T12:00:00+00:00"
+        execution = state.setdefault("execution", {})
+        if not isinstance(execution.get("project_knowledge"), dict):
+            execution["project_knowledge"] = {}
+        execution["project_knowledge"].update(projection_envelope(5))
+        return state
+
+    def _write_state(self, root, workflow, state, workflow_name="wf_feature_development"):
+        folder = root / ".agents/orchestration/runtime"
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"{workflow}.json"
+        state["workflow_id"] = workflow
+        state["workflow_name"] = workflow_name
+        target.write_bytes(canonical_bytes(state))
+        return target
+
+    def held(self, fx):
+        """Ids of the workflow's own unreleased fences."""
+        return [item["id"] for item in self.view(fx)["fences"]]
 
     def evidence_file(self, root, workflow, name):
         target = root / f".agents/orchestration/runtime/{workflow}-evidence/{name}"
@@ -1680,13 +1448,16 @@ class SessionlessResourceConflictTests(unittest.TestCase):
             "workflow_definition_version": 5, "current_state": phase, "status": status,
             "execution": "legacy payload that must never be parsed"})
 
-    # ---- clean terminal does not block; remaining controls and nonterminal do ----
+    # ---- terminal files settle; running files do not ----
 
-    def test_p2_v012_clean_deferred_is_settled_while_controls_and_nonterminal_still_block(self):
+    def test_s1_terminal_states(self):
         root = self._root()
         self._write_state(root, "wf-deferred-clean", self._template("DEFERRED", "wf_quick_update"),
                           workflow_name="wf_quick_update")
         self._write_state(root, "wf-completed-clean", self._template())
+        cancelled = self._template()
+        cancelled.update(current_state="CANCELLED", status="cancelled")
+        self._write_state(root, "wf-cancelled-clean", cancelled)
         self._write_state(root, "wf-deferred-locked", self._template("DEFERRED", "wf_quick_update"),
                           workflow_name="wf_quick_update")
         (root / ".agents/orchestration/runtime/wf-deferred-locked-core-update.lock").write_text(
@@ -1696,39 +1467,31 @@ class SessionlessResourceConflictTests(unittest.TestCase):
         self.evidence_file(root, "wf-deferred-writer", "core-delegated-writer-live.json")
         self._write_state(root, "wf-active", self._template("REQUIREMENT_ANALYSIS"))
 
-        result = runtime.inventory(root)
+        result = _inventory_cli(self, root)
         self.assertTrue(result["complete"], result)
-        clean = self.row(result, "wf-deferred-clean")
-        self.assertEqual(clean["reasons"], [],
-                         "Phase 2 behavior missing: clean DEFERRED must not be reported as a control")
-        self.assertTrue(clean["settled"], "Phase 2 behavior missing: clean DEFERRED must be settled")
-        self.assertTrue(self.row(result, "wf-completed-clean")["settled"])
-        for workflow, reason in (("wf-deferred-locked", "publication_lock"),
-                                 ("wf-deferred-writer", "core-delegated-writer-live.json")):
+        rows = {row["file"]: row for row in result["workflows"]}
+        self.assertEqual(sorted(rows), sorted(f"{name}.json" for name in (
+            "wf-deferred-clean", "wf-completed-clean", "wf-cancelled-clean", "wf-deferred-locked",
+            "wf-deferred-writer", "wf-active")), result)
+        for workflow in ("wf-deferred-clean", "wf-completed-clean", "wf-cancelled-clean",
+                         "wf-deferred-locked", "wf-deferred-writer"):
             with self.subTest(workflow=workflow):
-                found = self.row(result, workflow)
-                self.assertFalse(found["settled"], found)
-                self.assertIn(reason, found["reasons"])
-                self.assertNotIn("deferred", found["reasons"],
-                                 "Phase 2 behavior missing: DEFERRED itself is never a blocking reason")
-        active = self.row(result, "wf-active")
-        self.assertFalse(active["settled"])
-        self.assertIn("nonterminal", active["reasons"])
-        self.assertTrue(result["unsettled"], "the remaining controls and the active workflow still block")
+                self.assertTrue(rows[f"{workflow}.json"]["settled"], rows[f"{workflow}.json"])
+        self.assertFalse(rows["wf-active.json"]["settled"], rows["wf-active.json"])
+        self.assertTrue(result["unsettled"], "the running workflow still blocks the checkout")
 
-        # Only the clean terminal records: nothing blocks the checkout.
+        # Only terminal records: nothing blocks the checkout, whatever locks or markers remain.
         only_clean = self._root()
         self._write_state(only_clean, "wf-deferred-clean", self._template("DEFERRED", "wf_quick_update"),
                           workflow_name="wf_quick_update")
         self._write_state(only_clean, "wf-completed-clean", self._template())
-        outcome = runtime.inventory(only_clean)
+        outcome = _inventory_cli(self, only_clean)
         self.assertTrue(outcome["complete"], outcome)
-        self.assertFalse(outcome["unsettled"],
-                         "Phase 2 behavior missing: clean terminal workflows, DEFERRED included, never block")
+        self.assertFalse(outcome["unsettled"], outcome)
 
-    # ---- legacy and projected controls ----
+    # ---- legacy records ----
 
-    def test_p2_v012_legacy_record_is_read_for_envelope_and_controls_only(self):
+    def test_s1_legacy_states(self):
         root = self._root()
         self.legacy(root, "wf-legacy-completed", "COMPLETED")
         self.legacy(root, "wf-legacy-deferred", "DEFERRED")
@@ -1739,23 +1502,15 @@ class SessionlessResourceConflictTests(unittest.TestCase):
         (root / ".agents/orchestration/runtime/wf-legacy-lock-core-update.lock").write_text(
             "{}\n", encoding="utf-8")
 
-        result = runtime.inventory(root)
+        result = _inventory_cli(self, root)
         self.assertTrue(result["complete"],
-                        f"Phase 2 behavior missing: a legacy record is classified from its envelope: {result}")
-        for workflow in ("wf-legacy-completed", "wf-legacy-deferred"):
-            with self.subTest(clean=workflow):
-                found = self.row(result, workflow)
-                self.assertTrue(found["settled"], found)
-                self.assertEqual(found["reasons"], [])
-        active = self.row(result, "wf-legacy-active")
-        self.assertFalse(active["settled"])
-        self.assertIn("nonterminal", active["reasons"])
-        for workflow in ("wf-legacy-marker", "wf-legacy-lock"):
-            with self.subTest(live_control=workflow):
-                found = self.row(result, workflow)
-                self.assertFalse(found["settled"], found)
-                self.assertIn(self.UNSUPPORTED, found["reasons"],
-                              "a live legacy control has unknown scope and conflicts with everything")
+                        f"a legacy record is classified from its envelope: {result}")
+        rows = {row["file"]: row for row in result["workflows"]}
+        for workflow in ("wf-legacy-completed", "wf-legacy-deferred", "wf-legacy-marker", "wf-legacy-lock"):
+            with self.subTest(terminal=workflow):
+                self.assertTrue(rows[f"{workflow}.json"]["settled"], rows[f"{workflow}.json"])
+        self.assertFalse(rows["wf-legacy-active.json"]["settled"], rows["wf-legacy-active.json"])
+        self.assertTrue(result["unsettled"], result)
 
     # ---- projected writer fence: separate release obligations ----
 
@@ -1801,14 +1556,10 @@ class SessionlessResourceConflictTests(unittest.TestCase):
     def release_payload(self, fx, proof):
         return {"id": fx["fence"]["id"], "proof_ref": proof}
 
-    def fence_row(self, fx):
-        return self.row(runtime.inventory(fx["root"]), fx["workflow"])
-
     def test_p2_v012_writer_fence_blocks_until_host_exit_and_clean_scan_and_other_proofs_do_not_replace_it(self):
         fx = self.writer_fenced()
-        blocked = self.fence_row(fx)
-        self.assertFalse(blocked["settled"], "a CANCELLED workflow with an unreleased writer fence still conflicts")
-        self.assertIn(fx["fence"]["id"], json.dumps(blocked), "the fence is reported with its own id")
+        self.assertIn(fx["fence"]["id"], self.held(fx),
+                      "a CANCELLED workflow with an unreleased writer fence keeps it, reported by its own id")
         consent = self.decision(fx, f"release the writer fence; accept {self.DESCENDANT_PID}")
         drift = self.decision(
             fx, f"accept the current baseline of {fx['source']} sha256 {'0' * 64} as the baseline")
@@ -1820,15 +1571,15 @@ class SessionlessResourceConflictTests(unittest.TestCase):
             self.refused(fx, "release-unknown-scan-drift", "release-fence", self.release_payload(fx, drift))
         with self.observe(self.EXITED, self.descendant_scan()):
             self.refused(fx, "release-positive-scan-drift", "release-fence", self.release_payload(fx, drift))
-        self.assertFalse(self.fence_row(fx)["settled"], "refused releases must leave the writer fence in force")
+        self.assertIn(fx["fence"]["id"], self.held(fx), "refused releases must leave the writer fence in force")
 
         with self.observe(self.EXITED, self.CLEAN_SCAN):
             released = self.submit(fx, "release-clean", "release-fence", self.release_payload(fx, drift))
             self.assertEqual(released["status"], "committed", released)
             self.assertEqual(self.replay(fx, "release-clean", "release-fence",
                                          self.release_payload(fx, drift)), released)
-        self.assertTrue(self.fence_row(fx)["settled"],
-                        "host exit plus a negative scan releases the writer's resource conflict")
+        self.assertNotIn(fx["fence"]["id"], self.held(fx),
+                         "host exit plus a negative scan releases the writer fence")
 
     def test_p2_v012_consent_matching_observed_descendants_releases_only_after_host_exit(self):
         fx = self.writer_fenced()
@@ -1839,8 +1590,8 @@ class SessionlessResourceConflictTests(unittest.TestCase):
             self.refused(fx, "release-wrong-descendants", "release-fence", self.release_payload(fx, wrong))
             released = self.submit(fx, "release-consent", "release-fence", self.release_payload(fx, right))
             self.assertEqual(released["status"], "committed", released)
-        self.assertTrue(self.fence_row(fx)["settled"],
-                        "consent on the observed descendant list after host exit releases the writer")
+        self.assertNotIn(fx["fence"]["id"], self.held(fx),
+                         "consent on the observed descendant list after host exit releases the writer")
 
     # ---- checkout_drift fence: released on its own cause only; an overlapping writer fence stays held ----
 
@@ -1898,14 +1649,7 @@ class SessionlessResourceConflictTests(unittest.TestCase):
         files[workflow + ".json"] = (runtime_dir / (workflow + ".json")).read_bytes()
         return files
 
-    def claim_blocked(self, root, source):
-        """A new workflow claiming `source` is refused by the unreleased fences of the other workflows."""
-        with self.assertRaises(CheckError) as caught:
-            operations._resources(root, "p2-claimer", {"allowed_paths": [source]})
-        self.assertEqual(caught.exception.code, "resource_fenced", str(caught.exception))
-        return str(caught.exception)
-
-    def test_p2_v012_drift_fence_release_frees_only_itself_while_overlapping_writer_fence_still_blocks(self):
+    def test_p2_v012_drift_fence_release_frees_only_itself_while_other_workflow_is_untouched(self):
         for variant in ("postimage-restored", "baseline-consent"):
             with self.subTest(variant=variant):
                 fx = self.drift_fenced()
@@ -1920,13 +1664,7 @@ class SessionlessResourceConflictTests(unittest.TestCase):
                 writer_before = self.foreign_bytes(root, other)
                 checkout = root / source
 
-                # Both causes hold the path: inventory reports each by its own id; a claim of the path is fenced.
-                inventory = runtime.inventory(root)
-                self.assertFalse(self.row(inventory, fx["workflow"])["settled"])
-                self.assertIn(drift["id"], json.dumps(self.row(inventory, fx["workflow"])))
-                self.assertFalse(self.row(inventory, other)["settled"])
-                self.assertIn(writer["fence"]["id"], json.dumps(self.row(inventory, other)))
-                self.claim_blocked(root, source)
+                self.assertIn(drift["id"], self.held(fx), "the drift fence is held under its own id")
 
                 # Refusals: no proof, a decision that proves nothing, wrong hashes: no receipt, no byte change.
                 loose = re.compile(r"(?i)proof|decision|drift|baseline|hash|postimage|request_field|fence")
@@ -1969,73 +1707,9 @@ class SessionlessResourceConflictTests(unittest.TestCase):
                                  "the overlapping writer fence and its workflow are untouched")
                 self.assertIsNone([item for item in self.state(writer)["execution"]["project_knowledge"]["fences"]
                                    if item["reason"] == "writer_alive_or_unknown"][0]["release"])
-                self.assertIn(other, self.claim_blocked(root, source),
-                              "the writer fence of the other workflow still blocks an overlapping claim")
-                inventory = runtime.inventory(root)
-                self.assertNotIn(drift["id"], json.dumps(self.row(inventory, fx["workflow"])))
-                self.assertFalse(self.row(inventory, other)["settled"],
-                                 "the unreleased writer fence still conflicts in inventory")
-                self.assertIn(writer["fence"]["id"], json.dumps(self.row(inventory, other)))
-                self.assertTrue(inventory["unsettled"])
                 # The released fence is no longer a releasable obligation.
                 self.refused(fx, f"drift-{variant}-again", "release-fence",
                              {"id": drift["id"], "proof_ref": self.decision(fx, "release it once more")})
-
-    def test_p2_v012_fence_after_claim_blocks_later_integration_and_linked_worktree_fence_blocks_claim(self):
-        loose = re.compile(r"(?i)resource_fenced|fence")
-
-        # (a) The fence appears AFTER workflow A claimed and its writer produced a delta: integration is refused.
-        fx = SessionlessCorruptionTests.started_writer(self)
-        root, workspace, source = fx["root"], fx["workspace"], fx["source"]
-        (workspace / source).write_bytes(b"p2 fence-after-claim postimage bytes\n")
-        _native_event(fx, {**fx["event"], "status": "completed"})
-        frozen = self.attempt(fx).get("snapshot")
-        if frozen is None:
-            frozen = snapshot.freeze(root, {
-                "attempt_id": fx["attempt_id"], "path": str(workspace),
-                "branch_ref": _git(workspace, "symbolic-ref", "-q", "HEAD"),
-                "target_ref": fx["target_ref"], "base_oid": fx["workspace_base_oid"]})["snapshot"]
-        writer = self.writer_fenced(self.OTHER_WORKFLOW)
-        self.carry_foreign_workflow(writer, root)
-        self.assertEqual(
-            [item for item in self.state(writer)["execution"]["project_knowledge"]["fences"]
-             if item["reason"] == "writer_alive_or_unknown"][0]["paths"], [source],
-            "precondition: the later writer fence overlaps A's integration path")
-        target_before = _git(root, "rev-parse", fx["target_ref"])
-        refs_before = _git_bytes(root, "for-each-ref", "--format=%(refname) %(objectname)")
-        bytes_before = repo_bytes(root)
-
-        error = self.refused(fx, "integrate-fenced", "reconcile-snapshot", {
-            "attempt_id": fx["attempt_id"], "oid": frozen["oid"],
-            "expected_old_oid": frozen["base_oid"], "decision": "integrate"})
-        self.assertRegex(f"{getattr(error, 'code', '')} {error}", loose,
-                         "integration under another workflow's unreleased writer fence must be refused")
-        self.assertEqual(_git(root, "rev-parse", fx["target_ref"]), target_before,
-                         "the target ref must not move while the path is fenced")
-        self.assertEqual(_git_bytes(root, "for-each-ref", "--format=%(refname) %(objectname)"), refs_before)
-        self.assertEqual(_git(root, "for-each-ref", "--format=%(refname)", "refs/knowledge-integrations"), "",
-                         "no integration marker may be created by the refused publication")
-        self.assertEqual(repo_bytes(root), bytes_before, "A's runtime and checkout bytes are untouched")
-
-        # (b) A workflow whose runtime state lives only in a linked worktree still fences a claim.
-        main = self._root()
-        carrier = self.writer_fenced(self.OTHER_WORKFLOW)
-        source = carrier["source"]
-        self.assertIsNone(operations._resources(main, "p2-claimer", {"allowed_paths": [source]}),
-                          "control: with no foreign control anywhere, the claim is admitted")
-        linked_dir = tempfile.TemporaryDirectory(prefix="round2-linked-")
-        self.addCleanup(linked_dir.cleanup)
-        linked = Path(linked_dir.name).resolve() / "linked"
-        _git(main, "worktree", "add", "--detach", str(linked))
-        (linked / ".agents/orchestration/runtime").mkdir(parents=True, exist_ok=True)
-        self.carry_foreign_workflow(carrier, linked)
-        self.assertFalse(
-            (main / ".agents/orchestration/runtime" / (self.OTHER_WORKFLOW + ".json")).exists(),
-            "precondition: the fenced workflow's runtime state is only in the linked worktree")
-        main_before = repo_bytes(main)
-        message = self.claim_blocked(main, source)
-        self.assertRegex(message, loose)
-        self.assertEqual(repo_bytes(main), main_before, "a refused claim writes nothing")
 
 
 class SessionlessCorruptionTests(unittest.TestCase):
@@ -2408,7 +2082,6 @@ class SessionlessCorruptionTests(unittest.TestCase):
 
     def test_p2_v013_unknown_allowed_paths_are_unsupported_live_control_and_cancel_does_not_guess(self):
         fx = self.started_writer()
-        root, workflow = fx["root"], fx["workflow"]
         decision = self.decision(fx, "cancel although the writer's allowed paths cannot be determined")
         attempt_ptr = self.knowledge(fx)["attempts"][fx["attempt_id"]]
         self.damage(fx, fx["boundary_ptr"])
@@ -2418,16 +2091,6 @@ class SessionlessCorruptionTests(unittest.TestCase):
                              revision=self.revision(fx))
         self.assertIn(self.UNSUPPORTED, self.listed(error),
                       "no determinable allowed paths is outside U5: stop for operator quarantine")
-        try:
-            result = runtime.inventory(root)
-        except Exception as caught:  # noqa: BLE001 - an inventory crash is the missing classification
-            self.fail("Phase 2 behavior missing: inventory must classify damaged controls instead of failing: "
-                      f"{type(caught).__name__}: {caught}")
-        rows = [item for item in result["workflows"] if item["workflow_id"] == workflow]
-        self.assertEqual(len(rows), 1, f"Phase 2 behavior missing: inventory has no row for {workflow}: {result}")
-        self.assertFalse(rows[0]["settled"], rows[0])
-        self.assertIn(self.UNSUPPORTED, rows[0]["reasons"],
-                      "a control whose resources cannot be determined conflicts with everything")
 
 
 if __name__ == "__main__":

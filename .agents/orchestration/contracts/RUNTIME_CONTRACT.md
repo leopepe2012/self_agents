@@ -67,25 +67,18 @@ Only an explicit `advisor_mode: checkpoint` at creation opts in. Bootstrap pins 
 
 ## Read-only runtime exit inventory
 
-`python .agents/scripts/knowledge_runtime.py --inventory --root <checkout>` reads every linked worktree without taking locks. Each occurrence reports its physical root, workflow ID, revision, state, status, planner permission, settlement reasons and `warnings`. The default control scan leaves `warnings` empty; add `--audit` for historical terminal diagnostics.
-
-- Duplicate IDs stay separate. A partial or unreadable inventory is not clearance. An unknown entry makes the inventory incomplete.
-- `ignored` lists the legacy `.advisor-sessions` store, the standalone `review-evidence` directory and finished [nested support](./NESTED_DELEGATION_CONTRACT.md#mutation-boundary) allocations. Active support blocks its owning workflow. For request or review parents it appears in the checkout `controls` until it is finished or its host is proven exited.
-- **Terminal** means COMPLETED, CANCELLED or DEFERRED. **Settled** means COMPLETED or CANCELLED without live controls and without open integration debt. Locks, markers, stop fences, open attempts or claims, pending publication or interruption cleanup, unmatched writer reservations, unresolved journals, holds and other active controls block settlement, whatever the audit says.
-- A terminal history error is a warning. It is neither a live control nor permission to skip completion evidence.
+`python -B .agents/scripts/knowledge_inventory.py --inventory --root <checkout>` reads only non-dot `*.json` files directly under that checkout's `.agents/orchestration/runtime/`. A missing directory is empty. The scan does not consult Git, linked worktrees, history or controls.
 
 ### Inventory classification and admission
 
-- Classify the envelope before validation from `definition`, `workflow_id`, `current_state`, profile marker and `projection_version`. Pre-Phase-2 v6 records without `projection_version` and S/Harness/v5 records are `legacy`: read only the envelope and control files.
-- A nonterminal workflow in the checkout blocks child grants (DIRECT, planning, verify) for the whole checkout. Its own `coordination`/`planning` grants are unchanged.
-- A terminal workflow blocks a managed claim only where a remaining live control conflicts with the requested resources. Such controls include an unreleased writer fence, an unrecorded pending effect, a delegated writer and a lock.
-- External writer batches (`TARGETS:` items, planner included) are stricter. Any remaining live control, or open integration debt (`integrated_debt:<attempt>`), leaves a terminal workflow unsettled and refuses the whole batch, whatever its paths and in every linked checkout.
-- A terminal workflow without such a control or debt blocks nothing. [Inventory and grants](./RUNTIME_RECOVERY_CORRECTION.md#inventory-and-grants) leads to the actions that settle them.
-- A control whose resources cannot be determined conflicts with everything as `unsupported_live_control` until the operator quarantines it. Inventory, resource admission, the scope guard and `inspect` share one classifier.
+- `workflows` lists `file`, `current_state` and `settled` in filename order. Only `COMPLETED`, `CANCELLED` and `DEFERRED` are settled. Any other nonblank state string sets `unsettled` to true, including `BLOCKED` and approval waits.
+- Unreadable or unsafe files, invalid JSON and missing or invalid states appear by filename in `warnings` instead of `workflows`. They set `complete` to false independently of `unsettled`. The [external writer guard](#omp-scoped-admission) reports each warning but still uses the readable states. A failed scan or unusable response refuses admission.
+- `create_workflow` serializes the scan and publication under the checkout's `.workflow-create` guard. A running workflow or any warning causes `operation_conflict` without creating state. The error identifies the occupying workflow or names unreadable files to move out of the runtime directory before creation.
+- Terminal [maintenance obligations](./RUNTIME_RECOVERY_CORRECTION.md#inventory-and-grants) stay with their workflow. Claims and Git publication do not check other workflows' attempts, fences or pending effects.
 
 ### Exit inventory report
 
-Every handoff contains a fresh, timestamped inventory report, not a committed list. The report is an observation. It authorizes no cancellation, retry, migration or recovery.
+Every handoff contains a fresh, timestamped inventory report, not a committed list. This deeper report is separate from the admission scan. It authorizes no cancellation, retry, migration or recovery.
 
 1. List **every** top-level runtime JSON, including dot-prefixed controls. Record raw SHA-256, identity, definition or profile, state and status, and evidence namespace. Distinguish controls from workflow instances.
 2. Compare `inspect` with the retained attempts, operation results, snapshot dispositions, publication locks, live parent and writer, pending review, active and correction boundaries, claims, planner and partial recovery, dispatch-return token and verdict, and blockers. Cite exact refs and hashes. Missing or unreadable proof is uncertainty, not absence.
@@ -366,7 +359,7 @@ Before you change the adapter, the host server or the native hooks, read [Host a
 
 ### Main operations
 
-- `create_workflow({workflow_name, advisor_mode?})` accepts the three delivery names. Continue with [setup](#loading-a-workflow).
+- `create_workflow({workflow_name, advisor_mode?})` accepts the three delivery names and enforces [one running workflow per checkout](#inventory-classification-and-admission). Continue with [setup](#loading-a-workflow).
 - `inspect(workflow_id)` returns the raw state SHA-256 as `revision`, plus phase, attempts, outstanding IDs, blockers and possible actions. It is read-only and not approval. Inspect again after a publication or refusal.
 - `put_evidence({workflow_id,name_hint,content})` saves immutable canonical JSON and returns `{ref,sha256}`. For exact UTF-8 text use `content_text` with a `.md` or `.txt` hint. The hint is a simple filename, not a path. Keep actual user approval and ordinary decision evidence here, not host receipts or interruption consent. A pointer alone proves no guard.
 - `submit(workflow_id, expected_revision, operation_id, action, payload)` publishes a validated request by CAS. The ID is `<workflow_id>:<unique-component>`; the component starts with a letter or digit and may then also contain `.`, `_` or `-`.
@@ -413,17 +406,17 @@ TARGETS: src/refund.py, src/handlers/refund*.py
 
 The first spawn of a batch validates every item before any child starts. One bad item refuses the whole batch with its index, cause and a correction hint. Later spawns of that batch also fail. Correct the task text and dispatch a new batch.
 
-Each admitted item is pinned to its actual started child, by native ID and session. Every edit or write rechecks the pinned targets, the role, the [whole checkout inventory](#read-only-runtime-exit-inventory) and the physical path, including a target that has since become a link into runtime. Failure, veto, any terminal status or a restart revokes the pin.
+Each admitted item is pinned to its actual started child, by native ID and session. Every edit or write rechecks the pinned targets, the role, the [checkout inventory](#read-only-runtime-exit-inventory) and the physical path, including a target that has since become a link into runtime. Tester `bash` also rechecks admission. Failure, veto, any terminal status or a restart revokes the pin.
 
 Writers get only declared edits: no other shell and no nested delegation. An admitted tester may run its tests through ordinary `bash` while its declaration is live. Denial of the host bridge still applies, and its edits stay pinned to the declared test files. A tester that only executes tests still declares the test files it covers.
 
-An incomplete inventory, a checkout-level control or any unsettled v6 workflow in a linked worktree refuses an external writer batch. Idle, blocked and approval-waiting workflows count. An in-progress `create_workflow` also refuses it. A writer that is already running is refused at its next write once the new workflow exists.
+A running workflow in this checkout refuses the whole batch with `workflow conflict` if any external writer is not a planner. File warnings alone do not refuse the batch. During creation the same host suspends declared writes; once a workflow exists, non-planners fail their next admission check.
 
 Exceptions:
 
 - **Readers** need no line. `req_analyzer` and `explorer` may write only to `.analysis/**` and `.codegraph/**`, plus explicitly allocated nested explorer support under the nested contract. This support is not DIRECT production or runtime authority. Any other reader needs a verified installed read-only profile, rechecked at spawn. A role name is not evidence, a task-supplied tool list refuses and unknown capabilities fail closed.
 - **v6 managed writers** with a `KNOWLEDGE_CORE_BOUNDARY` or `KNOWLEDGE_CORE_CORRECTION` line keep their claim's `allowed_paths`. A `TARGETS:` line never widens them and is not combined with them.
-- **Planner window.** While exactly one v6 workflow is unsettled, a batch whose only writers are planners (readers allowed) is admitted when all of this holds: that workflow's state has a matching revision; it reports `planner_permitted` with only `nonterminal` reasons and no controls; all targets lie in one `.agents/plans/<package>/`; and every already-named artifact slot matches the declared file of that name. Every write rechecks the window. Once it changes the write is refused and the pin revoked, so later writes by that child get the read-only `needs a declared writer` refusal.
+- **Planners** may write their declared targets under `.agents/plans/` in any phase, across multiple directories. Readers may join a planner-only writer batch.
 
 Main declares nothing for its own effects. Its edits and commands outside runtime are allowed, with a warning beside a live workflow. Any main call that names workflow runtime state of any worktree refuses, inline code included, except the commands below. Main reaches the host only through the registered host tools.
 
@@ -460,14 +453,14 @@ Admit an occurrence only when all of this holds:
 1. The spent attempts are below the budget.
 2. The work has no effective head.
 3. The nearest predecessor attempt, if any, is retired.
-4. No pending effect or fence conflicts with the requested resources.
+4. The workflow has no pending Git effect requiring reconciliation.
 5. No integration debt blocks the work.
 
 Prepare, claim and historical replay also check the retry predecessor and the effective schedule. Claim rechecks the armed slot and entry, approval, attempt identity, unused dispatch ID and staging reservation before any spawn. If admission refuses, or the work already has an attempt, that is an [exception](#when-to-read-the-recovery-contract).
 
 #### Claim and lifecycle evidence
 
-- The claim evidence is `knowledge-core-dispatch-claim/v1` with `workflow_id`, the boundary pointer, `dispatch_id` and `intent_digest`. A committed claim records the workflow, logical slot, dispatch, unique attempt, operation, boundary, phase, role, approval, allowed paths, baseline, host PID and start, and the workspace where one applies. It is a reservation, not delivery. Exactly one native task and role must match it, and the host adapter consumes the reservation once, before the subagent spawns. The adapter publishes `admitted` or a synchronous `vetoed` through its private `native-event` method; you never publish either. Competing open attempts on overlapping paths block each other, also across workflows.
+- The claim evidence is `knowledge-core-dispatch-claim/v1` with `workflow_id`, the boundary pointer, `dispatch_id` and `intent_digest`. A committed claim records the workflow, logical slot, dispatch, unique attempt, operation, boundary, phase, role, approval, allowed paths, baseline, host PID and start, and the workspace where one applies. It is a reservation, not delivery. Exactly one native task and role must match it, and the host adapter consumes the reservation once, before the subagent spawns. The adapter publishes `admitted` or a synchronous `vetoed` through its private `native-event` method; you never publish either. An occupied dispatch slot blocks another claim in that workflow.
 - Never dispatch or transition over unresolved work. Never redispatch to resolve a doubt.
 - Only the matching native chain certifies a return: admitted, started and terminal, bound to the original workflow, attempt, call ID, index and role, with the actual child ID and session. Retain the SHA-256 of the child session path as evidence. A missing or substituted chain cannot certify a return. Late callbacks stay on the original attempt.
 - A positive synchronous veto proves nonexecution only when it is bound to the same workflow, attempt, call ID, index and role. A veto of another item never retires this attempt.

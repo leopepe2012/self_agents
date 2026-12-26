@@ -24,6 +24,7 @@ from check_knowledge_targets import (CheckError, canonical_digest, digest_bytes,
     evidence_membership_pass, git, ignored_runtime_ref, optional_regular_path, require_git_root, strict_json)
 from knowledge_bootstrap import canonical_bytes, _temporary, _sync_dir
 import knowledge_core as core
+import knowledge_inventory
 from knowledge_lifecycle import inspect_lifecycle, lifecycle_ref
 import knowledge_process as process
 from knowledge_plan_controls import PLAN_SLOTS, publication_slot
@@ -57,10 +58,8 @@ _RECEIPT_ONLY = frozenset({"record-indexed-hold", "record-finalization-hold", "r
 # resubmit with the decision under a new operation without a refusal receipt.
 _UNRECEIPTED_REFUSALS = frozenset({"grant-attempt", "non-delivery", "successor", "cancel", "release-fence",
                                    "settle-uncertain-effect"})
-# Budget, debt and cross-workflow resource refusals are reported with no state effect, so the
-# same request can succeed unchanged once a grant, settlement, fence release or foreign
-# reconciliation is published (`_resources` raises `resource_fenced` / `unsupported_live_control`).
-# A correction log that differs from its operations gets no receipt either.
+# Leave the request retryable after a grant, settlement or fence release.
+# Corrupt controls and inconsistent correction logs get no receipt either.
 _UNRECEIPTED_CODES = frozenset({"slot_attempts_exhausted", "integrated_debt", "corrupt_control",
                                 "resource_fenced", "successor_correction_invalid", UNSUPPORTED_LIVE_CONTROL})
 # Open integration debt blocks forward progress and admission (design §4.4); retirement,
@@ -298,11 +297,8 @@ def publish_approval(root, state, expected, result, *, plan=None):
         expected = digest_bytes(canonical_bytes(before))
         state["operation_head"] = before["operation_head"]
 
-    # The caller holds the state lock; see `_resource_guard` for the order and why it is held to the CAS.
-    with _exclusive(_resource_guard(root)):
-        _resources(root, workflow, {"allowed_paths": [entry["path"] for entry in manifest]})
-        result["plan_publication"] = snapshot.publish_plan(
-            root, target, base, manifest, operation_id=request["operation_id"], reserve=reserve)
+    result["plan_publication"] = snapshot.publish_plan(
+        root, target, base, manifest, operation_id=request["operation_id"], reserve=reserve)
     return expected
 
 
@@ -335,10 +331,7 @@ def _recover_plan(root, ref, state, revision, pending):
         else:
             raise OperationError("plan_publication_pending", "Unexpected plan publication operation")
         updated["operation_head"] = state["operation_head"]
-        # Resuming may still run the reserved ref CAS: re-check the fences first (`_resource_guard`).
-        with _exclusive(_resource_guard(root)):
-            _resources(root, workflow, {"allowed_paths": [entry["path"] for entry in intent["manifest"]]})
-            result["plan_publication"] = snapshot.recover_plan(root, intent)
+        result["plan_publication"] = snapshot.recover_plan(root, intent)
         _commit(root, root / ref, updated, revision, result)
     return result
 
@@ -1052,102 +1045,6 @@ def _save_attempt(root, k, attempt):
     k.setdefault("attempts", {})[attempt["attempt_id"]] = store(root, attempt["workflow_id"], "attempt", attempt)
 
 
-def _resource_guard(root):
-    """The single `.workflow-resources` exclusion shared by every linked checkout of the repository.
-
-    It lives in the Git common directory, so claims and the plan, integrate and revert ref CASes of
-    all checkouts serialize on one guard. Each publisher re-runs `_resources` under it before any
-    Git object or reservation is written and holds it through the CAS, so no claim can interleave.
-    Lock order (deadlock avoidance): `.operations-<workflow>`, then that workflow's state lock, then
-    this exclusion; never acquire an earlier one while holding it. Only `_exclusive` waits (60 s,
-    then `slot_busy`), so a contended guard degrades to a refusal, not a hang.
-    """
-    common = git(root, "rev-parse", "--git-common-dir").stdout.decode().strip()
-    return (Path(root) / common).resolve() / ".workflow-resources"
-
-
-def _checkouts(root):
-    """Every checkout `git worktree list` records; an unreadable listing is an unknown control."""
-    raw = git(root, "worktree", "list", "--porcelain", "-z").stdout
-    if not raw.endswith(b"\0\0"):
-        raise CheckError(UNSUPPORTED_LIVE_CONTROL, "Incomplete worktree inventory")
-    checkouts = []
-    for record in raw[:-2].split(b"\0\0"):
-        first = record.partition(b"\0")[0]
-        if not first.startswith(b"worktree "):
-            raise CheckError(UNSUPPORTED_LIVE_CONTROL, "Invalid linked worktree record")
-        checkouts.append(Path(os.fsdecode(first[len(b"worktree "):])))
-    return checkouts
-
-
-def _pending_paths(record, attempts):
-    """Paths a reserved, unsettled Git publication may still change; KeyError when unknown."""
-    result = record["result"]
-    effect = result["effect"]
-    if effect == "plan-publication":
-        return [entry["path"] for entry in result["plan_publication"]["manifest"]]
-    if effect == "revert":
-        return result["revert"]["paths"]
-    if effect == "reconcile-snapshot":
-        return attempts[result["attempt_id"]][1]
-    raise KeyError(effect)
-
-
-def _resources(root, workflow, boundary):
-    """Refuse `boundary["allowed_paths"]` while another workflow in any linked checkout may write them.
-
-    Conflicts are an open attempt, an unreleased writer fence (terminal workflows included) and an
-    unsettled pending Git publication of another workflow. A checkout, workflow record or control
-    whose resources cannot be determined conflicts with everything (`unsupported_live_control`).
-    Only the caller's own record in its own checkout is exempt; an ID shared across checkouts is not.
-    """
-    requested = {p.casefold() for p in boundary.get("allowed_paths", [])}
-    if not requested:
-        return
-    home = os.path.normcase(str(Path(root).resolve()))
-    for checkout in _checkouts(root):
-        try:
-            own = os.path.normcase(str(checkout.resolve(strict=True))) == home
-            runtime = checkout / core.PREFIX
-            states = sorted(runtime.glob("*.json")) if runtime.is_dir() else []
-        except OSError as exc:
-            raise CheckError(UNSUPPORTED_LIVE_CONTROL, f"Prune or restore the unreadable checkout {checkout}") from exc
-        for path in states:
-            if not path.name.startswith(".") and not (own and path.stem == workflow):
-                _foreign_conflict(checkout, path, requested)
-
-
-def _foreign_conflict(checkout, path, requested):
-    other = path.stem
-    try:
-        state = strict_json(evidence_bytes(checkout, path.relative_to(checkout).as_posix()), path.name,
-                            UNSUPPORTED_LIVE_CONTROL)
-        if not isinstance(state, dict) or state.get("workflow_id") != other:
-            raise CheckError(UNSUPPORTED_LIVE_CONTROL, "Workflow record differs from its file")
-        k = (state.get("execution") or {}).get("project_knowledge") or {}
-        attempts = {attempt["attempt_id"]: (attempt["status"], armed.get("allowed_paths", []))
-                    for attempt, armed, _ in _attempts(checkout, other, k)}
-        fences = [fence["paths"] for fence in unreleased_fences(checkout, other, k)]
-        pending = _pending_integration(checkout, state, historical=True)
-        pending_paths = _pending_paths(pending, attempts) if pending else []
-    except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
-        raise CheckError(UNSUPPORTED_LIVE_CONTROL,
-                         f"Inspect workflow {other} in {checkout}: its resources cannot be determined") from exc
-
-    def overlaps(paths):
-        return requested.intersection(p.casefold() for p in paths)
-
-    if any(status == "open" and overlaps(paths) for status, paths in attempts.values()):
-        raise CheckError("slot_busy", "Reconcile the conflicting workflow attempt first")
-    # A terminal workflow still blocks through the resources its unreleased writer fences hold.
-    if any(overlaps(paths) for paths in fences):
-        raise CheckError("resource_fenced", "Release the intersecting writer fence of " + other + " first")
-    if overlaps(pending_paths):
-        raise CheckError("resource_fenced", "Reconcile the pending Git publication of " + other + " first")
-    if k.get("dispatch_claim") and not k.get("attempts"):
-        raise CheckError(UNSUPPORTED_LIVE_CONTROL, "Inspect the unresolved foreign claim of " + other)
-
-
 def _claim(root, state, request, host):
     require_dispatch(root, "submit", host)
     workflow = state["workflow_id"]
@@ -1164,7 +1061,6 @@ def _claim(root, state, request, host):
     core.worktree.require_parent_idle(root, workflow)
     if isinstance(host, _BridgeHost) and identity != host.identity:
         raise CheckError("process_unknown", "The original host instance changed before claim")
-    _resources(root, workflow, boundary)
     workspace = None
     if boundary["contract"] == core.MUTATION:
         _writer_scope(state, boundary)
@@ -1594,13 +1490,10 @@ def _reconcile(root, state, payload, reserve):
     else:
         # Do not even restore a missing pin until the request selects the
         # original terminal, baseline and an admissible immutable delta.
-        # Fence re-check before any byte is written, held through the ref CAS (`_resource_guard`).
-        with _exclusive(_resource_guard(root)):
-            _resources(root, state["workflow_id"], scope)
-            validation = snapshot.validate_scope(root, frozen, scope, role)
-            if not validation["reasons"] and not attempt.get("native_lifecycle"):
-                snapshot.terminal_snapshot(root, workspace, chain["terminal"], recover=True)
-            result = snapshot.integrate(root, frozen, scope, role, payload["expected_old_oid"], on_event=reserve)
+        validation = snapshot.validate_scope(root, frozen, scope, role)
+        if not validation["reasons"] and not attempt.get("native_lifecycle"):
+            snapshot.terminal_snapshot(root, workspace, chain["terminal"], recover=True)
+        result = snapshot.integrate(root, frozen, scope, role, payload["expected_old_oid"], on_event=reserve)
         if result["disposition"] not in ("integrated", "already_integrated", "empty"):
             return result, []
         attempt["status"] = "integrated"
@@ -1918,7 +1811,7 @@ def _revert(root, path, state, request, view, head, decision):
     """`revert` of an integration receipt (design §5.2, §5.3), inside the caller's state lock.
 
     The frontier and head checks already passed. The Git effect is reserved as a pending
-    operation under this state lock, then taken under resource exclusion; `snapshot.revert`
+    operation under this state lock. `snapshot.revert`
     owns the marker plus expected-old CAS, so a conflict or drift before it leaves state, ref and
     bytes unchanged. The final CAS publishes successor, `reverted` settlement, attempt and
     decision together; the fold then withdraws the receipt head and any linked delivery.
@@ -1941,10 +1834,7 @@ def _revert(root, path, state, request, view, head, decision):
                 status="pending")
         revision = digest_bytes(canonical_bytes(state))
 
-    # The successor holds the state lock; re-check fences through the CAS (`_resource_guard`).
-    with _exclusive(_resource_guard(root)):
-        _resources(root, workflow, {"allowed_paths": receipt["paths"]})
-        git_result = snapshot.revert(root, receipt, operation_id=request["operation_id"], reserve=reserve)["git"]
+    git_result = snapshot.revert(root, receipt, operation_id=request["operation_id"], reserve=reserve)["git"]
     seq = k["publication_seq"] + 1
     stale, rewind_to = projection.cutoff(k, head["pointers"], head["seq"], seq)
     invalidated = [target] + [{"kind": "delivery", "ref": pointer} for pointer in head["pointers"][1:]]
@@ -2247,8 +2137,8 @@ def _settle_uncertain(root, ref, state, request, host):
     """`settle-uncertain-effect` (contract uncertain-effects): close one unprovable pending effect.
 
     Needs the recorded publisher host to have exited, no unreleased writer fence on the effect's
-    paths, and a separate user decision consenting to the baseline the host observes under CAS and
-    resource exclusion. The stored settlement binds that observed baseline (target OID and every
+    paths, and a separate user decision consenting to the baseline the host observes under the
+    workflow state lock. The stored settlement binds that observed baseline (target OID and every
     path hash); the decision is refused only when it contradicts it (see `_contradicts_baseline`).
     It marks the reservation
     `settled_uncertain`. It assumes no outcome, runs no Git, creates no delivery and releases no
@@ -2283,8 +2173,7 @@ def _settle_uncertain(root, ref, state, request, host):
         if any(fence["reason"] == WRITER_FENCE and paths & set(fence["paths"])
                for fence in unreleased_fences(root, workflow, k)):
             raise CheckError("resource_fenced", "Release the writer fences on these paths first")
-        with _exclusive(_resource_guard(root)):
-            baseline = snapshot.observe_baseline(root, record["target_ref"], record["paths"])
+        baseline = snapshot.observe_baseline(root, record["target_ref"], record["paths"])
         if _contradicts_baseline(_decision_text(root, workflow, decision), baseline["paths"], baseline["target_oid"]):
             raise OperationError("baseline_unconfirmed", "The user decision names a target OID or path hash other "
                                  "than the observed baseline", details={"baseline": baseline})
@@ -2383,8 +2272,7 @@ def _drift_cleared(root, workflow, path, record, decision):
     postimage = {item["path"]: item["expected_hash"] for item in effect.get("checkout_drift") or ()}
     if effect.get("contract") != PENDING_EFFECT_CONTRACT or sorted(postimage) != record["paths"]:
         raise CheckError("fence_invalid", "The drift fence differs from its recorded pending effect")
-    with _exclusive(_resource_guard(root)):
-        observed = snapshot.observe_baseline(root, effect["target_ref"], record["paths"])
+    observed = snapshot.observe_baseline(root, effect["target_ref"], record["paths"])
     if observed["paths"] == postimage:
         return {"baseline": observed, "cleared_by": "postimage"}
     text = _decision_text(root, workflow, decision)
@@ -2513,10 +2401,9 @@ def _publish(root, ref, state, request, host):
         target = root / ref
         with state_lock(target, revision, operation=action, boundary=payload.get("boundary")):
             if action == "claim":
-                with _exclusive(_resource_guard(root)):
-                    result = _claim(root, state, request, host)
-                    _commit(root, target, state, revision, result,
-                            facts=_attempt_facts(state, payload, result["attempt_id"]))
+                result = _claim(root, state, request, host)
+                _commit(root, target, state, revision, result,
+                        facts=_attempt_facts(state, payload, result["attempt_id"]))
             else:
                 def reserve(name, aid):
                     nonlocal revision
@@ -2941,7 +2828,16 @@ def _create_workflow(root, params):
     target = root / ref
     target.parent.mkdir(parents=True, exist_ok=True)
     raw = canonical_bytes(state)
-    with publication_guard(target):
+    # Different workflow IDs must serialize the checkout scan and publication together.
+    with _exclusive(target.parent / ".workflow-create"):
+        inventory = knowledge_inventory.inventory(root)
+        if inventory["warnings"]:
+            raise OperationError("operation_conflict", " ".join(
+                f"Move {name} out of .agents/orchestration/runtime/ before creating a workflow."
+                for name in inventory["warnings"]))
+        for row in inventory["workflows"]:
+            if not row["settled"]:
+                raise OperationError("operation_conflict", f"Workflow {row['file']} occupies this checkout")
         if target.exists() or (target.parent / (workflow + "-evidence")).exists():
             raise OperationError("operation_conflict", "Workflow identity already exists")
         staged = _temporary(target.parent, raw)

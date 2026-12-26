@@ -1173,7 +1173,7 @@ class SessionlessAttemptLifecycleTests(unittest.TestCase):
 
 
 # CR-010 legacy-owner and sessionless inventory policy vectors.
-from inventory_cr010_vectors import InventoryPolicyTests, LegacyOwnerHistoricalTests  # noqa: E402
+from inventory_cr010_vectors import LegacyOwnerHistoricalTests  # noqa: E402
 
 # Generic default-v6 admission-refusal vectors (transferred from the retired Harness admission suite).
 import copy  # noqa: E402

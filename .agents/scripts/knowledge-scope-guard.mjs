@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { digest, physical } from './advisor-session.mjs';
 
-const runtime=fileURLToPath(new URL('./knowledge_runtime.py',import.meta.url));
+const inventoryScript=fileURLToPath(new URL('./knowledge_inventory.py',import.meta.url));
 const adapterRoot=fileURLToPath(new URL('../../.omp/agents/',import.meta.url));
 const testPath=/(^|\/)(tests?|__tests__|specs?)(\/|$)|(^|\/)test_[^/]+$|\.(test|spec)\.[^/]+$/i;
 const support=new Set(['req_analyzer','explorer']);
@@ -23,15 +23,6 @@ const declaredKinds={implementer:'production',worker:'production',tester:'test',
 const runtimeRef=/(^|\/)\.agents\/orchestration\/runtime(?:\/|$)/i;
 const lines=text=>String(text??'').split(/\r?\n/);
 const pathKind=ref=>/^\.agents\/plans\//i.test(ref)?'plan':testPath.test(ref)?'test':'production';
-// Planning artifact slots of a v6 workflow state and the file names each accepts.
-const slots={spec:['spec.md'],tasks:['tasks.md'],
-  implementation_plan:['implementation-plan.md','implementation_plan.md','implementation.md','plan.md'],
-  verification_plan:['verification-plan.md','verification_plan.md','verification.md']};
-const slotFor=name=>Object.keys(slots).find(slot=>slots[slot].includes(name));
-const planPackage=ref=>{
-  const parts=ref.split('/');
-  return parts.length>3 && parts[0]==='.agents' && parts[1]==='plans' ? parts.slice(0,3).join('/') : undefined;
-};
 
 // Native task discovery can include bundled or installed agents with no
 // project file. Only accept a host-advertised read-only definition; every
@@ -56,9 +47,8 @@ function readerProfile(pi,root,role) {
   if(Array.isArray(roles) && roles.includes(role) && tagged) return digest(tagged);
 }
 
-// The host inventory of the checkout; any checkout-level control refuses every writer.
 function inventory(root) {
-  const result=spawnSync('python',['-B',runtime,'--inventory','--root',root],{cwd:root,encoding:'utf8',windowsHide:true,
+  const result=spawnSync('python',['-B',inventoryScript,'--inventory','--root',root],{cwd:root,encoding:'utf8',windowsHide:true,
     timeout:10000,killSignal:'SIGKILL',maxBuffer:4*1024*1024});
   requireScope(!result.error && result.status===0,
     `incomplete workflow inventory: python ${result.error?.code??'failed'}`);
@@ -66,47 +56,21 @@ function inventory(root) {
   let report;
   try { report=JSON.parse(raw); }
   catch { throw Error('incomplete workflow inventory: invalid response'); }
-  requireScope(report?.complete===true && Array.isArray(report.roots) && report.roots.some(r=>path.normalize(r)===root) &&
-    Array.isArray(report.workflows) && Array.isArray(report.controls) &&
-    typeof report.unsettled==='boolean','incomplete workflow inventory');
-  requireScope(report.controls.length===0,'workflow conflict: active checkout-level controls');
+  requireScope(typeof report?.unsettled==='boolean' && Array.isArray(report.workflows) &&
+    Array.isArray(report.warnings) && report.warnings.every(name=>typeof name==='string' && name.length),
+    'incomplete workflow inventory');
   return report;
 }
 
-// External writers run only while every workflow of the checkout is settled.
-// The one exception keeps phase 1 (design §6.5(1)): planner items may write a
-// single plan package inside the planning window of the one unsettled workflow,
-// whose id is returned; undefined means everything is settled. There is no
-// workflow selector: the host infers the owner from the inventory alone.
-function writerWindow(root,writers,checked) {
+// Unreadable states warn without overriding a readable workflow in this checkout.
+function writerWindow(root,writers,ctx) {
   const report=inventory(root);
-  if(!report.unsettled && report.workflows.every(w=>w.settled===true)) return;
-  const outsider=writers.find(row=>row.role!=='planner');
-  requireScope(!outsider,`settle every workflow before external writers run; item ${outsider?.index} (${outsider?.role}) is not a planner, and only planner items write inside the planning window of a live workflow`);
-  const owners=report.workflows.filter(w=>w.settled!==true);
-  requireScope(owners.length===1,`settle every workflow before external writers run; a planning window needs exactly one unsettled workflow, found ${owners.length}`);
-  const [owner]=owners, id=owner.workflow_id;
-  requireScope(typeof owner.root==='string' && path.normalize(owner.root)===root,`workflow conflict: unsettled workflow ${id} belongs to another checkout root`);
-  requireScope(Array.isArray(owner.reasons) && owner.reasons.length>0 && owner.reasons.every(reason=>reason==='nonterminal'),
-    `workflow conflict: ${id} is unsettled for ${Array.isArray(owner.reasons)?owner.reasons.join(', '):'unknown reasons'}; planner items write only while it is merely nonterminal`);
-  requireScope(owner.planner_permitted===true,`workflow conflict: ${id} is not in a planning state; planner items write only inside its planning window`);
-  // Pin the state to the inventoried bytes so a concurrent transition cannot slip in.
-  const bytes=fs.readFileSync(checked(root,`.agents/orchestration/runtime/${id}.json`));
-  requireScope(digest(bytes)===owner.revision,`wrong workflow revision: ${id} changed after the inventory; retry`);
-  const state=JSON.parse(bytes);
-  requireScope(state?.workflow_id===id && state.workflow_definition_version===6,`wrong workflow revision: ${id} is not a v6 workflow state`);
-  const targets=writers.flatMap(row=>row.item.targets.map(target=>({index:row.index,target})));
-  const pkg=planPackage(targets[0].target);
-  const stray=targets.find(({target})=>!pkg || planPackage(target)!==pkg);
-  requireScope(!stray,`item ${stray?.index} (planner): ${stray?.target} is outside the one plan package ${pkg??'.agents/plans/<package>'}; declare every planner target under a single .agents/plans/<package>/`);
-  for(const [slot,names] of Object.entries(slots)) {
-    const ref=state.artifacts?.[slot];
-    if(!ref) continue;
-    requireScope(names.some(name=>ref===pkg+'/'+name),`wrong planning package or slot: ${id} names its ${slot} as ${ref}, outside ${pkg}`);
-    const wrong=targets.find(({target})=>slotFor(path.posix.basename(target))===slot && target!==ref);
-    requireScope(!wrong,`item ${wrong?.index} (planner): planning slot differs from workflow; ${wrong?.target} is the ${slot} file, but ${id} names ${ref}`);
+  for(const name of report.warnings) {
+    const text=`Knowledge: unreadable workflow state: ${name}`;
+    if(ctx.ui?.notify) ctx.ui.notify(text,'warning'); else console.warn(text);
   }
-  return id;
+  requireScope(!report.unsettled || writers.every(row=>row.role==='planner'),
+    'workflow conflict: only external planners may write while a workflow is running in this checkout');
 }
 
 function exactPath(root,ref,checked) {
@@ -202,18 +166,14 @@ export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRu
     }
     requireScope(!creating,'workflow creation in progress');
   }
-  function validateDeclared(row) {
+  function validateDeclared(row,ctx) {
     liveDeclared(row);
-    // Repeat the admission rule; a writer never crosses into another window.
-    try {
-      const window=writerWindow(row.root,[row],checked);
-      requireScope(window===row.window,`workflow conflict: writer admitted ${row.window?`in the planning window of ${row.window}`:'while every workflow was settled'}, but the checkout is now ${window?`in the planning window of ${window}`:'settled'}`);
-    }
+    try { writerWindow(row.root,[row],ctx); }
     catch(error) { finish(row); throw error; }
   }
   // All items are judged before any reservation exists, so one bad item
   // starts nothing. Readers need no line; writers need exactly one.
-  function admitBatch(batch) {
+  function admitBatch(batch,ctx) {
     const {root,items}=batch, owned=new Set();
     const rows=items.map(({agent:role,task,taskFile},index)=>{
       const kind=declaredKinds[role];
@@ -232,7 +192,7 @@ export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRu
         }
         const row={role,root,index,status:'reserved',item:{role,targets}};
         row.requireLive=()=>liveDeclared(row);
-        row.validate=()=>validateDeclared(row);
+        row.validate=ctx=>validateDeclared(row,ctx);
         return row;
       } catch(error) {
         throw Error(`item ${index} (${role}): ${error.message}; correct it with exactly one line "TARGETS: <relative/path>, <dir/prefix*.ext>" naming ${kind} files`);
@@ -241,16 +201,13 @@ export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRu
     if(rows.some(row=>row.item)) {
       requireScope(getRoot()===root,'attached main host required for external writers');
       const writers=rows.filter(row=>row.item);
-      let window;
-      try { window=writerWindow(root,writers,checked); }
+      try { writerWindow(root,writers,ctx); }
       catch(error) { throw Error(`external writer batch refused before any start: ${error.message}`); }
-      for(const row of writers) row.window=window;
     }
     return rows;
   }
   async function createWorkflow(request) {
-    // Live declared writers are not awaited: each next write rechecks the
-    // inventory and is refused once the new workflow exists.
+    // Existing writers recheck admission on their next write; creation need not wait.
     requireScope(!creating,'workflow creation already in progress');
     creating=true;
     try { return await request(); } finally { creating=false; }
@@ -276,7 +233,7 @@ export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRu
     if(batch) {
       requireScope(!batch.refused,batch.refused);
       if(!dispatches.has(id)) {
-        try { dispatches.set(id,admitBatch(batch)); }
+        try { dispatches.set(id,admitBatch(batch,ctx)); }
         catch(error) { pending.set(id,{...batch,refused:error.message}); throw error; }
       }
     }
@@ -344,12 +301,12 @@ export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRu
     // Bash gets main's literal runtime classifier only: writes to other
     // non-runtime paths stay cooperative, not exact-target enforcement.
     if(tool==='bash' && item.role==='tester') {
-      child.validate();
+      child.validate(ctx);
       shellRuntime(input,typeof ctx.cwd==='string' && path.isAbsolute(ctx.cwd) ? ctx.cwd : root,root);
       return true;
     }
     requireScope(file,'use only declared edits; no other shell or delegation');
-    child.validate();
+    child.validate(ctx);
     return {input:mapTargets(input,name=>{
       const target=route(root,item.targets,name);
       // A declared file pinned at dispatch can since have become a link into runtime.
