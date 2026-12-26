@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from runtime_state_publication import (digest, state_lock, replace_locked, publication_guard,
-                                       guard_path, lock_path, failure_operation_outcome,
+                                       guard_path, failure_operation_outcome,
                                        read_expected_state, StateConflictError, observe_state_commit)
 
 
@@ -308,28 +308,6 @@ class StatePublicationTests(unittest.TestCase):
         self.assertIsNone(info["observed"])
         self.assertFalse(info["transition_authorized"])
 
-    def test_failed_cleanup_does_not_imply_uncommitted_state(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "wf.json"
-            staged = Path(tmp) / "staged"
-            target.write_bytes(b"old")
-            staged.write_bytes(b"new")
-            expected = digest(b"old")
-            with self.assertRaises(OSError):
-                with state_lock(target, expected):
-                    replace_locked(staged, target, expected)
-                    # Simulate a replaced lock that must not be unlinked.
-                    lock_path(target).write_bytes(b"foreign")
-            self.assertEqual(target.read_bytes(), b"new")
-            self.assertEqual(lock_path(target).read_bytes(), b"foreign")
-            audit = {"ref": "diagnostic.json", "sha256": "a" * 64}
-            outcome = failure_operation_outcome("input_unreadable", publication_attempted=True,
-                                                audit_ref=audit)
-            self.assertEqual(outcome["publication_outcome"], "unknown")
-            self.assertEqual(outcome["action"], "reconcile_publication")
-            self.assertEqual(outcome["audit_ref"], audit)
-            self.assertFalse(outcome["retry_safe"])
-
     def test_state_cas_is_not_immutable_evidence_failure(self):
         from check_knowledge_targets import CheckError, evidence_bytes
         with tempfile.TemporaryDirectory() as tmp:
@@ -364,7 +342,7 @@ class StatePublicationTests(unittest.TestCase):
             with self.assertRaises(CheckError):
                 read_expected_state(root,ref,old)
 
-    def test_confirmed_commit_survives_cleanup_failure(self):
+    def test_confirmed_commit_survives_a_later_failure(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -375,26 +353,22 @@ class StatePublicationTests(unittest.TestCase):
             def publish(root,ref,expected):
                 with state_lock(target,expected):
                     replace_locked(staged,target,expected)
-                    lock_path(target).write_bytes(b"foreign")
+                    raise OSError("failed after the replacement")
             target.write_bytes(b"old")
             staged.write_bytes(b"new")
             with self.assertRaises(OSError) as failure:
                 publish(root,ref,digest(b"old"))
             err=failure.exception
             self.assertEqual(err.committed_state_sha256,digest(b"new"))
-            self.assertTrue(err.publication_cleanup_failed)
             self.assertFalse(err.publication_precommit)
             self.assertEqual(target.read_bytes(),b"new")
-            self.assertEqual(lock_path(target).read_bytes(),b"foreign")
             outcome=failure_operation_outcome("input_unreadable",publication_attempted=True,
-                committed_sha=err.committed_state_sha256,cleanup_failed=err.publication_cleanup_failed)
+                committed_sha=err.committed_state_sha256)
             self.assertEqual(outcome["publication_outcome"],"committed")
-            self.assertEqual(outcome["cleanup_outcome"],"failed")
             self.assertEqual(outcome["action"],"reconcile_committed_publication")
             self.assertFalse(outcome["retry_safe"])
             self.assertEqual(outcome["execution_outcome"],"unknown")
             # A different invocation cannot inherit the previous observation.
-            lock_path(target).unlink()
             staged.write_bytes(b"other")
             import os
             actual_replace=os.replace
@@ -529,22 +503,54 @@ class StatePublicationTests(unittest.TestCase):
             self.assertFalse(target.with_name("wf-core-update.lock").exists())
 
     def test_staged_guard_refuses_concurrent_recovery_and_persists_identity(self):
-        import json
         with tempfile.TemporaryDirectory() as tmp:
             target=Path(tmp)/"wf.json"
             target.write_bytes(b"old")
-            expected=digest(b"old")
-            with state_lock(target,expected,operation="claim",boundary={"ref":"fixture"}) as guard:
-                lock=json.loads(lock_path(target).read_text(encoding="utf-8"))
-                self.assertEqual(lock["guard_token"],guard)
-                self.assertEqual(lock["expected_state_sha256"],expected)
+            with state_lock(target,digest(b"old")) as guard:
                 with self.assertRaises(FileExistsError):
                     with publication_guard(target,create=False):
-                        self.fail("recovery overlapped live publisher")
-            self.assertFalse(lock_path(target).exists())
+                        self.fail("second holder overlapped a live publisher")
             self.assertTrue(guard_path(target).exists())
             with publication_guard(target,create=False) as same:
                 self.assertEqual(same,guard)
+
+    def test_s3_dead_state_writer(self):
+        import subprocess
+        scripts = str(Path(__file__).resolve().parents[1] / "scripts")
+        holder = ("import sys\n"
+                  "sys.dont_write_bytecode = True\n"
+                  "sys.path.insert(0, sys.argv[1])\n"
+                  "from pathlib import Path\n"
+                  "from runtime_state_publication import state_lock\n"
+                  "with state_lock(Path(sys.argv[2]), sys.argv[3]):\n"
+                  "    print('locked', flush=True)\n"
+                  "    sys.stdin.read()\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "wf.json"
+            staged = Path(tmp) / "staged"
+            target.write_bytes(b"old")
+            staged.write_bytes(b"new")
+            expected = digest(b"old")
+            child = subprocess.Popen([sys.executable, "-c", holder, scripts, str(target), expected],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(child.stdout.readline().strip(), "locked")
+                with self.assertRaises(FileExistsError):
+                    with state_lock(target, expected):
+                        self.fail("a second writer entered while the holder was alive")
+                self.assertEqual(target.read_bytes(), b"old")
+            finally:
+                child.kill()
+                child.communicate(timeout=30)
+            try:
+                with state_lock(target, expected):
+                    replace_locked(staged, target, expected)
+            except FileExistsError as error:
+                self.fail(f"a dead writer still blocks the next writer: {error}")
+            self.assertEqual(target.read_bytes(), b"new")
+            with self.assertRaises(StateConflictError):
+                with state_lock(target, expected):
+                    self.fail("stale writer acquired state")
 
     def test_empty_guard_is_completed_only_by_a_creating_caller(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1164,19 +1170,8 @@ operations._serve_request(root, process.host_identity(os.getppid()),
 
         crash_view = module.inspect(root, workflow, host=host)
         self.assertIn("pending:" + pending_id, crash_view["blockers"])
-        self.assertIn("publication_lock", crash_view["blockers"])
-        self.assertEqual(crash_view["allowed_actions"], ["recover-lock"])
-        from knowledge_recovery_control import retained_lock
-        state_now = json.loads((root / state_ref).read_text(encoding="utf-8"))
-        diagnostic = retained_lock(root, state_now, {})["diagnostic"]
-        diagnostic_ptr = pointer_file(
-            root, evidence_prefix + f"p1-pending-lock-{uuid.uuid4().hex}.json", diagnostic)
-        recovered = submit_request(
-            root, workflow, crash_view["revision"], f"{workflow}:recover-pending-lock",
-            "recover-lock", {"diagnostic": diagnostic_ptr})
-        self.assertEqual(recovered["status"], "committed")
-        pending_view = module.inspect(root, workflow, host=host)
-        self.assertIn("pending:" + pending_id, pending_view["blockers"])
+        # The dead publisher leaves no lock to repair: only the pending effect blocks.
+        pending_view = crash_view
         self.assertEqual(pending_view["allowed_actions"], ["cancel", "reconcile-snapshot"])
         pending_operation = module.operation(root, pending_id, host=host)
         self.assertEqual(pending_operation["status"], "pending")

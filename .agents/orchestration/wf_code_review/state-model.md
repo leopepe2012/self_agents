@@ -62,7 +62,7 @@ Prioritize changed code and runtime-affecting artifacts, use plan or memory file
 - **Agent:** `code_reviewer`
 - **Approval required:** no
 - **Expected outputs:** `review_report`, `review_findings`, `review_summary`, `primary_review_files`, `context_files_consulted`, `excluded_context_files`, `documentation_comment_findings`
-- **Allowed events:** `review_accepted`, `findings_found`, `uncertain_findings`, `blocked`
+- **Allowed events:** `review_accepted`, `findings_found`, `uncertain_findings`, `blocked`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
@@ -73,7 +73,7 @@ Verify uncertain impact, side effects, callers, dependencies, contracts, or repo
 - **Agent:** `explorer`
 - **Approval required:** no
 - **Expected outputs:** `evidence_report`, `confirmed_findings`, `rejected_findings`, `unresolved_findings`
-- **Allowed events:** `evidence_ready`, `blocked`
+- **Allowed events:** `evidence_ready`, `blocked`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
@@ -95,7 +95,7 @@ Create a four-artifact remediation planning set, or revise a reviewed supplied p
 - **Agent:** `planner`
 - **Approval required:** no
 - **Expected outputs:** `spec`, `implementation_plan`, `tasks`, `verification_plan`, `remediation_plan`, `requested_remediation_scope`, `plan_questions`
-- **Allowed events:** `plan_ready`, `plan_revision_ready`, `clarification_needed`, `blocked`
+- **Allowed events:** `plan_ready`, `plan_revision_ready`, `clarification_needed`, `blocked`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
@@ -106,7 +106,7 @@ Present accepted findings and the reused, revised, or new remediation scope for 
 - **Agent:** `main`
 - **Approval required:** yes
 - **Expected outputs:** `remediation_approval_status`, `approved_scope`, `approved_verification_scope`
-- **Allowed events:** `approved`, `changes_requested`, `rejected_or_deferred`
+- **Allowed events:** `approved`, `changes_requested`, `rejected_or_deferred`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `user_clarifications`, `constraints`, `notes`
 
@@ -117,7 +117,7 @@ Legacy-resume compatibility only: this state is not reachable by new review-reme
 - **Agent:** `tester`
 - **Approval required:** no
 - **Expected outputs:** `pre_test_report`, `base_spec_test_manifest`, `test_artifacts`
-- **Allowed events:** `baseline_ready`, `test_artifact_failure`, `pre_testing_blocked`, `spec_or_scope_change_required`
+- **Allowed events:** `baseline_ready`, `test_artifact_failure`, `pre_testing_blocked`, `spec_or_scope_change_required`, `cancelled`
 - Historical PRE evidence may be retained when present. New code-review remediation cycles do not enter PRE.
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
@@ -129,7 +129,7 @@ Fix only accepted production/runtime findings within the approved remediation sc
 - **Agent:** `implementer`
 - **Approval required:** no
 - **Expected outputs:** `remediated_findings`, `changed_files`, `remediation_report`, `documentation_updates`, `comment_coverage`, `compile_validation`
-- **Allowed events:** `remediation_ready`, `compile_failed`, `blocked`
+- **Allowed events:** `remediation_ready`, `compile_failed`, `blocked`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
@@ -140,7 +140,7 @@ Final post-remediation gate: update approved test-only artifacts (including miss
 - **Agent:** `tester`
 - **Approval required:** no
 - **Expected outputs:** `test_report`, `test_artifacts`, `test_execution_summary`, `failure_classification`, `verification_coverage`
-- **Allowed events:** `tests_passed`, `production_failure`, `test_artifact_failure`, `testing_blocked`
+- **Allowed events:** `tests_passed`, `production_failure`, `test_artifact_failure`, `testing_blocked`, `cancelled`
 - `testing_source_state` is `REMEDIATION` or `TEST_REMEDIATION`.
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
@@ -152,7 +152,7 @@ Re-review remediated code and runtime-affecting artifacts first, consulting plan
 - **Agent:** `code_reviewer`
 - **Approval required:** no
 - **Expected outputs:** `re_review_report`, `resolved_findings`, `remaining_findings`, `primary_review_files`, `context_files_consulted`, `excluded_context_files`, `documentation_comment_findings`
-- **Allowed events:** `review_accepted`, `findings_remain`, `blocked`
+- **Allowed events:** `review_accepted`, `findings_remain`, `blocked`, `cancelled`
 - **Metadata · raw context:** `agent_outputs`
 - **Metadata · additional context:** `repository_rules`, `project_skills`, `constraints`, `notes`
 
@@ -199,7 +199,7 @@ Record cancellation without remediation.
 
 ## Transitions
 
-Standalone review is not enrolled in delivery. Its `cancelled` rows keep the `user_cancelled` guard on the states listed below; the delivery [host `cancel` action](../contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action), host `successor-rewind` and [multi-unit PRE](../contracts/RUNTIME_RECOVERY_CORRECTION.md#multi-unit-pre) do not apply, and legacy-resume `PRE_IMPLEMENT_TESTING` keeps its single historical baseline. Review and remediation gates are unchanged.
+Standalone review is not enrolled in delivery. Every `cancelled` row uses `user_cancelled` for the [host `cancel` action](../contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action), available from every nonterminal state; a regular `transition-publish` cannot cancel. Cancel reports outstanding work without stopping writers or settling Git. Host `successor-rewind` and [multi-unit PRE](../contracts/RUNTIME_RECOVERY_CORRECTION.md#multi-unit-pre) do not apply, and legacy-resume `PRE_IMPLEMENT_TESTING` keeps its single historical baseline. Review and remediation gates are unchanged.
 
 Every legal move. A transition may fire only when its guard holds; approval-gated targets also require the explicit user approval noted on the state above.
 
@@ -252,6 +252,14 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `REMEDIATION_PLANNING` | `clarification_needed` | `blocking_plan_questions_present_and_resume_state_recorded` | `CLARIFICATION_REQUIRED` |
 | `CLARIFICATION_REQUIRED` | `clarification_received` | `user_response_recorded_and_resume_state_is_remediation_planning` | `REMEDIATION_PLANNING` |
 | `BLOCKED` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `DIFF_REVIEW` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `EVIDENCE_VERIFICATION` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `REMEDIATION_PLANNING` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `REMEDIATION_APPROVAL` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `PRE_IMPLEMENT_TESTING` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `REMEDIATION` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `TESTING` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `RE_REVIEW` | `cancelled` | `user_cancelled` | `CANCELLED` |
 
 ## Runtime state template
 

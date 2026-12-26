@@ -207,7 +207,7 @@ def build_decision(root,state,event,target,fields):
     _retired_refusal(state["execution"]["project_knowledge"])
     _,guard=transition_edge(root,state,event,target)
     allowed={"rationale","evidence","plan_check","approval_ref","advisor_check",
-             "advisor_concern_ids","advisor_decision","recovery_resolution","admission_refusal","entry_sequence","cancel_confirmation","operational_blocker","failure_scope"}
+             "advisor_concern_ids","advisor_decision","recovery_resolution","admission_refusal","entry_sequence","operational_blocker","failure_scope"}
     if not isinstance(fields,dict) or set(fields)-allowed:
         reject("Decision draft requires explicit ordinary fields, not identity or completion overrides")
     if "advisor_decision" in fields and (state["execution"].get("advisor_reconciliation") or {}).get("completion_profile")!="advisor-completion/v1":
@@ -244,14 +244,11 @@ def _retired_refusal(k):
 
 def settled_frontier(root,state):
     """Shared idle-stop precondition; never settle, redispatch or release here."""
-    from check_knowledge_targets import optional_regular_path
     k=state["execution"]["project_knowledge"]
     workflow=state["workflow_id"]
     if any(k.get(key) for key in ("outstanding_boundary","expected_review","dispatch_claim","partial_recovery")):
         reject("Idle stop requires settled core work")
     worktree.require_parent_idle(root,workflow)
-    if optional_regular_path(root,f".agents/orchestration/runtime/{workflow}-bootstrap.lock") is not None:
-        reject("Idle stop requires no retained bootstrap lock")
     closed(root,workflow,k)
     return digest_bytes(evidence_bytes(root,f".agents/orchestration/runtime/{workflow}.json"))
 
@@ -420,11 +417,9 @@ def proposal(root, state, request, *, audit=None):
         if decision.get("recovery_resolution") is not None or decision["admission_refusal"] not in decision["evidence"]:
             reject("Admission refusal cannot mix with recovery resolution and must be decision evidence")
         verify_blocked_route(source,event,target,state["execution"].get("blocker"))
-        lock = audit.pop("publication_lock", None)
-        held_guard = audit.pop("publication_guard", None)
         audit["admission_refusal"] = decision["admission_refusal"]
         refusal = verify_admission_refusal(root,state,decision["admission_refusal"],decision,
-                                 own_lock=lock,guard=held_guard,decision_pointer=request["decision"])
+                                          decision_pointer=request["decision"])
         audit["source_state_sha256"] = refusal["state_sha256"]
     elif source in CORE:
         advisor_route=source=="CODE_REVIEW" and event=="findings_found" and "advisor_check" in decision
@@ -541,7 +536,7 @@ def proposal(root, state, request, *, audit=None):
         if result["testing"]["cycle"]>=result["testing"]["max_cycles"]:
             reject("Testing cycle limit exhausted")
         result["testing"]["cycle"]+=1
-    if source == "TESTING" and event!="cancelled":
+    if source == "TESTING":
         result["testing"]["last_result"] = "passed" if event == "tests_passed" else (
             "blocked" if event == "testing_blocked" else "failed")
     stamp = datetime.now(timezone.utc).isoformat()
@@ -584,14 +579,7 @@ def successor_rewind(root, state, target, successor, *, quarantined=()):
 
 
 def host_cancel(root, state, record):
-    """Host `cancel` (contract host-cancel-action): move `state` in place to CANCELLED.
-
-    Only the host `cancel` handler calls this, under its state lock, after consent and the
-    exact retirement. The entry uses the model's own `cancelled` guard and cites the cancel
-    record instead of an ordinary decision; replay verifies it through that record
-    (`knowledge_transition_history.verify_host_cancel`), which must already be published,
-    so the caller runs `validate_host_cancel` after linking the publication, before the CAS.
-    """
+    """Record the user-consented host edge without validating the damaged prefix."""
     from knowledge_transition_history import HOST_CANCEL_EVENT
     if state["current_state"] in TERMINAL:
         reject("Cancellation needs a live workflow")
@@ -599,36 +587,24 @@ def host_cancel(root, state, record):
     source=state["current_state"]
     agent,approval_required,_=states["CANCELLED"]
     state.update(previous_state=source,current_state="CANCELLED",active_agent=agent,status="cancelled")
+    for field in ("approval", "metadata"):
+        if not isinstance(state.get(field), dict):
+            state[field]={}
     state["approval"]["required"]=approval_required
     stamp=datetime.now(timezone.utc).isoformat()
     state["metadata"]["updated_at"]=stamp
+    if not isinstance(state.get("history"), list):
+        # The cancel record retains the unreadable original; this edge certifies only cancellation.
+        state["history"]=[]
     state["history"].append({"sequence":len(state["history"])+1,"from_state":source,"event":HOST_CANCEL_EVENT,
-                             "guard":guard,"to_state":"CANCELLED","at":stamp,"cancel":dict(record)})
+                             "guard":guard,"to_state":"CANCELLED","at":stamp,"cancel":dict(record),
+                             "user_decision_ref":dict(pointer(root,state["workflow_id"],record)["user_decision_ref"])})
 
 
 def validate_host_cancel(root, state):
-    """Validate a host-cancelled candidate whose publication group is already linked.
-
-    Cancel needs no policy, intent or approval (design §6.1). With a null policy the
-    knowledge reader (which starts from the canonical policy pointer) cannot run, so that
-    candidate gets structural validation plus the exact check of its host cancel entry.
-    The same holds when the correction log does not verify: cancel stays the way out, and
-    every later authorization or audit still refuses that log.
-    """
-    from knowledge_core import verify_corrections
+    """Verify the new host-cancel record, without certifying the damaged prefix."""
     from knowledge_transition_history import verify_host_cancel
-    target=root/f".agents/orchestration/runtime/{state['workflow_id']}.json"
-    readable=state["execution"]["project_knowledge"].get("policy") is not None
-    if readable:
-        try:
-            verify_corrections(root,state)
-        except (CheckError,OSError,ValueError,TypeError,KeyError,AttributeError):
-            readable=False
-    if not readable:
-        validate(root,state,target,knowledge=False)
-        verify_host_cancel(root,state,len(state["history"])-1,historical=False)
-    else:
-        validate(root,state,target)
+    verify_host_cancel(root,state,len(state["history"])-1,historical=False)
 
 
 def decision_facts(root, state, request):
@@ -803,11 +779,10 @@ def _publish(root, ref, expected, request, *, update=False):
         target = root / ref
         boundary="lock"
         from advisor_reconciliation_runtime import completion_fence
-        with state_lock(target,expected,operation="ordinary-publish" if update else "transition-publish") as guard, completion_fence(root,state,request,update=update):
+        with state_lock(target,expected), completion_fence(root,state,request,update=update):
             boundary="validation"
             validate(root,state,target)
-            from runtime_state_publication import lock_path
-            audit={"publication_lock":lock_path(target).read_bytes(),"publication_guard":guard}
+            audit={}
             updated = ordinary_update(root,state,request) if update else proposal(root,state,request,audit=audit)
             if not update:
                 from knowledge_transition_history import capture, verify_appended

@@ -18,8 +18,10 @@ Follow the [recovery procedure](../../orchestration/contracts/RUNTIME_RECOVERY_C
 - A user correction withdraws only results that rest on its target, not everything published later. Its [rewind](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#stale-cutoff-and-rewind) re-enters one phase, which exits only on a new delivery; downstream results fall when that phase's replacement is accepted. Eligible independent units keep receipt and spend.
 - A delivery is dated by the publication that accepted it. Host finalization names boundary and return there, not the resolution, so the first citation of a resolution pointer is not its acceptance.
 - A completed review is retained by the host as an exact, content-addressed input and [published to its slot](../../orchestration/contracts/RUNTIME_CONTRACT.md#review-report-persistence) before finalization. Resolution and replay compare its bytes to the actual return; the file and its name carry no authority.
-- Cancellation is the user-consented host [`cancel` action](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action) from any nonterminal state, not an idle-frontier transition; it uses the same retirement. A writer not proven stopped, or drifted paths, leave a [writer fence](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#writer-fences). Only `release-fence` settles each cause; cancel and interruption release nothing.
-- [Checkout admission](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#inventory-and-grants) treats `CANCELLED` as settled even with open debt or fences. These obligations stay with the cancelled workflow and do not protect its paths against other writers.
+- Cancellation is the user-consented host [`cancel` action](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action) from every nonterminal state in all four workflows, including `BLOCKED` and before bootstrap. It retains authentication, workflow identity, readable/writable state, the actual user decision and revision CAS, not deep control/history checks. A regular transition-publish cannot cancel.
+- Cancellation writes `CANCELLED` once and reports `outcome: cancelled`, `delivered: false`, `cancel` and always-present `open_attempts`, `unterminated_children`, `pending_publications`, `unreadable` arrays. Sources are observed independently; unknown IDs/paths are null. Preserve old controls, evidence, markers, workspaces and Git; no attempt cleanup or pending-effect settlement follows. Lookup and exact replay read the new cancellation facts without rewriting state or certifying earlier history.
+- The OS publication lock releases when its owner dies. Legacy state-update and bootstrap lock files remain untouched and inert; no manual unlock or unpublished-arm recovery is needed.
+- [Checkout admission](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#inventory-and-grants) treats `CANCELLED` as settled even with open attempts or pending Git. Cancellation is not completion and does not stop a child or protect its paths. The user must inspect `git diff`, reported workspaces and refs before restarting. Late callbacks cannot write cancelled state.
 
 ### Emergency snapshot inspection
 
@@ -46,11 +48,12 @@ OMP children may run inside their host. A host exit can leave independent shell 
 
 ## Entry points
 
-- `.agents/scripts/knowledge_operations.py`: `inspect`, `operation`, `submit`, interruption, marker retirement, `_release_fence` and `_settle_uncertain`.
+- `.agents/scripts/knowledge_operations.py`: `inspect`, `operation`, `submit`, `_cancel`, interruption and marker retirement.
+- `.agents/scripts/runtime_state_publication.py`: `publication_guard`, `state_lock`, `replace_locked`; `.agents/scripts/knowledge_transition.py`: `host_cancel`.
 - `.agents/scripts/knowledge_recovery.py`: `historical`, `historical_stage`; `.agents/scripts/knowledge_core.py`: `reopened_work`, `current_delivery`.
 - `.agents/scripts/knowledge_projection.py`: `cutoff`, `corrected_records`, `effective_works`; `.agents/scripts/knowledge_stage_evidence.py`: `verify_review_report`.
 - `.agents/scripts/knowledge_process.py`: `host_identity`, `liveness`, `scan_descendants`.
-- `.agents/scripts/knowledge_operator_recovery.py` and `knowledge_emergency_status.py`: read-only diagnostics.
+- `.agents/scripts/knowledge_emergency_status.py`: read-only snapshot diagnostics.
 - `.omp/extensions/advisor-reconciliation-gate.mjs`: private decision channel and UI consent.
 
 ## Not yet surveyed
@@ -59,13 +62,15 @@ Installed host acceptance, native macOS verification and protection against non-
 
 ## Change history
 
+- [Immediate cancellation observations and automatic OS-lock release](../../plans/2026-12-26-guard-simplification-s2/).
+
 - [Workflow-local recovery obligations after cancellation](../../plans/2026-12-26-guard-simplification-s1/).
 
 - [Correction by dependency, rewind carry, delivery dating and host review reports](../../plans/2026-12-22-review-remediation/).
 
 - [Replay cutoffs for effective work](../../plans/2026-12-22-host-python-phase2-ci/).
 
-- [Moved the recovery procedure into the recovery and correction owner; host cancel and writer fences](../../plans/2026-12-20-sessionless-phase2/).
+- [Moved the recovery procedure into the recovery and correction owner](../../plans/2026-12-20-sessionless-phase2/).
 
 - [Retired signed S nonexecution evidence and owner recovery](../../plans/2026-12-20-sessionless-phase2/).
 

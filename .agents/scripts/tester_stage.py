@@ -262,7 +262,7 @@ def commit_candidate(staged: Path, state_path: Path, expected_sha: str, *, befor
                 return [_HOST_REQUIRED]
         elif requires_default(json.loads(state_path.read_bytes())):
             return [_HOST_REQUIRED]
-        with state_lock(state_path, expected_sha,operation=operation):
+        with state_lock(state_path, expected_sha):
             if operation:
                 from knowledge_finalization import require_unprepared
                 from check_knowledge_targets import strict_json

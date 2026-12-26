@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--phase", choices=("bootstrap", "scope-plan", "verify",
                                          "core-admission-refusal", "core-prepare", "core-arm", "core-resolve", "core-commit",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
-                                         "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-recover-lock", "core-recover-orphan-arm", "core-history", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent"), required=True)
+                                         "core-review-commit", "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-history", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent"), required=True)
     parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare","amend-staging-schedule","finalize-return"))
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
@@ -208,10 +208,6 @@ def main(argv: list[str] | None = None) -> int:
                 if args.core_request:
                     refuse("Recovery status has no caller-selected evidence")
                 output.update(recovery_status(root,state))
-            elif args.phase == "core-recover-lock" and not args.core_request:
-                # A crash after terminal CAS may leave no pre-existing empty request.
-                from knowledge_recovery_control import retained_lock
-                output.update(retained_lock(root, state, {}))
             elif args.phase == "core-complete":
                 if args.core_request:
                     refuse("Completion has no caller-selected evidence")
@@ -226,11 +222,6 @@ def main(argv: list[str] | None = None) -> int:
                 if args.phase=="core-admission-refusal":
                     from knowledge_recovery import admission_refusal
                     output.update(admission_refusal(root,state,request))
-                    operation=None
-                elif args.phase in ("core-recover-lock","core-recover-orphan-arm"):
-                    from knowledge_recovery_control import retained_lock,orphan_arm
-                    output.update({"core-recover-lock":retained_lock,
-                                   "core-recover-orphan-arm":orphan_arm}[args.phase](root,state,request))
                     operation=None
                 elif args.phase in ("core-no-start","core-interrupted","core-record-partial","core-recover-parent","core-recover-writer"):
                     from knowledge_recovery import no_start, interrupted, retained_parent, retained_writer, partial_mutation

@@ -164,7 +164,6 @@ test("p1-v002: non-main host bridge entrypoints and knowledge_operations imports
     "python .agents/scripts/knowledge_snapshot.py",
     "python .agents/scripts/knowledge_transition.py",
     "python .agents/scripts/knowledge_activation.py",
-    "python .agents/scripts/knowledge_recovery_control.py",
     "python .agents/scripts/knowledge_return_correction.py",
     "python .agents/scripts/knowledge_finalization.py",
     "python .agents/scripts/knowledge_worktree.py",

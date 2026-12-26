@@ -35,8 +35,6 @@ def provenance_value(state,result,request,audit):
         value["operational_blocker"]=audit["operational_blocker"]
         value["source_state_sha256"]=audit["source_state_sha256"]
         value["operational_resolution_count"]=audit["operational_resolution_count"]
-    if request["event"]=="cancelled" and state["current_state"] in CORE:
-        value["source_state_sha256"]=audit["source_state_sha256"]
     if audit.get("review_plan_check") is not None:
         value["review_plan_check"]=audit["review_plan_check"]
     if audit.get("execution_unit_aggregate") is not None:
@@ -59,15 +57,8 @@ def validate_decision(d, workflow, entry, *, strict, new_write=False):
             or not isinstance(d.get("rationale"),str) or not d["rationale"].strip()
             or not isinstance(d.get("evidence"),list) or not d["evidence"]):
         reject("Ordinary decision differs from transition or lacks actual guard evidence")
-    idle_cancel=(entry["from_state"] in CORE and entry["event"]=="cancelled"
-                 and entry["to_state"]=="CANCELLED")
-    if idle_cancel:
-        if (entry["guard"]!="user_cancelled_at_idle_frontier"
-                or not d.get("cancel_confirmation") or d["cancel_confirmation"] not in d["evidence"]
-                or any(d.get(key) is not None for key in ("admission_refusal","recovery_resolution","advisor_check","advisor_concern_ids","operational_blocker"))):
-            reject("Idle cancellation requires explicit cancellation confirmation, not return or recovery authority")
-    elif "cancel_confirmation" in d:
-        reject("Cancellation confirmation is permitted only for an idle core cancellation")
+    if entry["event"]=="cancelled" or entry["to_state"]=="CANCELLED" or "cancel_confirmation" in d:
+        reject("Only the host cancel action can cancel")
     if "operational_blocker" in d:
         if (entry["from_state"] not in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","IMPLEMENTATION","TESTING")
                 or entry["to_state"]!="BLOCKED"
@@ -102,22 +93,6 @@ def validate_decision(d, workflow, entry, *, strict, new_write=False):
             reject("decision.plan_check is permitted only on entry to PLAN_REVIEW")
     elif strict and (not d.get("plan_check") or d["plan_check"] not in d["evidence"]):
         reject("Entering PLAN_REVIEW requires the mandatory preapproval plan check")
-
-
-def verify_cancel_confirmation(root,workflow,decision,history,intent,tail,source_sha,*,historical=False):
-    """Validate recorded user decision identity, not authenticate a chat user."""
-    import re
-    value=pointer(root,workflow,decision["cancel_confirmation"],historical=historical)
-    expected={"contract":"knowledge-core-user-cancellation/v1","workflow_id":workflow,
-              "from_state":decision["from_state"],"decision":"cancel",
-              "state_sha256":source_sha,"history_digest":canonical_digest(history),
-              "intent":intent,"boundary_history_tail":tail}
-    if (not isinstance(source_sha,str) or not re.fullmatch(r"[0-9a-f]{64}",source_sha)
-            or not isinstance(value,dict) or set(value)!=set(expected)|{"user_message"}
-            or any(value.get(key)!=item for key,item in expected.items())
-            or not isinstance(value.get("user_message"),str) or not value["user_message"].strip()):
-        reject("Cancellation confirmation differs from exact idle frontier or lacks recorded user message")
-    return value
 
 
 def verify_operational_blocker(root,workflow,decision,history,intent,resolutions,source_sha,blocker,*,historical=False):
@@ -341,37 +316,43 @@ def verify_rewind(root,state,i,*,historical=True):
 
 HOST_CANCEL_EVENT="cancelled"
 HOST_CANCEL_CONTRACT="knowledge-core-host-cancel/v1"
-_HOST_CANCEL_FIELDS=frozenset({"sequence","from_state","event","guard","to_state","at","cancel"})
-# The model's `cancelled` guards (design §6): core delivery phases cancel at an idle frontier.
-_IDLE_FRONTIER_PHASES=frozenset({"PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","IMPLEMENTATION","TESTING",
-                                 "CODE_REVIEW","REMEDIATION"})
+_HOST_CANCEL_FIELDS=frozenset({"sequence","from_state","event","guard","to_state","at","cancel","user_decision_ref"})
 
 
-def verify_host_cancel(root,state,i,*,historical=True):
-    """Host `cancel` entry: the final CANCELLED step, verified through its published cancel record.
+def host_cancel_operation(root,state,record,*,historical=True):
+    """Stop at cancellation; its predecessor may be unreadable."""
+    from knowledge_operations import _records
+    for _, operation in _records(root,state,historical=historical):
+        if operation["request"]["operation_id"] == record.get("operation_id"):
+            return operation
+    reject("Historical host cancellation operation is missing")
 
-    The entry must close the chain with the model guard of its phase and cite exactly one
-    published `control` fact whose record pins this workflow, phase, prior history and the
-    user decision of the same operation.
-    """
+
+def verify_host_cancel(root,state,i=-1,*,historical=True):
+    """Verify the new cancellation record without certifying the history it closes."""
     workflow=state["workflow_id"]
-    history=state["history"]
-    h=history[i]
-    guard="user_cancelled_at_idle_frontier" if h.get("from_state") in _IDLE_FRONTIER_PHASES else "user_cancelled"
-    if (set(h)!=_HOST_CANCEL_FIELDS or h.get("event")!=HOST_CANCEL_EVENT or h.get("to_state")!="CANCELLED"
-            or h.get("guard")!=guard or h.get("sequence")!=i+1 or i!=len(history)-1
-            or (i and history[i-1].get("to_state")!=h.get("from_state"))):
+    history=state.get("history")
+    if not isinstance(history,list) or not history:
+        reject("Historical host cancellation history is missing")
+    if i==-1:
+        i=len(history)-1
+    if not 0<=i<len(history) or not isinstance(history[i],dict):
         reject("Historical host cancellation entry differs")
-    ref=h["cancel"]
-    published=[g for g in (state["execution"]["project_knowledge"].get("publications") or [])
-               if {"kind":"control","ref":ref} in g["facts"]]
-    record=pointer(root,workflow,ref,historical=historical)
-    if (len(published)!=1 or not isinstance(record,dict) or record.get("contract")!=HOST_CANCEL_CONTRACT
+    h=history[i]
+    if (set(h)!=_HOST_CANCEL_FIELDS or h.get("event")!=HOST_CANCEL_EVENT or h.get("to_state")!="CANCELLED"
+            or h.get("guard")!="user_cancelled" or h.get("sequence")!=i+1 or i!=len(history)-1):
+        reject("Historical host cancellation entry differs")
+    record=pointer(root,workflow,h["cancel"],historical=historical)
+    head=host_cancel_operation(root,state,record,historical=historical) if isinstance(record,dict) else {}
+    if (not isinstance(record,dict) or record.get("contract")!=HOST_CANCEL_CONTRACT
             or record.get("workflow_id")!=workflow or record.get("from_state")!=h["from_state"]
-            or record.get("history_digest")!=canonical_digest(history[:i])
-            or published[0]["operation_id"]!=record.get("operation_id")
-            or {"kind":"user_decision","ref":record.get("user_decision_ref")} not in published[0]["facts"]):
-        reject("Historical host cancellation differs from its published cancel record")
+            or record.get("history_digest")!=canonical_digest(record.get("previous_history", history[:i]))
+            or head.get("status")!="committed" or head.get("request",{}).get("action")!="cancel"
+            or head["request"].get("operation_id")!=record.get("operation_id")
+            or head.get("result",{}).get("cancel")!=h["cancel"]
+            or record.get("user_decision_ref")!=h["user_decision_ref"]
+            or head["request"].get("payload",{}).get("user_decision_ref")!=record["user_decision_ref"]):
+        reject("Historical host cancellation differs from its operation")
     pointer(root,workflow,record["user_decision_ref"],json=False,historical=historical)
 
 
@@ -413,14 +394,8 @@ def verify(root,state,intents,records):
                 reject("Historical blocked/resume identity differs")
         if source=="TESTING" and event=="production_failure" and target!={"IMPLEMENTATION":"IMPLEMENTATION","REMEDIATION":"REMEDIATION","TEST_REMEDIATION":"REMEDIATION"}.get(v.get("testing_source")):
             reject("Historical testing production route differs")
-        if source in CORE and event=="cancelled" and target=="CANCELLED":
-            if (i!=len(history)-1 or any(v.get(key) is not None for key in
-                    ("resolution","admission_refusal","advisor","completion"))
-                    or any(b["entry_sequence"]>i for b,_ in records)):
-                reject("Historical idle cancellation cannot substitute ordinary/recovery authority")
-            verify_cancel_confirmation(root,workflow,d,history[:i],v.get("intent"),
-                                       resolutions[-1:],v.get("source_state_sha256"),historical=True)
-            continue
+        if event=="cancelled" or target=="CANCELLED":
+            reject("Only a recorded host cancel can cancel")
         if d.get("operational_blocker") is not None or v.get("operational_blocker") is not None:
             count=v.get("operational_resolution_count")
             if (not d.get("operational_blocker") or d["operational_blocker"]!=v.get("operational_blocker")

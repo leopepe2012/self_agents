@@ -224,7 +224,7 @@ Record user cancellation or rejection without further mutation.
 
 ## Transitions
 
-Every `cancelled` row records the user-consented host [`cancel` action](../contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action), available from every nonterminal state. It is not an agent result event, and a regular `transition-publish` cannot cancel. The cancel action's controls settle outstanding work; no idle-frontier wait applies, and the core-phase guard token `user_cancelled_at_idle_frontier` is only a retained edge identifier. Retain all partial delivery evidence.
+Every `cancelled` row records the user-consented host [`cancel` action](../contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action), available from every nonterminal state. It is not an agent result event, and a regular `transition-publish` cannot cancel. Cancel reports open attempts, children without terminal signals, pending Git publications and unreadable evidence; it does not stop writers or settle Git. Retain all partial delivery evidence.
 
 Host `successor-rewind` is not a table event. It reopens the earliest affected phase, and only invalidated or stale work, under the [stale cutoff and rewind](../contracts/RUNTIME_RECOVERY_CORRECTION.md#stale-cutoff-and-rewind) guard. Rerun work re-enters the gates below; a rewind never bypasses `PRE_IMPLEMENT_TESTING`, `TESTING`, code review or remediation approval.
 
@@ -295,12 +295,12 @@ Host `successor-rewind` is not a table event. It reopens the earliest affected p
 | `BLOCKED` | `resume_codebase_preparation` | `preparation_blocker_resolved_and_resume_target_is_prepare_codebase` | `PREPARE_CODEBASE` |
 | `BLOCKED` | `resume_remediation_approval` | `scope_expansion_decision_ready_for_user_approval` | `REMEDIATION_APPROVAL` |
 | `BLOCKED` | `escalate_to_standard` | `blocker_resolution_establishes_non_quick_scope_or_risk_and_handoff_target_recorded` | `DEFERRED` |
-| `PREPARE_CODEBASE` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
-| `PRE_IMPLEMENT_TESTING` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
-| `IMPLEMENTATION` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
-| `TESTING` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
-| `CODE_REVIEW` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
-| `REMEDIATION` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |
+| `PREPARE_CODEBASE` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `PRE_IMPLEMENT_TESTING` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `IMPLEMENTATION` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `TESTING` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `CODE_REVIEW` | `cancelled` | `user_cancelled` | `CANCELLED` |
+| `REMEDIATION` | `cancelled` | `user_cancelled` | `CANCELLED` |
 | `BLOCKED` | `cancelled` | `user_cancelled` | `CANCELLED` |
 | `CONTEXT_ASSESSMENT` | `cancelled` | `user_cancelled` | `CANCELLED` |
 | `TARGETED_EXPLORATION` | `cancelled` | `user_cancelled` | `CANCELLED` |
@@ -310,7 +310,7 @@ Host `successor-rewind` is not a table event. It reopens the earliest affected p
 
 ## Leaving CODE_REVIEW or REMEDIATION
 
-Neither source has a direct BLOCKED resume edge. Preserve the actual diagnostic. To stop, use the host [`cancel` action](../contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action); its [writer fences](../contracts/RUNTIME_RECOVERY_CORRECTION.md#writer-fences) cover outstanding native/core/delegated work, so no idle-frontier wait is required. Preserve all delta and evidence. Any successor needs separate approval and an isolated physical checkout, not inherited unfinished changes.
+Neither source has a direct BLOCKED resume edge. Preserve the actual diagnostic. To stop, use the host [`cancel` action](../contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action). Children may still write after cancellation; inspect the reported workspaces and `git diff`. Preserve all delta and evidence. Any successor needs separate approval and an isolated physical checkout, not inherited unfinished changes.
 
 If settlement is uncertain, preserve the original and `inspect(workflow_id)` from any main. Reconcile terminal snapshots or follow [interruption guards](../contracts/RUNTIME_RECOVERY_CORRECTION.md#interrupted-work-and-retained-evidence). Already BLOCKED instances use only their recorded legal resolution/cancellation; do not invent `resume_code_review` or `resume_remediation`. Operational blockers apply only to PREPARE_CODEBASE, PRE_IMPLEMENT_TESTING, IMPLEMENTATION and TESTING. See [cancellation and inventory prerequisites](../contracts/RUNTIME_CONTRACT.md#read-only-runtime-exit-inventory).
 

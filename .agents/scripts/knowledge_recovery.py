@@ -1015,7 +1015,8 @@ def historical(root, state):
     k = state["execution"]["project_knowledge"]
     if "native_guard" in k or "native_adoption_ref" in k:
         reject("Native history uses separate verification")
-    if any(k.get(field) for field in ("outstanding_boundary", "expected_review", "dispatch_claim", "partial_recovery")):
+    if state["current_state"] != "CANCELLED" and any(
+            k.get(field) for field in ("outstanding_boundary", "expected_review", "dispatch_claim", "partial_recovery")):
         reject("Terminal candidate retains unresolved boundary, claim or partial mutation")
     from knowledge_native import journal
     journal(root,state)
@@ -1213,7 +1214,7 @@ def admission_codes_for_stage(k, stage):
     return frozenset()
 
 
-def admission_observation(root, state, did, *, excluded=(), own_lock=None, guard=None):
+def admission_observation(root, state, did, *, excluded=()):
     """Observe uncertainty before reproducing an error; an error is not no-start proof."""
     from check_knowledge_targets import canonical_digest, capture_v2_baseline, read_optional_bytes
     workflow = state["workflow_id"]
@@ -1263,19 +1264,9 @@ def admission_observation(root, state, did, *, excluded=(), own_lock=None, guard
         if ((uncertain and bound(value, {ref})) or (value is None and (did in ref or did.encode() in raw))):
             records.append(pin)
     markers = {}
-    for ref in (prefix + "core-parent-live.json", prefix + "core-delegated-writer-live.json",
-                f".agents/orchestration/runtime/{workflow}-bootstrap.lock"):
+    for ref in (prefix + "core-parent-live.json", prefix + "core-delegated-writer-live.json"):
         raw = read_optional_bytes(root, ref)
         markers[ref] = None if raw is None else digest_bytes(raw)
-    lock_ref = f".agents/orchestration/runtime/{workflow}-core-update.lock"
-    raw_lock = read_optional_bytes(root, lock_ref)
-    if raw_lock is not None and own_lock is not None and raw_lock == own_lock:
-        lock = strict_json(raw_lock, lock_ref, "core_admission_uncertain")
-        if (lock.get("operation") == "transition-publish" and isinstance(guard, str)
-                and lock.get("guard_token") == guard
-                and lock.get("state_name") == workflow + ".json"
-                and lock.get("expected_state_sha256") == digest_bytes(evidence_bytes(root, f".agents/orchestration/runtime/{workflow}.json"))):
-            raw_lock = None
     closed_ids = [pointer(root, workflow, pointer(root, workflow, p)["boundary"])["dispatch_id"]
                   for p in k.get("boundary_history", [])]
     return {"outstanding_boundary": k.get("outstanding_boundary"), "expected_review": k.get("expected_review"),
@@ -1283,19 +1274,16 @@ def admission_observation(root, state, did, *, excluded=(), own_lock=None, guard
             "result_index": [row for row in state.get("metadata", {}).get("raw_context", {}).get("agent_outputs", [])
                              if isinstance(row, dict) and row.get("dispatch_id") == did],
             "records": records, "markers": markers,
-            "publication_lock": None if raw_lock is None else digest_bytes(raw_lock),
-            "orphan_arm": [ref for ref in files if "orphan-arm" in ref],
             "workspace_digest": canonical_digest(capture_v2_baseline(root))}
 
 
 def admission_certain(observation, did):
     return not (observation["outstanding_boundary"] or observation["expected_review"] or observation["claim"]
                 or did in observation["closed_dispatch_ids"] or observation["result_index"]
-                or observation["records"] or any(observation["markers"].values())
-                or observation["publication_lock"] or observation["orphan_arm"])
+                or observation["records"] or any(observation["markers"].values()))
 
 
-def admission_refusal(root, state, request, *, excluded=(), own_lock=None, guard=None):
+def admission_refusal(root, state, request, *, excluded=()):
     from check_knowledge_targets import canonical_digest
     k = state["execution"]["project_knowledge"]
     workflow = state["workflow_id"]
@@ -1310,7 +1298,7 @@ def admission_refusal(root, state, request, *, excluded=(), own_lock=None, guard
         raise CheckError("core_admission_uncertain","Admission state differs from persisted runtime; retain original authority")
     dispatch = pointer(root, workflow, request["dispatch"])
     did = dispatch["dispatch_id"]
-    observation = admission_observation(root, state, did, excluded=excluded, own_lock=own_lock, guard=guard)
+    observation = admission_observation(root, state, did, excluded=excluded)
     if not admission_certain(observation, did):
         raise CheckError("core_admission_uncertain", "Execution uncertain; retain bytes and use no-start/interrupted/partial recovery")
     try:
@@ -1333,7 +1321,7 @@ def admission_refusal(root, state, request, *, excluded=(), own_lock=None, guard
             "code": code, "message": message, "transition_authorized": False}
 
 
-def verify_admission_refusal(root, state, ref, decision, *, own_lock=None, guard=None, decision_pointer=None):
+def verify_admission_refusal(root, state, ref, decision, *, decision_pointer=None):
     workflow = state["workflow_id"]
     saved = pointer(root, workflow, ref)
     exclusions = [ref] + ([decision_pointer] if decision_pointer is not None else [])
@@ -1342,7 +1330,7 @@ def verify_admission_refusal(root, state, ref, decision, *, own_lock=None, guard
         if pointer(root, workflow, observation_ref).get("observation") != saved["observation"]:
             reject("Admission refusal observation pointer differs")
         exclusions.append(observation_ref)
-    actual = admission_refusal(root, state, saved["request"], excluded=exclusions, own_lock=own_lock, guard=guard)
+    actual = admission_refusal(root, state, saved["request"], excluded=exclusions)
     comparable = {key: value for key, value in saved.items() if key != "observation_pointer"}
     if comparable != actual:
         raise CheckError("core_admission_uncertain", "Admission observation mismatch; retain bytes and use no-start/interrupted/partial recovery")

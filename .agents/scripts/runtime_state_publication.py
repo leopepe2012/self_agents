@@ -1,22 +1,14 @@
-"""Shared cooperating runtime-state CAS lock and replacement.
-
-Staged v6 publishers also hold a persistent OS advisory guard. A crash releases
-the OS lock, but retains the exclusive publication record. Only explicit recovery
-holding the same guard may clear that record; no timeout/PID-based stealing.
-Legacy callers retain the original exclusive-file protocol.
-"""
-from contextlib import contextmanager, nullcontext
+"""Shared runtime-state CAS protected by a short-lived OS advisory lock."""
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 import hashlib
-import json
 import os
 import re
 import uuid
 from pathlib import Path
 from check_knowledge_targets import CheckError, evidence_membership_pass
 
-LOCK_CONTRACT="knowledge-core-publication-lock/v1"
 MAX_PUBLICATION_RETRIES=2
 
 
@@ -170,10 +162,6 @@ def check_expected(target: Path, expected: str):
                                  expected=expected,observed=observed)
 
 
-def lock_path(target):
-    return target.with_name(target.stem+"-core-update.lock")
-
-
 def guard_path(target):
     return target.with_name(target.stem+"-core-update.guard")
 
@@ -233,33 +221,10 @@ def publication_guard(target,*,create=True):
 
 
 @contextmanager
-def state_lock(target: Path, expected: str, *, operation=None, boundary=None):
-    lock=lock_path(target)
-    with (publication_guard(target) if operation else nullcontext(None)) as guard:
-        raw=(json.dumps({"contract":LOCK_CONTRACT,"state_name":target.name,
-                        "expected_state_sha256":expected,"operation":operation,
-                        "boundary":boundary,"guard_token":guard,"token":uuid.uuid4().hex},
-                        sort_keys=True,separators=(",",":"))+"\n").encode("utf-8") if operation else b""
-        with lock.open("xb") as handle:
-            if raw:
-                handle.write(raw)
-                handle.flush()
-                os.fsync(handle.fileno())
-        if raw:
-            sync_dir(lock.parent)
-        try:
-            check_expected(target,expected)
-            yield guard
-        finally:
-            try:
-                if lock.is_symlink() or lock.read_bytes()!=raw:
-                    raise OSError("Publication lock identity changed; retained for recovery")
-                lock.unlink()
-                if raw:
-                    sync_dir(lock.parent)
-            except OSError as exc:
-                exc.publication_cleanup_failed=True
-                raise
+def state_lock(target: Path, expected: str):
+    with publication_guard(target) as guard:
+        check_expected(target,expected)
+        yield guard
 
 
 def replace_locked(staged: Path, target: Path, expected: str):

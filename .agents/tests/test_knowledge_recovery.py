@@ -1178,7 +1178,6 @@ from inventory_cr010_vectors import LegacyOwnerHistoricalTests  # noqa: E402
 # Generic default-v6 admission-refusal vectors (transferred from the retired Harness admission suite).
 import copy  # noqa: E402
 import test_knowledge_core as core_admission  # noqa: E402
-from runtime_state_publication import state_lock, lock_path  # noqa: E402
 
 
 class DefaultV6AdmissionRefusalTests(core_admission.DefaultV6AdmissionFixture):
@@ -1226,17 +1225,11 @@ class DefaultV6AdmissionRefusalTests(core_admission.DefaultV6AdmissionFixture):
         self.assertEqual(self.knowledge()["boundary_history"], self.knowledge(before)["boundary_history"])
         self.assert_code("pending_schedule_missing", self.prepare, "T3")
 
-    def test_p1_v007_uncertainty_precedes_refusal_and_own_lock_is_excluded(self):
+    def test_p1_v007_uncertainty_precedes_refusal(self):
         request, state, proposal, ref = self.pending_refusal()
         before = self.state_bytes()
-        # The exact own transition lock and proposal are excluded from observation.
-        with state_lock(self.root / core_admission.STATE_REF, digest_bytes(before),
-                        operation="transition-publish") as guard:
-            own = lock_path(self.root / core_admission.STATE_REF).read_bytes()
-            self.assertEqual(recovery.verify_admission_refusal(self.root, state, ref, {},
-                                                               own_lock=own, guard=guard), proposal)
-            self.assert_code("core_admission_uncertain", recovery.verify_admission_refusal,
-                             self.root, state, ref, {}, own_lock=own, guard="foreign")
+        # The proposal itself is excluded from observation.
+        self.assertEqual(recovery.verify_admission_refusal(self.root, state, ref, {}), proposal)
         for contract in ("knowledge-core-native-admission/v1", "knowledge-core-claim-rejection/v1",
                          "knowledge-core-admission-refusal/v1"):
             with self.subTest(contract=contract):
@@ -1274,8 +1267,7 @@ class DefaultV6AdmissionRefusalTests(core_admission.DefaultV6AdmissionFixture):
                                      self.root, state, ref, {})
                 finally:
                     (self.root / evidence["ref"]).unlink()
-        for relative, raw in ((core_admission.PREFIX + "orphan-arm.json", b"{}"),
-                              (core_admission.PREFIX + "core-parent-live.json", b"{}"),
+        for relative, raw in ((core_admission.PREFIX + "core-parent-live.json", b"{}"),
                               (core_admission.PREFIX + "T3-unparseable.json", b"{bad")):
             with self.subTest(relative=relative):
                 path = self.root / relative
@@ -1298,29 +1290,6 @@ class DefaultV6AdmissionRefusalTests(core_admission.DefaultV6AdmissionFixture):
             recovery.verify_admission_refusal(self.root, state, ref, {})
         self.assertEqual(self.state_bytes(), before)
 
-    def test_p1_v007_stale_and_altered_publication_lock_not_excluded(self):
-        request, state, proposal, ref = self.pending_refusal()
-        before = self.state_bytes()
-        target = lock_path(self.root / core_admission.STATE_REF)
-        with state_lock(self.root / core_admission.STATE_REF, digest_bytes(before),
-                        operation="transition-publish") as guard:
-            original = target.read_bytes()
-            for key, value in (("expected_state_sha256", "0" * 64),
-                               ("state_name", "foreign.json"), ("operation", "arm")):
-                with self.subTest(key=key):
-                    changed = json.loads(original)
-                    changed[key] = value
-                    altered = json.dumps(changed).encode()
-                    target.write_bytes(altered)
-                    try:
-                        self.assert_code("core_admission_uncertain", recovery.verify_admission_refusal,
-                                         self.root, state, ref, {}, own_lock=altered, guard=guard)
-                        self.assert_code("core_admission_uncertain", recovery.verify_admission_refusal,
-                                         self.root, state, ref, {}, own_lock=original, guard=guard)
-                    finally:
-                        target.write_bytes(original)
-        self.assertEqual(self.state_bytes(), before)
-
     def test_p1_v007_refusal_evidence_cannot_publish_tests_passed_or_mix_recovery_resolution(self):
         self.record_blocker()
         request, state, proposal, ref = self.pending_refusal()
@@ -1337,7 +1306,6 @@ class DefaultV6AdmissionRefusalTests(core_admission.DefaultV6AdmissionFixture):
     def test_p1_v007_publication_refuses_changed_evidence_and_retains_state(self):
         # Focused CAS fixture: upstream context/history validation is stubbed, but evidence
         # observation, state lock and transition publish are real.
-        import knowledge_transition
         self.record_blocker()
         before = self.state_bytes()
         state = self.state()
@@ -1368,7 +1336,7 @@ class DefaultV6AdmissionRefusalTests(core_admission.DefaultV6AdmissionFixture):
                     self.assert_code("core_admission_uncertain", self.stage_publish, decision)
                 finally:
                     cleanup()
-        for name in ("orphan-arm.json", "core-parent-live.json", "core-delegated-writer-live.json",
+        for name in ("core-parent-live.json", "core-delegated-writer-live.json",
                      "T3-unparseable.json"):
             with self.subTest(marker=name):
                 (evidence_dir / name).write_bytes(b"{bad")
@@ -1381,28 +1349,6 @@ class DefaultV6AdmissionRefusalTests(core_admission.DefaultV6AdmissionFixture):
                         self.assert_code("core_admission_uncertain", self.stage_publish, decision)
                 finally:
                     cleanup()
-        # Change the held lock after the publisher captured its bytes: the observer must refuse,
-        # not exclude it by the operation name alone.
-        original = knowledge_transition.proposal
-
-        def alter_lock(root, value, req, *, audit=None):
-            lock = lock_path(root / core_admission.STATE_REF)
-            raw = lock.read_bytes()
-            changed = json.loads(raw)
-            changed["guard_token"] = "foreign"
-            lock.write_bytes(json.dumps(changed).encode())
-            try:
-                return original(root, value, req, audit=audit)
-            finally:
-                lock.write_bytes(raw)
-        with patch.object(knowledge_transition, "proposal", side_effect=alter_lock):
-            self.assert_code("core_admission_uncertain", self.stage_publish, decision)
-        cleanup()
-        # An external lock excludes publication altogether.
-        with state_lock(self.root / core_admission.STATE_REF, digest_bytes(before), operation="arm"):
-            with self.assertRaises(FileExistsError):
-                self.stage_publish(decision)
-        cleanup()
         # Concurrent publication invalidates the proposal's source-state CAS.
         changed = copy.deepcopy(state)
         self.knowledge(changed)["outstanding_boundary"] = request["dispatch"]
@@ -1757,8 +1703,6 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertEqual(state["current_state"], "CANCELLED")
         _, entry = self.view(ctx)
         self.assertNotEqual(entry.get("delivery"), "delivered", "cancel must never deliver")
-        for key in ("outstanding_boundary", "dispatch_claim", "expected_review"):
-            self.assertIsNone(self.knowledge(ctx).get(key), key)
         self.assertEqual(ctx["git"](root, "rev-parse", "HEAD"), head)
         self.assertEqual(self.replay(ctx, "cancel", "cancel", payload), response)
 

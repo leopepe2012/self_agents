@@ -216,18 +216,14 @@ preparation_targets:
                 self.assertEqual(caught.exception.request_operation, operation)
                 candidate.assert_not_called()
 
-    def test_vp002_publish_operations_drop_removed_actions_and_keep_generic_recovery_facts(self):
-        """VP-002 / P2-T4: only terminal, partial and lease recovery operations remain; redeliver, index-result
-        and the correction child are not public publication operations."""
+    def test_vp002_publish_operations_drop_removed_actions(self):
+        """VP-002 / P2-T4: redeliver, index-result and the correction child are not public publication
+        operations."""
         from knowledge_request_validation import PUBLISH_OPERATIONS
         for removed in ("redeliver", "index-result", "correction-arm", "correction-claim",
                         "correction-commit", "uncorrectable"):
             with self.subTest(removed=removed):
                 self.assertNotIn(removed, PUBLISH_OPERATIONS)
-        for kept in ("finalize-return", "no-start", "interrupted", "record-partial", "recover-lease",
-                     "recover-parent", "recover-writer", "recover-lock", "recover-orphan-arm", "request-stop"):
-            with self.subTest(kept=kept):
-                self.assertIn(kept, PUBLISH_OPERATIONS)
 
     def test_kgf_amendment_request_shape_and_cli_surface(self):
         """VP-008: amend-staging-schedule is an exact request and a real CLI operation."""
@@ -387,40 +383,19 @@ preparation_targets:
             publish_update(root, ref, digest_bytes(raw), "bind", request)
         self.assertEqual(target.read_bytes(), before)
 
-    def test_committed_activation_cleanup_failure_is_not_replayable(self):
-        from runtime_state_publication import lock_path
+    def test_existing_lock_not_removed(self):
         root, ref, request = self.bind_fixture()
         target = root / ref
-        raw = target.read_bytes()
-        actual = activation.replace_locked
-        def commit_then_fail_cleanup(staged, target, expected):
-            actual(staged, target, expected)
-            lock_path(target).write_bytes(b"foreign")
-        with patch.object(activation, "replace_locked", side_effect=commit_then_fail_cleanup):
-            with self.assertRaises(OSError) as caught:
-                publish_update(root, ref, digest_bytes(raw), "bind", request)
-        self.assertEqual(caught.exception.committed_state_sha256, digest_bytes(target.read_bytes()))
-        self.assertTrue(caught.exception.publication_cleanup_failed)
+        lock = target.with_name(target.stem + "-core-update.lock")
+        lock.write_bytes(b"owner")
+        try:
+            out = publish_update(root, ref, digest_bytes(target.read_bytes()), "bind", request)
+        except FileExistsError as error:
+            self.fail(f"a leftover lock file still blocks publication: {error}")
+        self.assertEqual(out["publication_status"], "committed")
         state = json.loads(target.read_bytes())
         self.assertEqual(state["execution"]["project_knowledge"]["intent"], request["intent"])
-        self.assertEqual(lock_path(target).read_bytes(), b"foreign")
-
-    def test_existing_lock_not_removed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            ref = ".agents/orchestration/runtime/w.json"
-            target = root / ref
-            target.parent.mkdir(parents=True)
-            raw = canonical_bytes({"execution": {"project_knowledge": {}}})
-            target.write_bytes(raw)
-            lock = target.parent / "w-core-update.lock"
-            lock.write_bytes(b"owner")
-            with patch.object(activation, "candidate", return_value=({}, "w")), \
-                    patch.object(activation, "ignored_runtime_ref"):
-                with self.assertRaises(FileExistsError):
-                    publish_update(root, ref, digest_bytes(raw), "bind", {})
-            self.assertEqual(lock.read_bytes(), b"owner")
-            self.assertEqual(target.read_bytes(), raw)
+        self.assertEqual(lock.read_bytes(), b"owner")
 
 
 class KgfAmendmentAndRevisionTests(unittest.TestCase):

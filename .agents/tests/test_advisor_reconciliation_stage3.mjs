@@ -124,16 +124,6 @@ test('VP-008 missing session preserves startup and blocks protected operations',
     assert.equal(verdict?.block, true);
     assert.match(verdict.reason, /fresh matching claim|role required|session file unavailable/);
   });
-  for (const [tool, input] of [
-    ['bash', {command:'python .agents/scripts/knowledge_operator_recovery.py recover'}],
-    ['python', {code:'knowledge_operator_recovery recover'}],
-    ['bash', {script:'knowledge_operator_recovery', args:['recover']}],
-  ]) {
-    await t.test(`${tool} recovery is not granted by absent session`, () => {
-      const verdict = call(tool, input);
-      assert.equal(verdict?.block, undefined, 'sessionless hook does not infer session authority for CLI tools');
-    });
-  }
   assert.deepEqual(fs.readdirSync(f.evidenceDir).sort(), before);
 });
 

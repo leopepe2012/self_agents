@@ -1,6 +1,6 @@
 # Runtime — Recovery and correction
 
-**Loading condition:** Before acting on an interruption; no-start; partial mutation or partial recovery (not an accepted first unit that waits for the second); uncertain or abandoned claim (not one that is executing normally); orphan arm; attempt exhaustion or grant; further attempt for a work that already has one; request for or interpretation of the partial-unit frontier diagnostic `knowledge-partial-unit-frontier/v1` (not ordinary progress between accepted units); actual admission refusal; operational `BLOCKED`; launched attempt without acceptable delivery; lost terminal callback or recovery from a retained terminal snapshot; open integration debt (not the ordinary waiting debt between integration and valid finalization); any route that withdraws an existing accepted head, including `production_failure` and `findings_found` (see the [route table](#effective-work)) but not a first forward transition that has no earlier head, before the route is published; successor correction; recording of the user's stop intent; cancellation; writer or stop fence; recovery-lease check; damaged ref; marker or lock repair; abnormal hold; quarantine; ambiguous publication or one that stays pending after a crash; confirmed post-commit failure; lost finalization acknowledgment; investigation of an abnormal status or history; replay of a pre-cutover record; more than one declared PRE unit; stale, skipped or failed PRE unit; PRE revision; PRE debt migration; POST repair, also of an unstaged shared path; or post-unit remediation reapproval.
+**Loading condition:** Before acting on an interruption; no-start; partial mutation or partial recovery (not an accepted first unit that waits for the second); uncertain or abandoned claim (not one that is executing normally); attempt exhaustion or grant; further attempt for a work that already has one; request for or interpretation of the partial-unit frontier diagnostic `knowledge-partial-unit-frontier/v1` (not ordinary progress between accepted units); actual admission refusal; operational `BLOCKED`; launched attempt without acceptable delivery; lost terminal callback or recovery from a retained terminal snapshot; open integration debt (not the ordinary waiting debt between integration and valid finalization); any route that withdraws an existing accepted head, including `production_failure` and `findings_found` (see the [route table](#effective-work)) but not a first forward transition that has no earlier head, before the route is published; successor correction; recording of the user's stop intent; cancellation; stop fence; recovery-lease check; damaged ref; marker repair; abnormal hold; quarantine; ambiguous publication or one that stays pending after a crash; confirmed post-commit failure; lost finalization acknowledgment; investigation of an abnormal status or history; replay of a pre-cutover record; more than one declared PRE unit; stale, skipped or failed PRE unit; PRE revision; PRE debt migration; POST repair, also of an unstaged shared path; or post-unit remediation reapproval.
 
 Orchestrator only. Apply with [RUNTIME](./RUNTIME_CONTRACT.md), which owns every rule of an ordinary successful delivery. Never infer cessation or retry automatically. No correction or maintenance action launches work, accepts an unevidenced delivery or skips PRE, TESTING or review.
 
@@ -69,13 +69,12 @@ RUNTIME owns the ordinary [accounting and admission](./RUNTIME_CONTRACT.md#attem
 
 ### Shared retirement
 
-`interrupted`, `not_delivered` and `cancelled` share one retirement: identify the exact attempt, claim and boundary; record the resolution; retire claim, boundary and `expected_review`; forbid delivery; replay cleanup by hash and by attempt.
+`interrupted` and `not_delivered` share one retirement: identify the exact attempt, claim and boundary; record the resolution; retire claim, boundary and `expected_review`; forbid delivery; replay cleanup by hash and by attempt.
 
 | Path | Condition | Caller | Specific effect |
 |---|---|---|---|
 | `interrupted` | No terminal; [interruption procedure](#interrupted-work-and-retained-evidence) passed | Orchestrator | Retires as non-delivery |
 | `non-delivery` | `terminal` or interruption passed; return missing, invalid or unacceptable | Orchestrator | An unintegrated snapshot becomes `git=rejected`. An integrated snapshot keeps `git=integrated` and opens debt. No Git effect. |
-| `cancelled` | [Host cancellation](#cancellation-and-maintenance) | User | See there |
 
 A `terminal` attempt with a valid return and a reconciled snapshot is an ordinary delivery and goes through RUNTIME [finalization](./RUNTIME_CONTRACT.md#finalization-and-indexed-holds).
 
@@ -98,7 +97,7 @@ A `terminal` attempt with a valid return and a reconciled snapshot is an ordinar
 
 Physical history is immutable. Replay verifies each record's provenance at its original time, except quarantined payloads. The projection folds that history in CAS order. Each publication has a per-workflow monotonic `publication_seq`, and the facts written by one CAS form one atomic group, ordered by request position.
 
-It yields effective heads, occurrences, consumed attempts, budgets, debt, fences, the stale set, `cancel_plan` and the permitted maintenance. Managed admission, transition, PRE aggregation, completion and `inspect` read it. Evidence sealed outside a publication binds to the first publication that recognizes it. Each later reference is a use.
+It yields effective heads, occurrences, consumed attempts, budgets, debt, stop controls, the stale set and the permitted maintenance. Managed admission, transition, PRE aggregation, completion and `inspect` read it. Evidence sealed outside a publication binds to the first publication that recognizes it. Each later reference is a use.
 
 ## Successor correction
 
@@ -121,7 +120,7 @@ A successor is a user-decided, append-only correction. Delivery after a successo
 
 The host reserves a pending receipt, runs the marker-guarded Git transaction (`update-ref` CAS on the checked baseline) in the host worktree, settles, and then commits the receipt. The receipt pins target ref, snapshot OID, baseline, revert OID and paths. Replay returns the recorded outcome and never reverts twice.
 
-Conflict or drift before the Git CAS refuses without effect. The user then approves remediation on the current baseline using the original budget. A crash after the Git CAS follows [effect recording](#blocking-controls): the receipt and its settlement become `reverted`.
+Conflict or drift before the Git CAS refuses without effect. The user then approves remediation on the current baseline using the original budget. After a crash inspect the original operation and follow [pending publication](#pending-publication). Cancellation only reports the pending effect; it does not record a revert or its settlement.
 
 ### Stale cutoff and rewind
 
@@ -137,13 +136,9 @@ Conflict or drift before the Git CAS refuses without effect. The user then appro
 **The correction-log check**
 
 - Before live authorization and in replay, the publication groups that carry a correction or settlement must equal those in the postimage of the newest operation that is not marked `log_unpinned`. Each `invalidate` or `revert` is recomputed from the publications before it. A missing, altered or added group refuses.
-- `cancel` and `recover-lock` do not need this check to pass. An operation committed over groups that differ from a readable postimage is marked `log_unpinned` and never becomes the reference.
-- A revert recorded by `cancel` counts only with a pending effect recorded as `happened`.
+- `cancel` bypasses this check and preserves the old groups without validating or repairing them. Its new operation records only the user decision, observations and cancellation result.
 - The host trusts the runtime state file and operation chain that it writes. The guard, not this check, keeps agents from editing them. The check catches accidental or partial damage. It is no defence against deliberate edits.
-- Known limits:
-  - Other publication groups are not compared, although they help decide what a correction withdraws.
-  - A `cancel` over an unreadable postimage makes the log it commits the new reference.
-  - Recording a `happened` revert during `cancel` reads the live log and can fail on an unreadable fact.
+- Other publication groups are not compared, although they help decide what a correction withdraws. A cancellation does not certify the preceding log.
 
 **Rewind**
 
@@ -159,90 +154,52 @@ Conflict or drift before the Git CAS refuses without effect. The user then appro
 
 ### Host cancel action
 
-`cancel` is a user-consented host action from every nonterminal state, including a null `policy` (no policy, intent or approval needed). It shares publication exclusion and CAS with other actions, records `cancelled → CANCELLED` with audit, and replays from its own facts. A regular `transition-publish` cannot cancel. Missing or forged consent and tampered cancellation history refuse.
+`submit(..., action="cancel", payload={"user_decision_ref": ...})` is an authenticated main-only host action from every nonterminal state in all four definition-6 workflows, including `BLOCKED`, a null policy and before bootstrap. Keep request shape, workflow and operation identity, the actual `core.user_decision`, the short-lived OS state lock and `expected_revision`. A regular transition-publish cannot cancel. A missing or forged decision, unreadable state, wrong identity, stale revision or terminal source still refuses.
 
-`cancel_plan` is a read of the same control classifier that `submit` uses. It is never persisted and carries no authority. Cancellation preserves prior returns, indexes, receipts and the testing verdict. It asserts no success and rolls back no mutation.
+Cancellation takes its own path before deep operation/history lookup, pending integration, interruption recovery, phase classification, native journals, correction checks and debt. Damaged control or evidence is not a damaged user decision. Collect each observation independently; a missing ref, invalid JSON/type/hash or broken or cyclic history never vetoes an otherwise authorized cancellation. Unknown identifiers and paths are `null`, not guesses. Never expose tokens or private payloads.
 
-### Blocking controls
+The result always contains `outcome: "cancelled"`, `delivered: false`, `cancel` and these arrays, even when empty:
 
-| Control without effect | Handling |
+| Array | Fields in each observation |
 |---|---|
-| Lock held by a live publisher | Wait and reload; never steal it. |
-| Orphan lock with attributable source, including bootstrap | `recover-lock`, then cancel. |
-| Orphan lock without attributable source | Not recoverable by these actions: report it; the operator quarantines and records it. |
-| Pending integrate, revert or plan publication proven not to have happened by marker/ref | Cancel records the reservation disposition in the same CAS. |
-| Indexed hold, prepared finalization | Settlement with provenance; no delivery is published. |
-| Partial recovery, planner window, parent writer, delegated writer | Retire the logical control; live write capability becomes a writer fence. |
-| Open attempt, claim, boundary, `expected_review` | Shared retirement as `cancelled`. |
-| Stop fence | Append-only settlement bound to workflow, fence hash and cancellation receipt. |
+| `open_attempts` | `attempt_id`, `workspace`, `allowed_paths` |
+| `unterminated_children` | `attempt_id`, `child_id`, `tool_call_id` |
+| `pending_publications` | `operation_id`, `effect`, `target_ref`, `oid` |
+| `unreadable` | Field name or ref and a short error |
 
-When a marker proves that a pending effect happened but the host died before the state CAS, record the receipt for the actual effect (integrated, reverted, plan committed) at the marker's OID and never run Git again. If checkout, index or target files differ from the postimage, add a `checkout_drift` diagnostic with paths and fence those paths. Never overwrite newer changes or auto-approve a publication proposal.
+Observe armed boundaries as well as attempts, unmatched claims, parent/delegated markers and lifecycle records. Include children of replaced work if no terminal is known. An admission with no known child is identified by its call; vetoed or unspawned work is not a child. Report pending plan/integrate/revert reservations, excluding reservations with a corresponding committed receipt. A pending reservation is not proof that Git ran.
 
-An integrated effect without accepted delivery becomes debt that stays with the CANCELLED workflow. Report it to the user. Cancel then proceeds normally.
+One state CAS sets `CANCELLED`, terminal status, active agent, approval requirement, timestamp and final edge. Preserve prior attempts, claims, markers, workspace, returns, indexes, receipts and history as-is for inspection. Write the new operation's decision, observations and result using the existing operation/postimage format; keep `previous` as an opaque pointer without reading its old head or repairing a damaged publication log. Cancellation is not shared attempt retirement, cleanup, Git settlement, a new recovery anchor or certification of earlier history.
 
-### Writer fences
+After acknowledgment loss, `operation`, `inspect` and exact replay read the cancel operation's own facts. Exact replay returns the recorded result without a second CAS; known reuse of the ID with different content conflicts. Do not scan history for previously used consent. Verification checks the new cancel record, not the damaged earlier chain. Audit may report open attempts on `CANCELLED`; it does not relax `COMPLETED` or `DEFERRED` checks.
 
-- Retiring an attempt fences what its writer could write when the writer has not passed the [interruption procedure](#interrupted-work-and-retained-evidence), or with `checkout_drift`. The fence covers allowed paths, worktree, `knowledge-attempt/*` branch, delegated-writer paths and drifted paths.
-- Each fence records its cause, `writer_alive_or_unknown` or `checkout_drift`, and each cause has its own release obligation.
-- `inspect` reports unreleased fences. A writer fence on the affected paths prevents that workflow from [settling an uncertain effect](#uncertain-effects).
+Cancellation asserts no delivery or success, rolls back nothing, stops no writer and leaves no writer-path protection. A child may keep writing after cancellation. The user must inspect `git diff`, the reported workspaces and refs before restarting.
 
 ### Races
 
-CAS under publication exclusion decides:
+The OS state lock and CAS order cancellation against other state writes:
 
-- Cancel before admission voids the reservation and spawns nothing.
-- Admission before cancel retires the claim, fenced if the writer is not safe.
-- A terminal or integration before cancel is reloaded and recorded from actual Git first.
-- A callback after retirement is authenticated against the exact attempt, claim and child and only appends late evidence. It never reopens the lifecycle or integrates.
-- A crash during cleanup replays for the same attempt.
+- Cancel before admission prevents the reservation from spawning.
+- Admission before cancel is reported, not waited on or cleaned up.
+- A terminal or publication committed before cancel is observed where readable; cancellation does not settle a pending Git effect.
+- A callback after `CANCELLED` cannot publish state or resume work.
+- Terminal `inspect` offers no publication or child continuation actions.
 
 ### Inventory and grants
 
-RUNTIME defines [checkout admission](./RUNTIME_CONTRACT.md#inventory-classification-and-admission) by `current_state`. Terminal debt and fences remain [maintenance obligations](#terminal-maintenance), not barriers to external writers or another workflow. A settled inventory row does not prove the writer stopped.
+RUNTIME defines [checkout admission](./RUNTIME_CONTRACT.md#inventory-classification-and-admission) by `current_state`. `CANCELLED` is settled even when attempts, children or Git reservations remain. These observations do not block external writers or a new workflow and do not prove that the old writer stopped.
 
 ### Terminal maintenance
 
-A terminal workflow allows only maintenance, never business actions: `recover-lock` (including bootstrap), replay of retirement cleanup, recording a pending effect, `settle-uncertain-effect`, `release-fence`, and receipt-specific `accept-as-is`. `revert` and `invalidate` are refused after terminal.
+A terminal workflow never resumes business work. Cancellation preserves outstanding data for user inspection, not a cancel-specific cleanup or Git-settlement procedure. `revert` and `invalidate` are refused after terminal.
 
-`accept-as-is` is the only successor after terminal. It needs open debt on the receipt (including `uncertain`), no linked accepted delivery, prior advisory and a separate user decision bound to that receipt. It moves the receipt to `kept_as_is` on the checked baseline under workflow CAS, without delivery, staleness, rewind, Git or reopened business actions.
+Receipt-specific `accept-as-is` remains a successor only for open receipt debt with no linked accepted delivery, prior advisory and a separate user decision bound to that receipt. It moves the receipt to `kept_as_is` on the checked baseline under workflow CAS, without delivery, staleness, rewind, Git or reopened business actions.
 
-`release-fence` settles one cause. Other obligations on the same paths remain open.
+## Damaged data
 
-| Cause | Release condition |
-|---|---|
-| `writer_alive_or_unknown` | The attempt host has exited (same PID and start time) and either the descendant scan finds nothing or the user decides on the list scanned after that exit. A decision never replaces host exit. |
-| `checkout_drift` | Paths are back at the postimage, or the user accepts the current state as baseline with path list and hashes. |
+For non-cancel operations, classify a ref by its role, not file type. Damaged control (attempt, boundary, claim, operation chain, journal or marker) refuses dependent actions; never integrate or revert by a caller-supplied OID. A damaged sealed return, report, manifest or evidence payload requires a quarantine record with pointer, recorded and observed SHA and user decision. Replay verifies that record and provenance, never reuses its payload.
 
-A settled stop fence and an unreleased writer fence can coexist; the projection reports each.
-
-### Uncertain effects
-
-`settle-uncertain-effect` applies to a pending integrate, revert or plan publication that can be proven neither to have happened nor not (for example a damaged marker or moved ref) while reservation, target ref and paths are known.
-
-1. It requires the publisher host to have exited (PID and start time), every `writer_alive_or_unknown` obligation on those paths settled, and a user decision.
-2. Under the workflow state lock the host checks the user-confirmed baseline on the ref and paths, recording ref OID, per-path hashes and `user_decision_ref`. The CAS makes the reservation immutable as `settled_uncertain`, keeping its history. It assumes no outcome, creates no delivery, runs no Git and releases no other fence obligation.
-3. A related integrate/revert receipt becomes `uncertain`. Its debt closes only by a later user-chosen settlement (any settlement before terminal, only `accept-as-is` after).
-4. If target ref or paths are unknown, essential control is lost and these actions cannot recover it. Report `unsupported_live_control` for operator quarantine. Never silently treat the effect as not having happened.
-
-## Damaged data and recovery anchor
-
-Classify by the ref's role in its record, not by file type:
-
-| Ref | Role | When damaged |
-|---|---|---|
-| Attempt, boundary, claim record | control | Dependent actions refuse (`corrupt_control`); cancel uses the recovery anchor. |
-| Operation chain, journal, marker | control | As above. Never integrate or revert by a caller-supplied OID. An undeterminable pending effect may have happened: keep the reservation and fence known paths. |
-| Stop fence | control | Treated as present; cancel can settle it by user decision because the identity is in its filename. |
-| Sealed return, report, manifest, evidence payload | business | Quarantine record: pointer, recorded and observed SHA, user decision. Replay verifies the record and provenance, never the payload, which is never reused. `invalidate` or `cancel` remain available. |
-
-When some control is damaged but identity and current preimage remain, cancel writes an immutable `recovery_anchor`: current state preimage SHA, still-verifiable controls with hashes, damaged control refs with observed SHA, the cancel `operation_id` and the user decision. Replay then starts at the anchor. The earlier chain is historical evidence only, and cancel idempotency uses the anchored `operation_id`.
-
-Protections derived from damaged controls stay conservative. A possible writer fences every known allowed path as `writer_alive_or_unknown`. A possible effect is recorded, never voided. Unknown allowed or touched paths cannot be recovered here and report `unsupported_live_control` until quarantined. `inspect` offers a degraded view that collects independent faults as `corrupt_refs` with roles. An unreadable state JSON is out of scope.
-
-The anchor does not guarantee cancellation. Among other cases, `cancel` still refuses when:
-
-- the newest operation record is damaged; or
-- a claim is recorded at or behind the damaged operation record and the correction check above passes, because the claim can no longer be matched to its attempt.
+Host cancellation remains available if the state itself, workflow identity and user decision can be read and the state can be written. It reports independent faults rather than requiring a complete control chain, known paths, a recovery anchor or a repaired operation head. An unreadable or truncated state JSON is outside this guarantee. `inspect` may return a degraded view; such a view grants no authority for other writes.
 
 ## Multi-unit PRE
 
@@ -325,7 +282,7 @@ For both routes first submit `ordinary-publish` with `execution.blocker` and its
 
 1. After the blocker is recorded persist the refusal.
 2. Put its exact pointer in the transition decision's `admission_refusal` and `evidence`.
-3. Under CAS, publication recomputes state, history and its tail, intent, dispatch records, markers, external lock, orphan arms and workspace digest. It excludes only the exact bytes of its own `transition-publish` lock, and only while it holds the guard. Records are classified by contract and exact pointers, not by filename alone. Legacy identity and occupant fields count only in historical observation hashes. Any mismatch or uncertainty keeps the boundary and names the no-start, interrupted or partial recovery that applies.
+3. Under the OS state lock and CAS, publication recomputes state, history and its tail, intent, dispatch records, markers and workspace digest. Records are classified by contract and exact pointers, not by filename alone. Any mismatch or uncertainty keeps the boundary and names the no-start, interrupted or partial recovery that applies. Publication-lock files, guard metadata and unpublished arm artifacts are not observation or refusal inputs.
 
 Exhaustion ends only as [attempt budget](#attempt-budget-and-no-start) says. Historical validation checks immutable hashes, the exact history index and no dispatch reuse, without replaying current Git. Writers that do not cooperate stay outside the CAS guarantee.
 
@@ -349,7 +306,7 @@ Core rechecks the settled frontier under the normal transition CAS and pins the 
 
 ## Ambiguous publication
 
-- **Confirmed commit.** `publication_status: committed` with `committed_state_sha256` appears only after the shared replacement returned successfully. `operation_outcome` then distinguishes a post-commit failure, a confirmed lock-cleanup failure and an unknown cleanup. The exit is still a failure and proves no acceptance, transition or external success. Reread and validate the durable state, and perform only authorized cleanup.
+- **Confirmed commit.** `publication_status: committed` with `committed_state_sha256` appears only after the shared replacement returned successfully. A later failure does not undo the commit. The exit is still a failure and proves no acceptance, transition or external success. Reread and validate the durable state.
 - **Unknown attribution.** A stale precheck before publisher entry excludes only a commit by this invocation. After entry an unconfirmed failure needs durable reconciliation. Observed bytes, a changed SHA, a missing process observation or an orphan prove neither commit, cleanup, cessation nor a safe retry.
 - **Compare durable identities** together with the current stage and cycle, approved scope, intent and attempt. A candidate pointer alone proves no inclusion.
 
@@ -366,7 +323,7 @@ Core rechecks the settled frontier under the normal transition CAS and pins the 
 ## Indexed and finalization holds
 
 - After a lost acknowledgment only a verified, state-linked, journaled resolution with the original index row and matching attempt permits `already_committed`. State is not replaced and nothing is redispatched.
-- `core-recovery-status` reports prepared or conflicting journals without execution authority. Use exact lock recovery for a retained publication lock.
+- `core-recovery-status` reports prepared or conflicting journals without execution authority.
 - `record-indexed-hold` takes only the exact outstanding mutation or reviewer `boundary` and a nonblank `reason`. `record-finalization-hold` also permits an unindexed prepared journal. Under the state lock both check the exact state digest, claim, attempt, intent and idle markers and retain their audit in one immutable slot.
 - The `knowledge-core-indexed-hold/v1` audit keeps exact index rows, observed alias digests (not originals), native lifecycle, retained markers, delta paths, pending obligations and the declared reason. New holds also capture baseline-format identity (path, SHA-256, mode), the original HEAD and the matching observed delta. Record unknown for an unavailable or inconsistent capture. This is neither a byte backup nor proof of cessation. Reviewer holds keep exact readiness, never invented baselines.
 - Exact repeats preserve the state bytes. Changed inputs cannot replace the audit. Index, state, worktree, boundary and claim stay intact for exact original reconciliation.
@@ -375,9 +332,9 @@ Core rechecks the settled frontier under the normal transition CAS and pins the 
 
 ## Interrupted work and retained evidence
 
-From any actual main, `inspect(workflow_id)` and look up the original `operation(operation_id)`. For diagnostics use read-only `knowledge_runtime.py --phase core-recovery-status` with the canonical state, or `python .agents/scripts/knowledge_operator_recovery.py --root . --workflow-id <id>`. Compare boundary, claim, attempt, host, lifecycle, original result index, snapshot and blockers.
+From any actual main, `inspect(workflow_id)` and look up the original `operation(operation_id)`. For diagnostics use read-only `knowledge_runtime.py --phase core-recovery-status` with the canonical state. Compare boundary, claim, attempt, host, lifecycle, original result index, snapshot and blockers.
 
-Inspection, planning and read-only reconciliation remain possible while conflicting writes are fenced. A missing reply, missing event or restarted UI says nothing about whether a launch ran.
+Inspection, planning and read-only reconciliation remain possible while an attempt is unresolved. A missing reply, missing event or restarted UI says nothing about whether a launch ran.
 
 - **Terminal recorded:** follow [snapshot reconciliation](./RUNTIME_CONTRACT.md#attempts-and-writer-routing) even if the host is alive. An open terminal writer cannot be interrupted. A rejected snapshot is not a delivered result. A missing ordinary return, existing index or prepared journal requires original evidence and [finalization checks](./RUNTIME_CONTRACT.md#finalization-and-indexed-holds), not another launch. An unacceptable return retires through `non-delivery`.
 - **Positive pre-start veto:** only the exact durable synchronous veto from the cooperating guard proves that a claimed invocation did not start. Use `core-no-start` to propose the diagnostic and then the resolution. Retain both and submit `no-start` where eligible. Neither external denial nor silence qualifies.
@@ -403,13 +360,13 @@ Different or unverifiable domains (for example WSL and Windows sharing a checkou
 3. **Submit** `interrupted` with the inspected revision, a fresh workflow-qualified operation ID and only `{attempt_id}`.
    - If descendants match, stop them manually and inspect again, or explicitly accept the risk for exactly that list. The adapter first checks for a previous operation, then inspects the attempt and shows workflow, attempt and matches in `ctx.ui.confirm`. Only after an affirmative interactive answer does it call the private `record-decision` and submit with the returned consent pointer. No headless, dismissed, model-supplied or generic approval substitutes.
    - The host checks the current list when it records the decision and again under publication exclusion. On `descendants_detected` inspect the changed matches and obtain a new decision with a fresh revision and ID. Consent is not cessation evidence.
-4. **Verify** the committed outcome, not merely a prompt or proposal. The host retains the probe, any decision, original evidence and marker identities. It retires only this attempt and claim as non-delivery, preserves the worktree and delta for inspection, and fences a writer not proven stopped.
+4. **Verify** the committed outcome, not merely a prompt or proposal. The host retains the probe, any decision, original evidence and marker identities. It retires only this attempt and claim as non-delivery and preserves the worktree and delta for inspection. This leaves no writer-path protection.
    - It brings no integration, ordinary success, no-start, refund, stage transition or automatic retry. No stage, scope or retry permission is implied.
    - Late callbacks remain evidence on that original attempt. If a terminal won the race, reconcile normally.
    - If cleanup was interrupted, inspect `interruption_cleanup_pending`. Exact replay or replacement admission can finish matching retirement. Changed markers stay held.
 5. **Replace.** A replacement is a new attempt in the same occurrence and needs ordinary [admission](./RUNTIME_CONTRACT.md#attempt-accounting-and-admission). It requires remaining budget, approval, an effective schedule, no durable stop fence, no pending Git effect requiring reconciliation and no blocking integration debt. Arm and claim it with a new dispatch, attempt and workspace; never reuse a reservation. After valid replacement delivery the retired attempt is not outstanding. All independent transition and review gates still apply.
 
-### Publication and marker repair
+### Snapshot and marker repair
 
 **Open attempt with a retained terminal.** Inspect `settlement` before acting.
 
@@ -418,19 +375,21 @@ Different or unverifiable domains (for example WSL and Windows sharing a checkou
 - The `terminal:<sha256>` selector identifies evidence, not a commit. Never capture the directory again.
 - `no_delta` recovery projects the retained read-only terminal only.
 
-**Pending `plan-publication`.** Check the original operation's `plan_publication` receipt. After lock repair submit the same action and payload with a fresh ID and the current revision. Only the recorded proposal, original target baseline, approved manifest, marker, OID and matching index can settle it. The new receipt identifies the original operation, and replay of the original ID still reports its recorded result. An intervening edit or ref mismatch stays pending; do not prepare a replacement approval.
+### Pending publication
 
-**Pending Git integration.** Check `operation` first after acknowledgment loss. The pending state can outlive lock repair. Inspect the exact target ref, index, files, frozen OID and original request. Reconcile only the same `reconcile-snapshot` payload with a fresh operation ID and the current revision; replay of the original ID reports its recorded outcome. Never substitute rejection, re-stage the live directory, repeat an unverified effect or overwrite intervening edits. A moved ref or ambiguous checkout requires investigation. An effect that cannot be proven either way follows [uncertain effects](#uncertain-effects).
+**Pending `plan-publication`.** Check the original operation's `plan_publication` receipt. While nonterminal, submit the same action and payload with a fresh ID and the current revision. Only the recorded proposal, original target baseline, approved manifest, marker, OID and matching index can settle it. The new receipt identifies the original operation, and replay of the original ID still reports its recorded result. An intervening edit or ref mismatch stays pending; do not prepare a replacement approval.
+
+**Pending Git integration.** Check `operation` first after acknowledgment loss. Inspect the exact target ref, index, files, frozen OID and original request. While nonterminal, reconcile only the same `reconcile-snapshot` payload with a fresh operation ID and the current revision; replay of the original ID reports its recorded outcome. Never substitute rejection, re-stage the live directory, repeat an unverified effect or overwrite intervening edits. A moved ref, ambiguous checkout or unprovable effect stays pending for inspection. User-consented cancellation reports it without settlement or further Git effects.
+
+### Marker repair
 
 **Parent marker.** Use read-only `core-recover-parent` with an empty request to propose the exact diagnostic after a terminal left its parent marker. Submit `recover-parent` with the retained diagnostic only for the matching native chain and no live delegation.
 
 **Writer marker.** `core-recover-writer` needs a terminal parent and the exact writer-terminal receipt superseding the reservation. Submit `recover-writer` with that exact diagnostic. Neither marker cleanup consumes the claim. Never remove a writer marker merely because its parent disappeared.
 
-**Lock.** `core-recover-lock` and `recover-lock` require the exact structured state/lock diagnostic and an acquirable OS guard. This includes `delegated-writer` locks. After a terminal CAS run `core-recover-lock` without `--core-request`, then use `put_evidence` with the exact current diagnostic as JSON. The host rederives it under exclusion and accepts no other evidence at that point. Cleanup settles neither an attempt nor a pending Git effect.
+The short-lived OS state lock releases when its process dies. Legacy lock files have no authority and remain untouched. An unpublished arm artifact authorizes nothing; prepare again normally.
 
-**Orphan arm.** `recover-orphan-arm` requires an unchanged pre-publication state, no claim, native execution or indexed result, and recomputed baseline or readiness.
-
-Never force-unlink a control by age or PID. Preserve partial bytes and current baseline evidence separately; a partial record is not rollback authority. Process scans and UI choices never qualify as infrastructure-failure evidence.
+Preserve partial bytes and current baseline evidence separately; a partial record is not rollback authority. Process scans and UI choices never qualify as infrastructure-failure evidence.
 
 ### Historical disposition
 
@@ -438,11 +397,7 @@ RUNTIME owns the ordinary [retained history verification](./RUNTIME_CONTRACT.md#
 
 - For pre-cutover terminal records without attempt identity replay the retained native owner, original workflow, claim, lifecycle and provenance against their pinned evidence. This is read-only compatibility. Never infer a live owner, substitute a session for the original workflow and attempt, or rewrite history.
 - Historical v5 validation needs the pinned harness. Staged v6 fixtures from that harness are not production history.
-- **Old cancellation records.** `knowledge-core-user-cancellation/v1` is historical replay only and is never written again. It was allowed as `cancelled → CANCELLED` with guard `user_cancelled_at_idle_frontier` from PREPARE_CODEBASE, PRE_IMPLEMENT_TESTING, IMPLEMENTATION, TESTING, CODE_REVIEW and REMEDIATION.
-  - It has exactly `contract`, `workflow_id`, `from_state`, `decision: "cancel"`, `state_sha256`, `history_digest`, `intent`, `boundary_history_tail` and `user_message`. The ordinary decision cites its exact immutable pointer in `cancel_confirmation` and `evidence`.
-  - `state_sha256` is the raw runtime digest and `history_digest` the canonical history digest at that time. `intent` is the pointer that was current then. `boundary_history_tail` is the last boundary pointer or an empty list. `user_message` is the user's actual explicit confirmation.
-  - The record was valid only at an idle frontier with the then-current source digest. The publisher refused it with an outstanding boundary, claim, correction, partial recovery or planner work, a live parent or writer, a retained bootstrap lock or a stale confirmation.
-  - Replay verifies the exact retained decision and frontier without Git. The record shows the user's decision through the orchestrator; it does not authenticate the chat. After such a cancellation the effective binding owner uses the existing verified terminal release. The record itself never cancels work that was still active, forces a release or transfers ownership.
+- **Old cancellation records.** Earlier cancellation formats are retained data, not a migration or recovery mechanism. Inventory reads only `current_state`. Deep inspection or audit may return partial information or refuse unsupported old history; that is not deletion authority. For a full historical read use the old code separately, never add a compatibility reader to current runtime.
 - Preserve uncertain or unrecoverable state, evidence and workspaces under quarantine. Isolate any separately approved successor from them. Never relabel the original as repaired, cancelled or complete. No legacy runtime is migrated.
 
 ## Retained operations
@@ -453,12 +408,9 @@ RUNTIME owns the ordinary [retained history verification](./RUNTIME_CONTRACT.md#
 | `interrupted` | Retire an open attempt without terminal after the interruption procedure. |
 | `reconcile-snapshot` | Exact retained or unavailable snapshot settlement; never recaptures. |
 | `recover-parent`, `recover-writer` | Remove a terminal parent or superseded writer marker with its diagnostic. |
-| `recover-lock`, `recover-orphan-arm` | Repair an attributable lock or unclaimed orphan arm with its diagnostic. |
 | `request-stop` | Record the user's stop intent for the exact live boundary as a stop fence; proves no cessation and authorizes no release or successor. |
 | `record-partial` | Persist the exact partial-mutation diagnostic once; it is never replaced and is not rollback authority. |
 | `recover-lease` | Read-only check that the latest committed resolution matches the boundary; publishes nothing. |
 | `cancel` | User-consented host cancellation from any nonterminal state. |
-| `release-fence` | Settle one fence cause by its release condition. |
-| `settle-uncertain-effect` | User-confirmed baseline for an effect that can be proven neither way. |
 
 `redeliver` and `index-result` are not retained. Delivery comes only from ordinary finalization of a new attempt, and no recovery action indexes a result.

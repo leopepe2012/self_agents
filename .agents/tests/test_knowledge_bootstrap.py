@@ -197,8 +197,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual((self.root / ref).read_bytes(), resolution)
         self.assertEqual(dirty.read_bytes(), b"keep partial work\n")
 
-    def test_shared_checkout_hard_process_exit_requires_exact_lock_recovery_before_bootstrap_replay(self):
-        from runtime_state_publication import lock_path, guard_path
+    def test_shared_checkout_hard_process_exit_replays_bootstrap_without_recovery(self):
+        from runtime_state_publication import guard_path
         for stop_after in ("policy", "state"):
             with self.subTest(stop_after=stop_after):
                 linked = self.linked_worktree("crash-" + stop_after)
@@ -210,8 +210,7 @@ class BootstrapTests(unittest.TestCase):
                 target.write_bytes(canonical_bytes(state))
                 before = target.read_bytes()
                 sha = hashlib.sha256(before).hexdigest()
-                # Exit the child without executing finally blocks: both OS
-                # guards are released, but the publication record must remain.
+                # Exit the child without executing finally blocks: the OS releases its guards.
                 script = """
 import os, sys
 from pathlib import Path
@@ -233,44 +232,14 @@ with knowledge_operations._scaffold_authority(Path(sys.argv[2]).resolve()):
                                      capture_output=True, text=True, timeout=30)
                 self.assertEqual(run.returncode, 73, run.stdout + run.stderr)
                 self.assertEqual(target.read_bytes(), before)
-                lock = lock_path(target)
                 guard = guard_path(target)
-                retained_lock = lock.read_bytes()
                 retained_guard = guard.read_bytes()
-                evidence = linked / ".agents/orchestration/runtime/w1-evidence"
-                evidence.mkdir(exist_ok=True)
-                with self.assertRaises(FileExistsError):
-                    publish(linked, ref, sha)
-                self.assertEqual(lock.read_bytes(), retained_lock)
-                def write_request(name, value):
-                    path = evidence / name
-                    path.write_bytes(canonical_bytes(value))
-                    return {"ref": path.relative_to(linked).as_posix(),
-                            "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-                def cli(phase, request, operation=None):
-                    args = [sys.executable, str(SCRIPTS / "knowledge_runtime.py"), "--root", str(linked),
-                            "--state", ref, "--phase", phase, "--core-request", request["ref"]]
-                    if operation:
-                        args += ["--publish-operation", operation, "--expected-state-sha256", sha]
-                    p = subprocess.run(args, capture_output=True, text=True, timeout=30)
-                    self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-                    return json.loads(p.stdout)
-                preview = cli("core-recover-lock", write_request("lock-preview.json", {}))
-                diagnostic = write_request("lock-diagnostic.json", preview["diagnostic"])
-                from test_knowledge_crash_recovery import _submit
-                payload = {"diagnostic": diagnostic}
-                operation_id = f"w1:cr019-recover-lock-{stop_after}"
-                result = _submit(linked, "w1", sha, operation_id, "recover-lock", payload)
-                self.assertEqual(result["result"]["outcome"], "publication_lock_recovered")
-                self.assertFalse(lock.exists())
+                try:
+                    recovered = publish(linked, ref, sha)
+                except FileExistsError as exc:
+                    self.fail("a dead bootstrap publisher still blocks the rerun: " + str(exc))
+                self.assertEqual(recovered["outcome"], "ready")
                 self.assertEqual(guard.read_bytes(), retained_guard)
-                recovered_state = json.loads(target.read_bytes())
-                before_state = json.loads(before)
-                recovered_state.pop("operation_head", None)
-                self.assertEqual(recovered_state, before_state)
-                self.assertEqual(_submit(linked, "w1", sha, operation_id, "recover-lock", payload), result)
-                recovered_sha = hashlib.sha256(target.read_bytes()).hexdigest()
-                self.assertEqual(publish(linked, ref, recovered_sha)["outcome"], "ready")
                 replay_sha = hashlib.sha256(target.read_bytes()).hexdigest()
                 self.assertEqual(publish(linked, ref, replay_sha)["outcome"], "already_initialized")
 

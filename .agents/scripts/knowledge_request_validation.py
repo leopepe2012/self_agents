@@ -3,18 +3,17 @@ import copy
 import re
 from check_knowledge_targets import CheckError, digest_bytes, evidence_bytes
 
-# Public activation operations. Recovery removes the exact old lock under
-# its OS guard before the operation receipt gets its own state CAS.
+# Public activation operations.
 PUBLISH_OPERATIONS=(
     "amend-staging-schedule","finalize-return","record-indexed-hold","record-finalization-hold","request-stop",
     "bind","arm","commit","review-arm","review-commit","no-start","interrupted","record-partial",
-    "recover-parent","recover-writer","recover-lease","recover-lock","recover-orphan-arm","claim","complete",
+    "recover-parent","recover-writer","recover-lease","claim","complete",
     "grant-attempt","non-delivery","successor",
 )
 # Every host submit action (CR-001): its request carries exactly the declared fields, so an
 # unknown field is refused before any lookup or write and never reaches the publication log.
 EXACT_OPERATIONS=frozenset(PUBLISH_OPERATIONS)|{"bootstrap-publish","ordinary-publish","transition-publish",
-                                                "reconcile-snapshot","cancel","release-fence","settle-uncertain-effect"}
+                                                "reconcile-snapshot","cancel"}
 # Declared optional fields of those actions (keyed like `fields`); their shape is checked below.
 _OPTIONAL={"core-arm":{"reason_ref","debt_refs","consent"},"core-review-arm":{"reason_ref"},
            "core-commit":{"context_observation"},"core-review-commit":{"context_observation","review_report"},
@@ -78,15 +77,11 @@ def validate_request(operation,request):
         "recover-lease":{"boundary":"EvidencePointer"},
         "recover-parent":{"diagnostic":"EvidencePointer"},
         "recover-writer":{"diagnostic":"EvidencePointer"},
-        "recover-lock":{"diagnostic":"EvidencePointer"},
-        "recover-orphan-arm":{"diagnostic":"EvidencePointer"},
         "grant-attempt":{"work_id":"work identity","user_decision_ref":"EvidencePointer"},
         "non-delivery":{"attempt_id":"nonblank string","reason_ref":"EvidencePointer"},
         "successor":{"kind":"successor kind","target":"successor target","reason":"nonblank string",
                      "user_decision_ref":"EvidencePointer"},
         "cancel":{"user_decision_ref":"EvidencePointer"},
-        "release-fence":{"id":"nonblank string","proof_ref":"EvidencePointer"},
-        "settle-uncertain-effect":{"reservation_ref":"EvidencePointer","user_decision_ref":"EvidencePointer"},
     }
     aliases={"arm":"core-arm","review-arm":"core-review-arm","commit":"core-commit",
              "review-commit":"core-review-commit"}

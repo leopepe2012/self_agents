@@ -204,7 +204,7 @@ def envelope_errors(k):
 def fold(k, read=None):
     """Project the effective state in CAS order; the input is never modified.
 
-    Kind-specific rules (heads, spend, debt, fences, ...) attach to this one fold; until a
+    Kind-specific rules (heads, spend, debt, ...) attach to this one fold; until a
     publisher records such facts the views stay at their initial value. Evidence is sealed
     by the first publication that references it and every later reference is a use. A
     `successor` invalidation withdraws its head (and a receipt's settlement) from then on.
@@ -268,10 +268,10 @@ def fold(k, read=None):
     return {"projection_version": PROJECTION_VERSION, "publication_seq": k["publication_seq"],
             "budget": _budget(k, read=read),
             "heads": heads, "occurrences": occurrences, "spend": spend,
-            "debt": open_debt(attempts.values(), outcomes, settled_ids), "fences": [],
+            "debt": open_debt(attempts.values(), outcomes, settled_ids),
             "receipts": receipts, "settlements": settlements, "settled": sorted(settled_ids),
             "invalidated": invalidated,
-            "conflicts": [], "stale": stale, "cancel_plan": None, "maintenance": [],
+            "conflicts": [], "stale": stale, "maintenance": [],
             "facts": facts, "evidence": list(evidence.values())}
 
 

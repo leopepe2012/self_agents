@@ -114,13 +114,9 @@ DELIVERY_WORKFLOWS = frozenset({"wf_feature_development", "wf_bug_resolving", "w
 
 # Host cancel (RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action): one user-consented host action from
 # every nonterminal state, recorded as `cancelled -> CANCELLED`; an ordinary transition cannot cancel.
-# Delivery core phases keep `user_cancelled_at_idle_frontier` only as the retained edge identifier that
-# decision drafts and historical replay match; it no longer means an idle-frontier wait.
 HOST_CANCEL_EVENT = "cancelled"
 HOST_CANCEL_TARGET = "CANCELLED"
 HOST_CANCEL_GUARD = "user_cancelled"
-CORE_CANCEL_GUARD = "user_cancelled_at_idle_frontier"
-CORE_CANCEL_STATES = frozenset({"PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","IMPLEMENTATION","TESTING","CODE_REVIEW","REMEDIATION"})
 HOST_CANCEL_LINK = "../contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action"
 HOST_CANCEL_BYPASS_RULE = "a regular `transition-publish` cannot cancel"
 RETIRED_IDLE_CANCEL_RULES = (
@@ -130,8 +126,6 @@ RETIRED_IDLE_CANCEL_RULES = (
 
 
 def host_cancel_guard(workflow_name: str, state: str) -> str:
-    if workflow_name in DELIVERY_WORKFLOWS and state in CORE_CANCEL_STATES:
-        return CORE_CANCEL_GUARD
     return HOST_CANCEL_GUARD
 
 
@@ -533,8 +527,7 @@ def validate_transitions(model: StateModel, workflow_name: str) -> None:
         if undeclared:
             fail(path, f"{state}: transition events missing from Allowed events: {undeclared}")
 
-    if delivery_workflow:
-        validate_host_cancel(model, events_by_state)
+    validate_host_cancel(model, events_by_state)
 
     implementer_states = [
         state for state, row in model.state_table.items() if row.agent == "implementer"
@@ -565,7 +558,7 @@ def validate_transitions(model: StateModel, workflow_name: str) -> None:
 
 
 def validate_host_cancel(model: StateModel, events_by_state: dict[str, set[str]]) -> None:
-    """Delivery models expose host cancel from every nonterminal and describe it as a host action."""
+    """Every model exposes user-consented host cancellation from each nonterminal."""
     path = model.path
     for state, row in model.state_table.items():
         if not row.terminal and HOST_CANCEL_EVENT not in events_by_state.get(state, set()):

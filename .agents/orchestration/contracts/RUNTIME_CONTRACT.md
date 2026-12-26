@@ -15,12 +15,12 @@ This is the canonical runtime contract. The orchestrator reads and applies it wh
 
 | Area | Exceptions that require it |
 |---|---|
-| Attempts | Interruption; no-start; partial mutation or partial recovery; an uncertain or abandoned claim; an orphan arm; attempt exhaustion or a grant; any further attempt for a work that already has one, including re-entry after a failure, a finding or `BLOCKED`; requesting or interpreting the partial-unit frontier diagnostic `knowledge-partial-unit-frontier/v1` |
+| Attempts | Interruption; no-start; partial mutation or partial recovery; an uncertain or abandoned claim; attempt exhaustion or a grant; any further attempt for a work that already has one, including re-entry after a failure, a finding or `BLOCKED`; requesting or interpreting the partial-unit frontier diagnostic `knowledge-partial-unit-frontier/v1` |
 | Refusals | An actual admission refusal; an operational `BLOCKED` |
 | Results | A launched attempt without acceptable delivery; a lost terminal callback or recovery from a retained terminal snapshot; open integration debt |
 | Routes | Publishing any route that withdraws an existing accepted head, including `production_failure` and `findings_found` (see the [route table](./RUNTIME_RECOVERY_CORRECTION.md#effective-work)): read it before you publish the route |
 | User decisions | Successor correction; recording the user's stop intent; cancellation |
-| Controls | A writer or stop fence; a recovery-lease check; a damaged ref; marker or lock repair; an abnormal hold; quarantine |
+| Controls | A stop fence; a recovery-lease check; a damaged ref; marker repair; an abnormal hold; quarantine |
 | Publication | An ambiguous publication, or one that stays pending after a crash; a confirmed post-commit failure; a lost finalization acknowledgment |
 | History | Investigation of an abnormal status or history; replay of a pre-cutover record |
 | PRE | More than one declared PRE unit; a stale, skipped or failed PRE unit; a PRE revision |
@@ -74,23 +74,23 @@ Only an explicit `advisor_mode: checkpoint` at creation opts in. Bootstrap pins 
 - `workflows` lists `file`, `current_state` and `settled` in filename order. Only `COMPLETED`, `CANCELLED` and `DEFERRED` are settled. Any other nonblank state string sets `unsettled` to true, including `BLOCKED` and approval waits.
 - Unreadable or unsafe files, invalid JSON and missing or invalid states appear by filename in `warnings` instead of `workflows`. They set `complete` to false independently of `unsettled`. The [external writer guard](#omp-scoped-admission) reports each warning but still uses the readable states. A failed scan or unusable response refuses admission.
 - `create_workflow` serializes the scan and publication under the checkout's `.workflow-create` guard. A running workflow or any warning causes `operation_conflict` without creating state. The error identifies the occupying workflow or names unreadable files to move out of the runtime directory before creation.
-- Terminal [maintenance obligations](./RUNTIME_RECOVERY_CORRECTION.md#inventory-and-grants) stay with their workflow. Claims and Git publication do not check other workflows' attempts, fences or pending effects.
+- Terminal [maintenance obligations](./RUNTIME_RECOVERY_CORRECTION.md#inventory-and-grants) stay with their workflow. Claims and Git publication do not check other workflows' attempts or pending effects.
 
 ### Exit inventory report
 
 Every handoff contains a fresh, timestamped inventory report, not a committed list. This deeper report is separate from the admission scan. It authorizes no cancellation, retry, migration or recovery.
 
 1. List **every** top-level runtime JSON, including dot-prefixed controls. Record raw SHA-256, identity, definition or profile, state and status, and evidence namespace. Distinguish controls from workflow instances.
-2. Compare `inspect` with the retained attempts, operation results, snapshot dispositions, publication locks, live parent and writer, pending review, active and correction boundaries, claims, planner and partial recovery, dispatch-return token and verdict, and blockers. Cite exact refs and hashes. Missing or unreadable proof is uncertainty, not absence.
+2. Compare `inspect` with the retained attempts, operation results, snapshot dispositions, live parent and writer, pending review, active and correction boundaries, claims, planner and partial recovery, dispatch-return token and verdict, and blockers. Cite exact refs and hashes. Missing or unreadable proof is uncertainty, not absence.
 3. Classify each row as active delivery, a genuine unresolved hold or terminal residual text. Neither a terminal status nor a timestamp settles a retained claim or live marker. A waiting dispatch-return or an old cancellation message is not fresh proof either.
 4. For every row give the inclusion or exclusion reason, the uncertainty, the next individually authorized action and its prerequisites:
    - PREPARE_CODEBASE, PRE_IMPLEMENT_TESTING, IMPLEMENTATION and TESTING may use their existing genuine operational blocker and resume.
    - CODE_REVIEW and REMEDIATION have no direct BLOCKED resume. Preserve the diagnostic and stop only through the user-consented host [`cancel`](./RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action).
-   - A workflow that is already BLOCKED uses only its legal recorded route.
+   - A workflow that is already BLOCKED uses its legal recorded resume route or user-consented host cancellation.
 5. Preserve uncertain work. An approved successor uses a separate physical checkout and inherits no unfinished changes. As part of the inventory never manufacture a rejected return, force a resume, migrate a profile or execute an exit.
-6. Rehash the snapshots at the end and reconcile changed rows. Report hold or unknown while settlement or lock reconciliation is unproven.
+6. Rehash the snapshots at the end and reconcile changed rows. Report hold or unknown while settlement is unproven. Such uncertainty does not block a user-consented cancellation.
 
-The three delivery state models own the topology. [Settled cancellation](#admission-refusal-and-settled-cancellation) covers the settlement evidence.
+Each workflow's state model owns its topology. [Host cancellation](./RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action) records observations without settling outstanding work.
 
 ## Metadata Contract
 
@@ -342,7 +342,9 @@ Pruning is manual and opt-in. Suggest it only after termination. Never delete au
 
 ## Default v6 core lifecycle
 
-Any actual main may continue a workflow from its canonical checkout. The ID locates state and grants no permission. Check the current phase, role, approval, evidence, holds and scope at each operation. Standalone review and DIRECT are not core deliveries. There is no pilot fallback.
+Any actual main may continue a workflow from its canonical checkout. The ID locates state and grants no permission. Check the current phase, role, approval, evidence, holds and scope at each operation. Standalone review and DIRECT are not core deliveries. Definition-6 standalone review permits inspection, saving user-decision evidence, operation lookup and host cancellation only; this grants no creation, bootstrap, dispatch or knowledge-write capability. There is no pilot fallback.
+
+State writers share one short-lived OS publication lock and `expected_revision` checks, including a final check before replacement. The OS releases the lock when its owner dies. Legacy state-update and bootstrap `.lock` files are inert: do not create, inspect, remove or repair them. This does not change checkout-creation, host, snapshot or advisor-ledger locks.
 
 ### Host adapter contract
 
@@ -388,7 +390,7 @@ The decision is an `orchestrator-transition-decision/v1` with `workflow_id`, `fr
 - `approval.approved_plan_artifacts: [{path, sha256}]` covers exactly the distinct declared implementation plan, spec, tasks and verification plan. Only a sole implementation plan may omit the list and use `plan_check`, whose path and digest must match. Correct missing coverage (`invalid_plan_artifacts`, `details.missing_paths`) or changed approved bytes before you proceed.
 - The plan check pins the path and digest of every declared slot under one `.agents/plans/<package>/`. Publication refuses aliases, protected or non-planning paths, wrong slots and substitutions after review.
 - The host publishes just those approved bytes to the checked-out branch through a private Git index and an expected-old-OID ref update, without staging anything else. Before it updates refs it reserves the approval operation with its manifest, target, original base, publication OID, marker, index identity and proposed state. Identical content needs no additional commit. Verify the published baseline before dispatch.
-- `operation` reports `pending` until the publication is confirmed. After a crash follow [publication repair](./RUNTIME_RECOVERY_CORRECTION.md#publication-and-marker-repair); never set a new baseline.
+- `operation` reports `pending` until the publication is confirmed. After a crash follow [pending publication](./RUNTIME_RECOVERY_CORRECTION.md#pending-publication); never set a new baseline. Cancellation reports the pending reservation without settling it or running Git.
 
 ### OMP scoped admission
 
@@ -483,7 +485,7 @@ Prepare, claim and historical replay also check the retry predecessor and the ef
    - A moved ref, dirty or untracked target paths that intersect the allowed paths or the delta, or changed approved plan bytes require a recheck. Preserve unrelated staged, unstaged and untracked work. Target dirtiness follows normal Git conversion rules, so a clean CRLF checkout of an LF blob is not drift. Host-managed worktrees preserve exact bytes across CRLF settings and Git filters; never normalize approved hashes.
    - Drift or refusal leaves the work open. An explicit rejection retires it without delivery.
    - Integration retires the workspace but does not accept the return. Until valid finalization settles the snapshot as `delivered`, it is waiting debt: it blocks only actions that need a clean baseline, that is a forward transition or completion.
-   - If the callback was lost, `inspect` shows the retained snapshot or an exact `recovery` payload. Follow [publication repair](./RUNTIME_RECOVERY_CORRECTION.md#publication-and-marker-repair).
+   - If the callback was lost, `inspect` shows the retained snapshot or an exact `recovery` payload. Follow [snapshot and marker repair](./RUNTIME_RECOVERY_CORRECTION.md#snapshot-and-marker-repair).
 2. Without a terminal, only a committed [interrupted operation](./RUNTIME_RECOVERY_CORRECTION.md#interrupted-work-and-retained-evidence) retires uncertain execution. It preserves workspace and evidence without delivery or integration.
 
 A spawn with a positive veto [bound to this attempt](#claim-and-lifecycle-evidence) is nonexecution, not a third closure for launched work.
@@ -747,7 +749,7 @@ These checks stay independent of each other:
 
 **A refusal is not a result.** Before you publish BLOCKED for a refused admission or an operational failure, read [Admission refusal and operational BLOCKED](./RUNTIME_RECOVERY_CORRECTION.md#admission-refusal-and-operational-blocked). In a core stage an idle frontier reaches BLOCKED on exactly one basis: an ordinary return, a genuine latest [recovery resolution](#default-v6-core-recovery), or one of the two routes there. Never mix them. Neither of the two routes changes the accepted result, allocates an attempt, proves a no-start, gives retry credit or permits a success event. CODE_REVIEW and REMEDIATION have no direct resume edge from BLOCKED: preserve the diagnostic and use host `cancel` or the existing recovery policy.
 
-**User cancellation (definition 6).** The only cancellation of a delivery is the user-consented host [`cancel`](./RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action), from every nonterminal state, null policy included. A `transition-publish` never cancels. Cancellation needs an actual explicit user decision. Never infer one from an agent return, a generic exit request or a timeout.
+**User cancellation (definition 6).** In all four workflows use the user-consented host [`cancel`](./RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action) from every nonterminal state, including `BLOCKED` and before bootstrap. A regular transition-publish cannot cancel. An actual explicit user decision, correct workflow identity, readable/writable state, authenticated main and current revision remain required. Never infer consent from an agent return, a generic exit request or a timeout. Damaged controls, history, markers or other evidence do not block cancellation. The result has `outcome: cancelled`, `delivered: false`, `cancel` and the four observation arrays defined in the recovery contract. Cancellation neither completes work nor stops a child; preserve existing data and let the user inspect `git diff`, workspaces and refs.
 
 ## Finalization and indexed holds
 
@@ -768,7 +770,7 @@ python .agents/scripts/check_knowledge_targets.py reconcile --contract v2 --root
 - One immutable `knowledge-core-finalization-journal/v1` per boundary is created under the state lock. It pins the request, preimage, claim, native lifecycle, receipt, proposed resolution digest, contract profile, exact candidate row and applicable artifact snapshots. A journal alone is not acceptance.
 - Immediately before the CAS the original state, claim, intent, attempt lifecycle, live reconciliation and all journaled evidence are revalidated. One state CAS then publishes index and resolution together and closes the boundary. The stage transition stays separate.
 - History pins and validates the journal and verifies the retained candidate, not aliases. Older mutation and tester journals keep their format and stay valid.
-- A prepared journal blocks competing core and tester-stage publication, interruption and any publication bypass. Exact replay and existing lock or marker cleanup stay available. Changed input, preimage or projection refuses without overwriting. Hold drift for authorized recovery. Never edit a journal, redispatch, restore source or supersede it automatically.
+- A prepared journal blocks competing core and tester-stage publication, interruption and any publication bypass, except user-consented host cancellation. Exact replay and existing marker cleanup stay available. Changed input, preimage or projection refuses without overwriting. Hold drift for authorized recovery. Never edit a journal, redispatch, restore source or supersede it automatically.
 - Ordinary publication cannot delete or replace an active implementer or tester index row.
 
 **Already indexed returns, every lane.** These also need the original immutable `acceptance` pointer beside return and ordinary evidence. Verify the exact index row and checker output. Never regenerate acceptance, rehash aliases as originals, or append or replace the row. If the original pins are missing or contradictory, keep boundary, claim and index and hold.

@@ -527,9 +527,6 @@ def publish_update(root, state_ref, expected_sha, operation, request):
     from knowledge_operations import require_publication
     require_publication(root, state_ref, expected_sha, operation, request)
     try:
-        if operation == "recover-lock":
-            from knowledge_recovery_control import recover_lock
-            return recover_lock(root,state_ref,expected_sha,request)
         result = _publish_update(root,state_ref,expected_sha,operation,request)
         refusal = result.get("refusal") if isinstance(result, dict) else None
         if refusal is None:
@@ -558,7 +555,7 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         reject("Expected canonical state reference")
     ignored_runtime_ref(root, workflow, state_ref)
     target = root / state_ref
-    with state_lock(target, expected_sha,operation=operation,boundary=request.get("boundary")) as guard:
+    with state_lock(target, expected_sha):
         read_expected_state(root, state_ref, expected_sha)
         from knowledge_core import finalize_return
         from knowledge_staging_schedule import proposal as amend_schedule
@@ -583,9 +580,6 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         if operation in ("record-indexed-hold","record-finalization-hold"):
             from knowledge_indexed_hold import record_hold
             return record_hold(root,state,request,expected=expected_sha,operation=operation)
-        if operation=="recover-orphan-arm":
-            from knowledge_recovery_control import recover_orphan_arm
-            return recover_orphan_arm(root,state,request,guard=guard)
         if operation=="recover-writer":
             return recover_writer(root,state,request)
         if operation=="recover-parent":

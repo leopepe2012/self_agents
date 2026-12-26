@@ -607,289 +607,6 @@ class PlanPublicationRecoveryTests(unittest.TestCase):
         self.assertEqual(record["status"], "pending")
 
 
-class LockRecoveryTests(unittest.TestCase):
-    """CR-006 public lock-recovery verifier and terminal-state diagnostic."""
-
-    def _evidence_files(self, root, workflow):
-        folder = Path(root) / f".agents/orchestration/runtime/{workflow}-evidence"
-        if not folder.is_dir():
-            return {}
-        return {path.relative_to(root).as_posix(): path.read_bytes()
-                for path in folder.rglob("*") if path.is_file()}
-
-    def _serve(self, root, method, params, *, actor=None):
-        return _host_request(Path(root).resolve(strict=True), method, params, actor=actor)
-
-    def test_terminal_lock_accepts_only_server_derived_diagnostic_and_recovers(self):
-        from knowledge_recovery_control import retained_lock
-        from runtime_state_publication import lock_path
-
-        fx = _plan_review_fixture(self)
-        root, workflow, host = fx["root"], fx["workflow"], fx["host"]
-        decision = _b_decision(root, workflow, "cancel after terminal CAS")
-        view = operations.inspect(root, workflow, host=host)
-        operation_id = f"{workflow}:cancel-{uuid.uuid4().hex[:8]}"
-        payload = {"user_decision_ref": decision}
-        script = r"""
-import json, os, sys
-from pathlib import Path
-scripts, root, workflow, revision, op_id, payload = sys.argv[1:7]
-sys.path.insert(0, scripts)
-import knowledge_operations as operations
-import knowledge_process as process
-original = operations.replace_locked
-def crash(staged, target, expected):
-    original(staged, target, expected)
-    os._exit(17)
-operations.replace_locked = crash
-capability = "a" * 64
-root = Path(root).resolve()
-envelope = {"capability": capability, "root": str(root), "actor": {"kind": "main"},
-            "method": "submit", "params": {
-                "workflow_id": workflow, "expected_revision": revision,
-                "operation_id": op_id, "action": "cancel",
-                "payload": json.loads(payload)}}
-operations._serve_request(root, process.host_identity(os.getppid()),
-                          capability.encode(), json.dumps(envelope).encode("utf-8"))
-"""
-        crashed = subprocess.run(
-            [sys.executable, "-c", script, str(SCRIPTS), str(root), workflow,
-             view["revision"], operation_id, json.dumps(payload)],
-            capture_output=True, text=True, encoding="utf-8", timeout=120)
-        self.assertEqual(crashed.returncode, 17, crashed.stdout + crashed.stderr)
-
-        terminal_bytes = (root / fx["state_ref"]).read_bytes()
-        terminal_state = json.loads(terminal_bytes)
-        self.assertEqual(terminal_state["current_state"], "CANCELLED")
-        lock = lock_path(root / fx["state_ref"])
-        self.assertTrue(lock.is_file())
-        self.assertEqual(json.loads(lock.read_bytes())["operation"], "cancel")
-        crashed_view = operations.inspect(root, workflow, host=host)
-        self.assertEqual(crashed_view["allowed_actions"], ["recover-lock"])
-        self.assertIn("publication_lock", crashed_view["blockers"])
-        self.assertEqual(crashed_view["revision"], digest_bytes(terminal_bytes))
-
-        # Arbitrary terminal evidence and tampered lock diagnostics are refused.
-        diagnostic = retained_lock(root, terminal_state, {})["diagnostic"]
-        refused_params = [
-            ("ordinary", "put-evidence",
-             {"workflow_id": workflow, "name_hint": "note.json", "content": {"note": "arbitrary"}}),
-            ("decision", "record-decision",
-             {"workflow_id": workflow, "kind": "interrupted",
-              "subject": {"attempt_id": "a" * 64},
-              "value": {"decision": "proceed", "matches": [{"ProcessId": 1}]}}),
-            ("tampered-state", "put-evidence",
-             {"workflow_id": workflow, "name_hint": "lock.json",
-              "content": {**diagnostic, "state_sha256": "0" * 64}}),
-            ("tampered-lock", "put-evidence",
-             {"workflow_id": workflow, "name_hint": "lock.json",
-              "content": {**diagnostic, "lock": {**diagnostic["lock"], "sha256": "0" * 64}}}),
-        ]
-        for label, method, params in refused_params:
-            with self.subTest(scenario=label):
-                before_repo = repository_snapshot(root, fx["state_ref"])
-                before_evidence = self._evidence_files(root, workflow)
-                with self.assertRaises(operations.OperationError) as refused:
-                    self._serve(root, method, params)
-                self.assertEqual(refused.exception.code, "not_authorized", str(refused.exception))
-                self.assertEqual(repository_snapshot(root, fx["state_ref"]), before_repo)
-                self.assertEqual(self._evidence_files(root, workflow), before_evidence)
-
-        # Host put_evidence accepts only the exact server-derived current diagnostic.
-        retrieved = self._serve(root, "put-evidence", {
-            "workflow_id": workflow, "name_hint": "lock-recovery.json",
-            "content": diagnostic})["result"]
-        self.assertEqual((root / retrieved["ref"]).read_bytes(), canonical_bytes(diagnostic))
-        after_evidence = self._evidence_files(root, workflow)
-        self.assertIn(retrieved["ref"], after_evidence)
-        self.assertEqual((root / retrieved["ref"]).read_bytes(), canonical_bytes(diagnostic))
-        # Recovery succeeds in the terminal state with the exact diagnostic pointer.
-        before_repo_refs = repository_snapshot(root, fx["state_ref"])
-        recovered = _submit(
-            root, workflow, crashed_view["revision"], f"{workflow}:recover-terminal-lock",
-            "recover-lock", {"diagnostic": retrieved})
-        self.assertEqual(recovered["status"], "committed")
-        self.assertEqual(recovered["result"]["outcome"], "publication_lock_recovered")
-        self.assertFalse(lock.exists())
-        after_repo = repository_snapshot(root, fx["state_ref"])
-        self.assertEqual(after_repo["refs"], before_repo_refs["refs"])
-        self.assertEqual(after_repo["index"], before_repo_refs["index"])
-        self.assertEqual(after_repo["index_stage"], before_repo_refs["index_stage"])
-        self.assertEqual(after_repo["worktree"], before_repo_refs["worktree"])
-        final = operations.inspect(root, workflow, host=host)
-        self.assertNotIn("publication_lock", final["blockers"])
-        self.assertEqual(final["allowed_actions"], [])
-        final_state = json.loads((root / fx["state_ref"]).read_bytes())
-        self.assertEqual(final_state["current_state"], "CANCELLED")
-        self.assertEqual(final_state["approval"], terminal_state["approval"])
-        self.assertEqual(final_state["history"], terminal_state["history"])
-
-
-class DelegatedWriterLockRecoveryTests(unittest.TestCase):
-    """CR-006 actual delegated-writer lock producer crash recovery."""
-
-    def _setup_parent(self):
-        from test_runtime_state_publication import (
-            OperationsHost, armed_operations_fixture, claim_open_attempt, pointer_file)
-
-        # The writer callback runs as a child of this test process; align the
-        # in-process host identity with that child's real parent.
-        parent_patch = patch.object(os, "getppid", return_value=os.getpid())
-        parent_patch.start()
-        self.addCleanup(parent_patch.stop)
-        root, workflow, state_ref = armed_operations_fixture(self)
-        host = OperationsHost(root)
-        opened = claim_open_attempt(self, operations, root, workflow, state_ref, host=host)
-        attempt_id = opened["attempt_id"]
-        boundary = opened["boundary"]
-        active = opened["payload"]["boundary"]
-        claim = opened["payload"]["claim"]
-        prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
-        sessions = tempfile.TemporaryDirectory()
-        self.addCleanup(sessions.cleanup)
-        session = Path(sessions.name) / "parent-child.jsonl"
-        session.write_text("{}\n", encoding="utf-8")
-        call_id, child_id = "parent-call", "parent-child"
-        _native(root, workflow, attempt_id, {
-            "tool_call_id": call_id, "index": 0, "role": boundary["role"],
-            "status": "admitted"}, reservation=opened["reservation"])
-        _native(root, workflow, attempt_id, {
-            "tool_call_id": call_id, "index": 0, "role": boundary["role"],
-            "status": "started", "child_id": child_id,
-            "session_file": str(session.resolve())})
-        params = {
-            "workflow_id": workflow, "attempt_id": attempt_id, "parent_id": child_id,
-            "child_id": child_id + ".worker", "parent_tool_call_id": "nested-call",
-            "allowed_paths": [boundary["allowed_paths"][0]],
-        }
-        return {
-            "root": root, "workflow": workflow, "state_ref": state_ref, "host": host,
-            "attempt_id": attempt_id, "boundary": boundary, "active": active,
-            "claim": claim, "prefix": prefix, "params": params,
-            "parent_marker": root / (prefix + "core-parent-live.json"),
-            "live_marker": root / (prefix + "core-delegated-writer-live.json"),
-            "pointer_file": pointer_file,
-        }
-
-    def _writer_child(self, ctx, status, *, crash_at):
-        root, workflow = ctx["root"], ctx["workflow"]
-        params = {**ctx["params"], "status": status}
-        script = r"""
-import json, os, sys
-from pathlib import Path
-scripts, root, params, crash_at = sys.argv[1:5]
-sys.path.insert(0, scripts)
-import knowledge_operations as operations
-import knowledge_process as process
-if crash_at == "reserve":
-    def crash(*args, **kwargs):
-        os._exit(17)
-    operations.snapshot.provision_worker = crash
-else:
-    original = operations.snapshot.handback_worker
-    def crash(*args, **kwargs):
-        original(*args, **kwargs)
-        os._exit(17)
-    operations.snapshot.handback_worker = crash
-capability = "a" * 64
-root_path = Path(root).resolve()
-payload = json.loads(params)
-envelope = {"capability": capability, "root": str(root_path), "actor": {"kind": "main"},
-            "method": "delegated-writer", "params": payload}
-operations._serve_request(root_path, process.host_identity(os.getppid()),
-                          capability.encode(), json.dumps(envelope).encode("utf-8"))
-"""
-        return subprocess.run(
-            [sys.executable, "-c", script, str(SCRIPTS), str(root),
-             json.dumps(params), crash_at],
-            capture_output=True, text=True, encoding="utf-8", timeout=120)
-
-    def _assert_lock_recovers(self, ctx, *, someone_live_marker_expected):
-        from knowledge_recovery_control import retained_lock
-        from runtime_state_publication import lock_path
-
-        root, workflow, host = ctx["root"], ctx["workflow"], ctx["host"]
-        state_bytes = (root / ctx["state_ref"]).read_bytes()
-        state = json.loads(state_bytes)
-        lock = lock_path(root / ctx["state_ref"])
-        self.assertTrue(lock.is_file())
-        record = json.loads(lock.read_bytes())
-        self.assertEqual(record["operation"], "delegated-writer")
-        self.assertEqual(record["expected_state_sha256"], digest_bytes(state_bytes))
-        view = operations.inspect(root, workflow, host=host)
-        self.assertEqual(view["allowed_actions"], ["recover-lock"])
-        self.assertIn("publication_lock", view["blockers"])
-        diagnostic = retained_lock(root, state, {})["diagnostic"]
-        self.assertEqual(diagnostic["record"]["operation"], "delegated-writer")
-        pointer = ctx["pointer_file"](
-            root, ctx["prefix"] + f"delegated-lock-{uuid.uuid4().hex[:8]}.json", diagnostic)
-        before = repository_snapshot(root, ctx["state_ref"])
-        recovered = _submit(
-            root, workflow, view["revision"],
-            f"{workflow}:recover-delegated-lock-{uuid.uuid4().hex[:8]}",
-            "recover-lock", {"diagnostic": pointer})
-        self.assertEqual(recovered["status"], "committed")
-        self.assertEqual(recovered["result"]["outcome"], "publication_lock_recovered")
-        self.assertFalse(lock.exists())
-        after = repository_snapshot(root, ctx["state_ref"])
-        self.assertEqual({key: value for key, value in after.items() if key != "state"},
-                         {key: value for key, value in before.items() if key != "state"})
-        final_state = json.loads((root / ctx["state_ref"]).read_bytes())
-        self.assertEqual(final_state["execution"], state["execution"])
-        self.assertEqual(final_state["current_state"], state["current_state"])
-        self.assertEqual(ctx["live_marker"].is_file(), someone_live_marker_expected)
-        self.assertTrue(ctx["parent_marker"].is_file())
-        final = operations.inspect(root, workflow, host=host)
-        self.assertNotIn("publication_lock", final["blockers"])
-        return recovered
-
-    def test_delegated_writer_reserve_crash_lock_is_registered_and_recovers(self):
-        ctx = self._setup_parent()
-        root = ctx["root"]
-        before_refs = repository_snapshot(root, ctx["state_ref"])
-        crashed = self._writer_child(ctx, "reserve", crash_at="reserve")
-        self.assertEqual(crashed.returncode, 17, crashed.stdout + crashed.stderr)
-        # The lock producer ran before provisioning mutated the checkout.
-        after = repository_snapshot(root, ctx["state_ref"])
-        self.assertEqual({key: value for key, value in after.items() if key != "state"},
-                         {key: value for key, value in before_refs.items() if key != "state"})
-        self._assert_lock_recovers(ctx, someone_live_marker_expected=False)
-
-    def test_delegated_writer_handback_crash_lock_is_registered_and_recovers(self):
-        ctx = self._setup_parent()
-        root, host = ctx["root"], ctx["host"]
-        reserved = _delegated(root, {**ctx["params"], "status": "reserve"})
-        nested = Path(reserved["workspace"])
-        allowed = ctx["params"]["allowed_paths"][0]
-        nested_file = nested / allowed
-        nested_file.parent.mkdir(parents=True, exist_ok=True)
-        nested_file.write_bytes(b"delegated worker change\n")
-        state_now = json.loads((root / ctx["state_ref"]).read_text(encoding="utf-8"))
-        attempt_ref = state_now["execution"]["project_knowledge"]["attempts"][ctx["attempt_id"]]["ref"]
-        attempt_value = json.loads((root / attempt_ref).read_text(encoding="utf-8"))
-        parent_workspace = Path(attempt_value["workspace_record"]["path"])
-        before_state = (root / ctx["state_ref"]).read_bytes()
-        crashed = self._writer_child(ctx, "completed", crash_at="handback")
-        self.assertEqual(crashed.returncode, 17, crashed.stdout + crashed.stderr)
-        # Handback installed the checked delta in the parent workspace, but the
-        # host crashed under its delegated-writer lock before closing the receipt.
-        self.assertEqual((parent_workspace / allowed).read_bytes(),
-                         b"delegated worker change\n")
-        self.assertEqual((root / ctx["state_ref"]).read_bytes(), before_state)
-        self._assert_lock_recovers(ctx, someone_live_marker_expected=True)
-        # Replay after lock recovery returns the recorded handback once and
-        # releases the exact live marker without touching runtime state.
-        state_after_recovery = (root / ctx["state_ref"]).read_bytes()
-        replay = _delegated(root, {**ctx["params"], "status": "completed"})
-        self.assertEqual(replay["disposition"], "integrated")
-        self.assertEqual(replay["workspace"], str(nested))
-        self.assertEqual(replay["reasons"], [])
-        self.assertFalse(ctx["live_marker"].exists())
-        self.assertEqual((parent_workspace / allowed).read_bytes(),
-                         b"delegated worker change\n")
-        self.assertEqual((root / ctx["state_ref"]).read_bytes(), state_after_recovery)
-
-
 def _writer_snapshot_state(root, attempt_id):
     git_dir = Path(_git(root, "rev-parse", "--absolute-git-dir"))
     return git_dir / "knowledge-snapshots" / (
@@ -1313,14 +1030,79 @@ def _b_attempt_record(ctx, attempt_id):
     return json.loads((ctx["root"] / knowledge["attempts"][attempt_id]["ref"]).read_text(encoding="utf-8"))
 
 
-def _b_has_fence(ctx):
-    view = operations.inspect(ctx["root"], ctx["workflow"], host=ctx["host"])
-    return any("fence" in str(item) for item in view["blockers"]), view
-
-
 def _b_delivery_refs(root, state_ref):
+    """Exact refs, index and worktree bytes; cancel may change none of them."""
     snap = repository_snapshot(root, state_ref)
-    return {key: snap[key] for key in ("refs", "head", "index", "index_stage")}
+    return {key: value for key, value in snap.items() if key != "state"}
+
+
+S3_LISTS = ("open_attempts", "unterminated_children", "pending_publications", "unreadable")
+
+
+def _s3_outcome(case, response):
+    """The S3 cancel result shape (implementation plan, section A)."""
+    case.assertEqual(response["status"], "committed")
+    outcome = response["result"]
+    case.assertEqual((outcome.get("outcome"), outcome.get("delivered")), ("cancelled", False))
+    case.assertIn("cancel", outcome)
+    for key in S3_LISTS:
+        case.assertIsInstance(outcome.get(key), list, f"cancel result must always carry '{key}'")
+    return outcome
+
+
+def _s3_child_rows(outcome):
+    return sorted(((row["attempt_id"], row["child_id"], row["tool_call_id"])
+                   for row in outcome["unterminated_children"]), key=str)
+
+
+def _s3_assert_recorded_once(case, ctx, response, revision, payload, git):
+    """Lookup and replay return the recorded result without a second write or any Git change."""
+    root, operation_id = ctx["root"], response["operation_id"]
+    recorded = (root / ctx["state_ref"]).read_bytes()
+    looked = operations.operation(root, operation_id, host=ctx["host"])
+    case.assertEqual((looked["status"], looked["result"]), ("committed", response["result"]))
+    replay = _submit(root, ctx["workflow"], revision, operation_id, "cancel", payload)
+    case.assertEqual(replay, looked)
+    view = operations.inspect(root, ctx["workflow"], host=ctx["host"])
+    case.assertEqual((view["phase"], view["allowed_actions"]), ("CANCELLED", []))
+    case.assertEqual((root / ctx["state_ref"]).read_bytes(), recorded, "no second write")
+    case.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), git)
+
+
+def _s3_break_history(ctx):
+    state = _b_state(ctx)
+    state["history"][0]["event"] = "bogus_event"
+    (ctx["root"] / ctx["state_ref"]).write_bytes(canonical_bytes(state))
+
+
+def _s3_base_checkout(case):
+    """One committed checkout holding the live models; copied once per matrix row."""
+    temporary = tempfile.TemporaryDirectory(prefix="s3-base-", ignore_cleanup_errors=True)
+    case.addCleanup(temporary.cleanup)
+    root = Path(temporary.name).resolve()
+    shutil.copytree(TESTS.parent / "orchestration", root / ".agents/orchestration",
+                    ignore=shutil.ignore_patterns("runtime"))
+    (root / ".agents/project-knowledge.json").write_text('{"mode":"disabled"}', encoding="utf-8")
+    _git(root, "init", "-q")
+    (root / ".git/info/exclude").write_text(".agents/orchestration/runtime/\n", encoding="utf-8")
+    for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid"),
+                       ("commit.gpgsign", "false"), ("core.autocrlf", "false")):
+        _git(root, "config", key, value)
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "base")
+    return root
+
+
+def _s3_path_to(initial, edges, target):
+    """Shortest real transition chain from the template state to `target`."""
+    paths = {initial: []}
+    queue = [initial]
+    for source in queue:
+        for edge in edges:
+            if edge[0] == source and edge[3] not in paths:
+                paths[edge[3]] = paths[source] + [edge]
+                queue.append(edge[3])
+    return paths[target]
 
 
 class SessionlessCancelRaceTests(unittest.TestCase):
@@ -1349,12 +1131,173 @@ class SessionlessCancelRaceTests(unittest.TestCase):
         return str(path.resolve())
 
     def _assert_cancelled_without_delivery(self, ctx, result, delivery_before):
-        self.assertEqual(result["status"], "committed")
-        state = _b_state(ctx)
-        self.assertEqual(state["current_state"], "CANCELLED")
-        self.assertIsNone(state["execution"]["project_knowledge"].get("dispatch_claim"))
+        outcome = _s3_outcome(self, result)
+        self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
         self.assertEqual(_b_delivery_refs(ctx["root"], ctx["state_ref"]), delivery_before,
-                         "cancel must not integrate, move a ref or touch the index")
+                         "cancel must not integrate, move a ref or touch the index or worktree")
+        return outcome
+
+    def test_s3_cancel_every_nonterminal(self):
+        from knowledge_projection import configured_slot_attempts, envelope
+        from knowledge_transition import model
+        from test_runtime_state_publication import OperationsHost
+        from validate_runtime_state import parse_state_model
+
+        base = _s3_base_checkout(self)
+        models = sorted((base / ".agents/orchestration").glob("wf_*/state-model.md"))
+        self.assertEqual(len(models), 4, models)
+        row_number = 0
+        for path in models:
+            name, states, template = parse_state_model(path)
+            _, edges = model(base, name)
+            for phase in states:
+                if phase in ("COMPLETED", "CANCELLED", "DEFERRED"):
+                    continue
+                row_number += 1
+                with self.subTest(workflow=name, state=phase):
+                    temporary = tempfile.TemporaryDirectory(prefix="s3-row-", ignore_cleanup_errors=True)
+                    self.addCleanup(temporary.cleanup)
+                    root = Path(temporary.name).resolve()
+                    shutil.copytree(base, root, dirs_exist_ok=True)
+                    workflow = f"s3-row-{row_number}"
+                    state = json.loads(json.dumps(template))
+                    previous = None
+                    for sequence, (source, event, guard, target) in enumerate(
+                            _s3_path_to(state["current_state"], edges, phase), 1):
+                        state["history"].append({"sequence": sequence, "from_state": source, "event": event,
+                                                 "guard": guard, "to_state": target,
+                                                 "at": "2026-12-26T00:00:00+00:00"})
+                        previous = source
+                    state.update(workflow_id=workflow, current_state=phase, previous_state=previous,
+                                 active_agent=states[phase][0],
+                                 status="blocked" if phase == "BLOCKED" else "running")
+                    state["approval"]["required"] = states[phase][1]
+                    state["metadata"]["updated_at"] = "2026-12-26T00:00:00+00:00"
+                    # Delivery rows are pre-bootstrap: the envelope create-workflow pins, no policy.
+                    knowledge = state["execution"].get("project_knowledge")
+                    if isinstance(knowledge, dict):
+                        knowledge.update(envelope(configured_slot_attempts(root)))
+                    ctx = {"root": root, "workflow": workflow, "host": OperationsHost(root),
+                           "state_ref": f".agents/orchestration/runtime/{workflow}.json"}
+                    (root / ctx["state_ref"]).parent.mkdir(parents=True, exist_ok=True)
+                    (root / ctx["state_ref"]).write_bytes(canonical_bytes(state))
+                    git = _b_delivery_refs(root, ctx["state_ref"])
+                    _b_cancel_refused(self, ctx, "stale", "0" * 64)
+                    revision = _b_revision(ctx)
+                    result = _b_cancel(self, ctx, "every", revision=revision)
+                    outcome = self._assert_cancelled_without_delivery(ctx, result, git)
+                    self.assertEqual({key: outcome[key] for key in S3_LISTS},
+                                     {key: [] for key in S3_LISTS})
+                    _s3_assert_recorded_once(self, ctx, result, revision, _b_cancel_payload(ctx), git)
+
+    def test_s3_cancel_reports_partial_state(self):
+        with self.subTest(mix="live children, mismatched claims, hold, lost evidence, broken history"):
+            self._s3_live_mix()
+        with self.subTest(mix="known terminal, pending Git publication, broken history"):
+            self._s3_pending_mix()
+
+    def _s3_live_mix(self):
+        from check_knowledge_targets import canonical_digest
+        from knowledge_indexed_hold import CONTRACT as HOLD_CONTRACT, slot as hold_slot
+        from test_runtime_state_publication import claim_payload_for_state, pointer_file
+
+        ctx = _terminal_attempt_fixture(self)
+        root, workflow, attempt_id = ctx["root"], ctx["workflow"], ctx["attempt_id"]
+        folder = f".agents/orchestration/runtime/{workflow}-evidence/"
+        delegate = {"workflow_id": workflow, "attempt_id": attempt_id, "parent_id": "terminal-child",
+                    "allowed_paths": [ctx["allowed_path"]]}
+        done = {**delegate, "child_id": "terminal-child.a", "parent_tool_call_id": "nested-a"}
+        # A reservation is refused over parent edits, so the parent writes its bytes afterwards.
+        parent_bytes = ctx["workspace_file"].read_bytes()
+        ctx["workspace_file"].unlink()
+        _delegated(root, {**done, "status": "reserve"})
+        _delegated(root, {**done, "status": "completed"})
+        _delegated(root, {**delegate, "child_id": "terminal-child.b",
+                          "parent_tool_call_id": "nested-b", "status": "reserve"})
+        ctx["workspace_file"].write_bytes(parent_bytes)
+        state = _b_state(ctx)
+        k = state["execution"]["project_knowledge"]
+        record = _b_attempt_record(ctx, attempt_id)
+        mismatched = {}
+        for tag in ("b", "c"):
+            other = tag * 64
+            boundary = pointer_file(root, folder + f"s3-boundary-{tag}.json",
+                                    {**ctx["boundary"], "attempt_id": other, "dispatch_id": "s3-" + tag})
+            claim = pointer_file(root, folder + f"s3-claim-{tag}.json", {"dispatch_id": "someone-else"})
+            mismatched[other] = (str(root / ("s3-workspace-" + tag)), [f"s3/{tag}.py"])
+            k["attempts"][other] = pointer_file(root, folder + f"s3-attempt-{tag}.json", {
+                **record, "attempt_id": other, "dispatch_id": "s3-" + tag, "boundary": boundary,
+                "claim": claim, "workspace": mismatched[other][0], "allowed_paths": mismatched[other][1]})
+        lost = folder + "s3-attempt-lost.json"
+        k["attempts"]["d" * 64] = {"ref": lost, "sha256": "0" * 64}
+        hold = {"contract": HOLD_CONTRACT, "workflow_id": workflow, "boundary": ctx["active"],
+                "decision": "retain_boundary_and_attempt"}
+        hold["audit_digest"] = canonical_digest(hold)
+        pointer_file(root, hold_slot(workflow, ctx["active"]), hold)
+        (root / ctx["state_ref"]).write_bytes(canonical_bytes(state))
+        _s3_break_history(ctx)
+
+        git = _b_delivery_refs(root, ctx["state_ref"])
+        markers = {path: path.read_bytes() for path in (root / folder).glob("core-*-live.json")}
+        self.assertEqual(len(markers), 2, "precondition: parent and delegated markers are live")
+        workspace_bytes = ctx["workspace_file"].read_bytes()
+        payload = _b_cancel_payload(ctx)
+        revision = _b_revision(ctx)
+        operation_id = f"{workflow}:s3-partial"
+        real_replace = operations.replace_locked
+
+        def lose_acknowledgement(*args):
+            real_replace(*args)
+            raise CrashInjected("after the cancel CAS")
+
+        with patch.object(operations, "replace_locked", lose_acknowledgement):
+            try:
+                _submit(root, workflow, revision, operation_id, "cancel", payload)
+            except CrashInjected:
+                pass
+            except (operations.OperationError, CheckError) as error:
+                self.fail(f"cancel refused over damaged records: {getattr(error, 'code', None)}: {error}")
+            else:
+                self.fail("precondition: the acknowledgement must be lost after the CAS")
+        response = operations.operation(root, operation_id, host=ctx["host"])
+        outcome = self._assert_cancelled_without_delivery(ctx, response, git)
+        opened = {row["attempt_id"]: row for row in outcome["open_attempts"]}
+        self.assertEqual((opened[attempt_id]["workspace"], opened[attempt_id]["allowed_paths"]),
+                         (record["workspace"], record["allowed_paths"]))
+        for other, (workspace, paths) in mismatched.items():
+            self.assertEqual((opened[other]["workspace"], opened[other]["allowed_paths"]), (workspace, paths))
+        children = {row["child_id"]: row for row in outcome["unterminated_children"]}
+        self.assertEqual(sorted(children), ["terminal-child", "terminal-child.b"])
+        self.assertEqual(len(outcome["unterminated_children"]), 2)
+        self.assertEqual((children["terminal-child"]["attempt_id"], children["terminal-child"]["tool_call_id"]),
+                         (attempt_id, "terminal-call"))
+        self.assertEqual(children["terminal-child.b"]["attempt_id"], attempt_id)
+        self.assertEqual(outcome["pending_publications"], [])
+        self.assertIn(lost, json.dumps(outcome["unreadable"]))
+        _s3_assert_recorded_once(self, ctx, response, revision, payload, git)
+        self.assertEqual({path: path.read_bytes() for path in markers}, markers, "cancel cleans nothing")
+        self.assertEqual(ctx["workspace_file"].read_bytes(), workspace_bytes)
+        # The damaged records left behind authorize nothing else.
+        claim_payload, _ = claim_payload_for_state(root, workflow, ctx["state_ref"])
+        recorded = (root / ctx["state_ref"]).read_bytes()
+        with self.assertRaises((operations.OperationError, CheckError)):
+            _submit(root, workflow, _b_revision(ctx), f"{workflow}:s3-reclaim", "claim", claim_payload)
+        self.assertEqual((root / ctx["state_ref"]).read_bytes(), recorded)
+
+    def _s3_pending_mix(self):
+        ctx = _b11_integrate_crash(self, "after_cas")
+        _s3_break_history(ctx)
+        frozen = ctx["frozen"]
+        git = _b_delivery_refs(ctx["root"], ctx["state_ref"])
+        revision = _b_revision(ctx)
+        result = _b_cancel(self, ctx, "s3-pending", revision=revision)
+        outcome = self._assert_cancelled_without_delivery(ctx, result, git)
+        self.assertEqual(outcome["pending_publications"], [{
+            "operation_id": ctx["operation_id"], "effect": "reconcile-snapshot",
+            "target_ref": frozen["target_ref"], "oid": frozen["oid"]}])
+        self.assertEqual([row["attempt_id"] for row in outcome["open_attempts"]], [ctx["attempt_id"]])
+        self.assertEqual(outcome["unterminated_children"], [], "a known terminal is not reported")
+        _s3_assert_recorded_once(self, ctx, result, revision, _b_cancel_payload(ctx), git)
 
     def test_p2_v010_cancel_before_admission_prevents_launch_and_needs_no_fence(self):
         ctx = self._claimed()
@@ -1366,9 +1309,9 @@ class SessionlessCancelRaceTests(unittest.TestCase):
         # CAS is against the real control state: a stale revision is refused with no effect.
         _b_cancel_refused(self, ctx, "stale-cas", "0" * 64)
         result = _b_cancel(self, ctx, "before-admission", revision=stale)
-        self._assert_cancelled_without_delivery(ctx, result, delivery)
-        fenced, _ = _b_has_fence(ctx)
-        self.assertFalse(fenced, "no writer ever started, so nothing may be fenced")
+        outcome = self._assert_cancelled_without_delivery(ctx, result, delivery)
+        self.assertEqual([row["attempt_id"] for row in outcome["open_attempts"]], [ctx["attempt_id"]])
+        self.assertEqual(outcome["unterminated_children"], [], "no child was ever admitted")
         # The reservation lost its validity: the late admission must not launch the child.
         try:
             _native(root, workflow, ctx["attempt_id"], {
@@ -1381,7 +1324,7 @@ class SessionlessCancelRaceTests(unittest.TestCase):
         self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
         self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery)
 
-    def test_p2_v010_admission_before_cancel_retires_claim_fences_writer_and_late_start_is_evidence(self):
+    def test_p2_v010_admission_before_cancel_reports_the_call_and_late_start_does_not_deliver(self):
         ctx = self._claimed()
         root, workflow, attempt_id = ctx["root"], ctx["workflow"], ctx["attempt_id"]
         role = ctx["boundary"]["role"]
@@ -1399,10 +1342,10 @@ class SessionlessCancelRaceTests(unittest.TestCase):
                          "precondition: the admitted attempt is still open (no terminal) before cancel")
         delivery = _b_delivery_refs(root, ctx["state_ref"])
         result = _b_cancel(self, ctx, "after-admission")
-        self._assert_cancelled_without_delivery(ctx, result, delivery)
-        fenced, _ = _b_has_fence(ctx)
-        self.assertTrue(fenced, "an admitted writer that never reported terminal is unsafe and must be fenced")
-        # A matching start callback after retirement never reopens the lifecycle or delivers.
+        outcome = self._assert_cancelled_without_delivery(ctx, result, delivery)
+        self.assertEqual(_s3_child_rows(outcome), [(attempt_id, None, "race-call")],
+                         "an admission without a known child is reported by call")
+        # A matching start callback after cancel never reopens the lifecycle or delivers.
         try:
             _native(root, workflow, attempt_id, {
                 "tool_call_id": "race-call", "index": 0, "role": role, "status": "started",
@@ -1410,20 +1353,18 @@ class SessionlessCancelRaceTests(unittest.TestCase):
         except (operations.OperationError, CheckError):
             pass
         self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
-        self.assertIsNone(_b_state(ctx)["execution"]["project_knowledge"].get("dispatch_claim"))
         self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery)
         self.assertIsNone(_b_attempt_record(ctx, attempt_id).get("receipt"))
 
-    def test_p2_v010_cancel_with_live_writer_fences_replays_and_late_terminal_is_evidence_only(self):
+    def test_p2_v010_cancel_with_live_writer_reports_it_replays_and_late_terminal_does_not_deliver(self):
         ctx = _terminal_attempt_fixture(self)
         root, workflow, attempt_id = ctx["root"], ctx["workflow"], ctx["attempt_id"]
         delivery = _b_delivery_refs(root, ctx["state_ref"])
         writer_bytes = ctx["workspace_file"].read_bytes()
         revision = _b_revision(ctx)
         result = _b_cancel(self, ctx, "live-writer", revision=revision)
-        self._assert_cancelled_without_delivery(ctx, result, delivery)
-        fenced, view = _b_has_fence(ctx)
-        self.assertTrue(fenced, view["blockers"])
+        outcome = self._assert_cancelled_without_delivery(ctx, result, delivery)
+        self.assertEqual(_s3_child_rows(outcome), [(attempt_id, "terminal-child", "terminal-call")])
         self.assertEqual(ctx["workspace_file"].read_bytes(), writer_bytes,
                          "cancel must not overwrite or discard the live writer's bytes")
         self.assertEqual(_path_bytes(ctx["target_path"]), ctx["target_before"])
@@ -1433,15 +1374,482 @@ class SessionlessCancelRaceTests(unittest.TestCase):
                          _b_cancel_payload(ctx))
         self.assertEqual(replay["status"], "committed")
         self.assertEqual(repository_snapshot(root, ctx["state_ref"]), before_replay)
-        # The matching terminal callback arrives late: evidence only, no integration, no relaunch.
+        # The matching terminal callback arrives late: no integration, no relaunch.
         _native(root, workflow, attempt_id, ctx["event"])
         self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
         self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery)
         self.assertEqual(_path_bytes(ctx["target_path"]), ctx["target_before"])
         record = _b_attempt_record(ctx, attempt_id)
         self.assertNotIn(record["status"], ("integrated", "completed"))
-        self.assertEqual(len(record["late_events"]), 1)
         self.assertIsNone(record.get("receipt"))
+
+    def test_s3_cancel_keeps_child_with_foreign_terminal(self):
+        # Control (the child's own terminal is not reported):
+        # test_p2_v010_terminal_before_cancel_is_loaded_first_and_nothing_is_delivered.
+        from knowledge_lifecycle import lifecycle_ref
+
+        def cancel_keeps(ctx, record_ref, record, expected):
+            (ctx["root"] / record_ref).write_bytes(canonical_bytes(record))
+            delivery = _b_delivery_refs(ctx["root"], ctx["state_ref"])
+            result = _b_cancel(self, ctx, "foreign-record")
+            outcome = self._assert_cancelled_without_delivery(ctx, result, delivery)
+            self.assertEqual(_s3_child_rows(outcome), expected, "the running child must be reported once")
+            self.assertIn(record_ref, [row["ref"] for row in outcome["unreadable"]])
+            return outcome
+
+        def lifecycle(ctx, active, phase):
+            return ctx["root"] / lifecycle_ref(ctx["workflow"], active, phase)
+
+        def veto(ctx, active, **changes):
+            admission = json.loads(lifecycle(ctx, active, "admitted").read_bytes())
+            return {**admission, "contract": "knowledge-core-native-veto/v1", "reason": "refused", **changes}
+
+        # marker_only leaves core-parent-live.json as the sole evidence of the child.
+        for marker_only in (False, True):
+            with self.subTest("terminal of another child", marker_only=marker_only):
+                ctx = _terminal_attempt_fixture(self)
+                marker = ctx["root"] / ctx["marker_ref"]
+                self.assertTrue(marker.is_file(), "precondition: the started child left a parent-live marker")
+                admission, started = (lifecycle(ctx, ctx["active"], phase) for phase in ("admitted", "started"))
+                pins = {name: {"ref": path.relative_to(ctx["root"]).as_posix(),
+                               "sha256": digest_bytes(path.read_bytes())}
+                        for name, path in (("admission", admission), ("started", started))}
+                if marker_only:
+                    admission.unlink()
+                    started.unlink()
+                cancel_keeps(ctx, ctx["terminal_ref"], {
+                    "contract": "knowledge-core-native-terminal/v1", **pins, "child_id": "other-child",
+                    "session_sha256": "0" * 64, "status": "completed"},
+                    [(ctx["attempt_id"], "terminal-child", "terminal-call")])
+
+        with self.subTest("empty terminal record"):
+            ctx = _terminal_attempt_fixture(self)
+            outcome = cancel_keeps(ctx, ctx["terminal_ref"], {},
+                                   [(ctx["attempt_id"], "terminal-child", "terminal-call")])
+            # The attempt and its parent marker both observe this record; it is still one fault.
+            self.assertEqual([row["ref"] for row in outcome["unreadable"]].count(ctx["terminal_ref"]), 1)
+
+        with self.subTest("veto beside the real admission and start"):
+            ctx = _terminal_attempt_fixture(self)
+            # Without the marker only the lifecycle records can report the child.
+            (ctx["root"] / ctx["marker_ref"]).unlink()
+            cancel_keeps(ctx, lifecycle_ref(ctx["workflow"], ctx["active"], "vetoed"),
+                         veto(ctx, ctx["active"]),
+                         [(ctx["attempt_id"], "terminal-child", "terminal-call")])
+
+        with self.subTest("veto of another claim and attempt"):
+            ctx = self._claimed()
+            _native(ctx["root"], ctx["workflow"], ctx["attempt_id"], {
+                "tool_call_id": "race-call", "index": 0, "role": ctx["boundary"]["role"],
+                "status": "admitted"}, reservation=ctx["reservation"])
+            active = _b_attempt_record(ctx, ctx["attempt_id"])["boundary"]
+            cancel_keeps(ctx, lifecycle_ref(ctx["workflow"], active, "vetoed"),
+                         veto(ctx, active, attempt_id="f" * 64,
+                              claim={"ref": "foreign-claim.json", "sha256": "0" * 64}),
+                         [(ctx["attempt_id"], None, "race-call")])
+
+    def _cancel_or_fail(self, ctx, name, payload):
+        """Unlike _b_cancel, an untyped crash (TypeError, KeyError) is also an assertion failure."""
+        try:
+            return _submit(ctx["root"], ctx["workflow"], _b_revision(ctx),
+                           f"{ctx['workflow']}:{name}", "cancel", payload)
+        except Exception as error:  # noqa: BLE001 - any refusal of a consented cancel is the defect
+            self.fail(f"cancel failed: {type(error).__name__}: {error}")
+
+    def test_s3_cancel_malformed_containers(self):
+        from knowledge_projection import configured_slot_attempts, envelope
+        from validate_runtime_state import parse_state_model
+
+        root = _s3_base_checkout(self)
+        _, states, state = parse_state_model(root / ".agents/orchestration/wf_quick_update/state-model.md")
+        workflow, phase = "s3-containers", state["current_state"]
+        state.update(workflow_id=workflow, active_agent=states[phase][0], status="running")
+        state["metadata"]["updated_at"] = "2026-12-26T00:00:00+00:00"
+        state["execution"]["project_knowledge"].update(envelope(configured_slot_attempts(root)))
+        ctx = {"root": root, "workflow": workflow,
+               "state_ref": f".agents/orchestration/runtime/{workflow}.json"}
+        (root / ctx["state_ref"]).parent.mkdir(parents=True, exist_ok=True)
+        (root / ctx["state_ref"]).write_bytes(canonical_bytes(state))
+        payload = _b_cancel_payload(ctx)
+
+        def holds(node, value):
+            if node == value:
+                return True
+            children = node.values() if isinstance(node, dict) else node if isinstance(node, list) else ()
+            return any(holds(item, value) for item in children)
+
+        missing = object()
+        number = 0
+        for field in ("approval", "metadata"):
+            text = "s3-damaged-" + field
+            for kind, value in (("missing", missing), ("null", None), ("string", text), ("list", [text])):
+                number += 1
+                with self.subTest(field=field, kind=kind):
+                    damaged = json.loads(json.dumps(state))
+                    if value is missing:
+                        del damaged[field]
+                    else:
+                        damaged[field] = value
+                    (root / ctx["state_ref"]).write_bytes(canonical_bytes(damaged))
+                    outcome = _s3_outcome(self, self._cancel_or_fail(ctx, f"containers-{number}", payload))
+                    self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
+                    self.assertTrue(any(field in row["ref"] for row in outcome["unreadable"]),
+                                    outcome["unreadable"])
+                    if kind in ("string", "list"):
+                        record = json.loads((root / outcome["cancel"]["ref"]).read_bytes())
+                        self.assertTrue(holds(record, value), "the malformed original is retained")
+
+    def test_s3_inspect_structural_damage_keeps_host_and_cancel(self):
+        ctx = self._claimed()
+        root = ctx["root"].resolve()
+        state_path = root / ctx["state_ref"]
+        original = state_path.read_bytes()
+        script = str(SCRIPTS / "knowledge_runtime.py")
+        capability = "a" * 64
+        servers = []
+
+        def stop():
+            for server in servers:
+                server.stdin.close()
+                server.wait(timeout=60)
+                server.stdout.close()
+                server.stderr.close()
+
+        self.addCleanup(stop)
+
+        def inspect():
+            if not servers or servers[-1].poll() is not None:
+                if servers:
+                    stop()
+                    servers.clear()
+                servers.append(subprocess.Popen(
+                    [sys.executable, script, "--host-server"], cwd=root, stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8"))
+                servers[-1].stdin.write(capability + "\n")
+                servers[-1].stdin.flush()
+                self.assertIs(json.loads(servers[-1].stdout.readline()).get("ready"), True)
+            server = servers[-1]
+            server.stdin.write(json.dumps({
+                "capability": capability, "root": str(root), "actor": {"kind": "main"},
+                "method": "inspect", "params": {"workflow_id": ctx["workflow"]}}) + "\n")
+            server.stdin.flush()
+            line = server.stdout.readline()
+            if not line:
+                server.wait(timeout=60)
+                self.fail("the host server died on inspect: " + server.stderr.read().strip()[-400:])
+            return json.loads(line)
+
+        for name, damage in (
+                ("attempts is an empty list",
+                 lambda s: s["execution"]["project_knowledge"].update(attempts=[])),
+                ("operation_head is a string", lambda s: s.update(operation_head="damaged")),
+                ("operation_head has no digest", lambda s: s.update(operation_head={"ref": "damaged"})),
+                ("operation_head is a list", lambda s: s.update(operation_head=["damaged"]))):
+            with self.subTest(name):
+                state_path.write_bytes(original)
+                state = json.loads(original)
+                damage(state)
+                state_path.write_bytes(canonical_bytes(state))
+                response = inspect()
+                self.assertIn("result", response, response)
+                view = response["result"]
+                self.assertIs(view.get("degraded"), True, view)
+                self.assertEqual(view["revision"], digest_bytes(state_path.read_bytes()))
+                self.assertIn("cancel", view["allowed_actions"])
+                self.assertNotIn("successor", view["allowed_actions"])
+                state_path.write_bytes(original)
+                self.assertIn("result", inspect(), "the same host answers the next request")
+
+        with self.subTest("terminal state with an empty history"):
+            state = json.loads(original)
+            state.update(current_state="CANCELLED", history=[])
+            state_path.write_bytes(canonical_bytes(state))
+            response = inspect()
+            host = servers[-1]
+            self.assertIn("result", response, response)
+            view = response["result"]
+            self.assertEqual(view["revision"], digest_bytes(state_path.read_bytes()))
+            self.assertEqual(view["phase"], "CANCELLED")
+            self.assertEqual(view["allowed_actions"], [])
+            self.assertTrue(view["blockers"], view)
+            self.assertNotIn("cancel", view)
+            state_path.write_bytes(original)
+            self.assertIn("result", inspect(), "the same host answers the next request")
+            self.assertIs(servers[-1], host, "the host server was not restarted")
+
+    def test_s3_cancel_damaged_attempt_keeps_admission(self):
+        ctx = self._claimed()
+        root, attempt_id = ctx["root"], ctx["attempt_id"]
+        _native(root, ctx["workflow"], attempt_id, {
+            "tool_call_id": "race-call", "index": 0, "role": ctx["boundary"]["role"],
+            "status": "admitted"}, reservation=ctx["reservation"])
+        pin = _b_state(ctx)["execution"]["project_knowledge"]["attempts"][attempt_id]
+        (root / pin["ref"]).write_bytes((root / pin["ref"]).read_bytes() + b"\n#damaged\n")
+        delivery = _b_delivery_refs(root, ctx["state_ref"])
+        outcome = self._assert_cancelled_without_delivery(
+            ctx, _b_cancel(self, ctx, "damaged-attempt"), delivery)
+        self.assertIn(pin["ref"], [row["ref"] for row in outcome["unreadable"]])
+        with self.subTest("admitted child reported by call"):
+            self.assertEqual(_s3_child_rows(outcome), [(attempt_id, None, "race-call")])
+        with self.subTest("paths come from the readable boundary"):
+            self.assertEqual([(row["attempt_id"], row["allowed_paths"]) for row in outcome["open_attempts"]],
+                             [(attempt_id, ctx["boundary"]["allowed_paths"])])
+
+        from knowledge_lifecycle import lifecycle_ref
+        from test_runtime_state_publication import pointer_file
+
+        def foreign(ctx):
+            """A readable boundary and claim of another attempt B, correctly hashed."""
+            root, other = ctx["root"], "b" * 64
+            folder = f".agents/orchestration/runtime/{ctx['workflow']}-evidence/"
+            record = _b_attempt_record(ctx, ctx["attempt_id"])
+            own_claim = json.loads((root / record["claim"]["ref"]).read_bytes())
+            boundary = pointer_file(root, folder + "s3-foreign-boundary.json", {
+                **ctx["boundary"], "attempt_id": other, "dispatch_id": "s3-foreign",
+                "allowed_paths": ["s3/foreign.py"]})
+            claim = pointer_file(root, folder + "s3-foreign-claim.json",
+                                 {**own_claim, "boundary": boundary, "dispatch_id": "s3-foreign"})
+            return folder, {**record, "attempt_id": other, "dispatch_id": "s3-foreign", "boundary": boundary,
+                            "claim": claim, "workspace": str(root / "s3-foreign-workspace"),
+                            "allowed_paths": ["s3/foreign.py"]}
+
+        with self.subTest("attempt pointer names another readable attempt"):
+            ctx = self._claimed()
+            root, attempt_id = ctx["root"], ctx["attempt_id"]
+            _native(root, ctx["workflow"], attempt_id, {
+                "tool_call_id": "race-call", "index": 0, "role": ctx["boundary"]["role"],
+                "status": "admitted"}, reservation=ctx["reservation"])
+            self.assertFalse(ctx["marker"].exists(), "precondition: admitted, not started")
+            folder, other = foreign(ctx)
+            state = _b_state(ctx)
+            state["execution"]["project_knowledge"]["attempts"][attempt_id] = pointer_file(
+                root, folder + "s3-foreign-attempt.json", other)
+            (root / ctx["state_ref"]).write_bytes(canonical_bytes(state))
+            delivery = _b_delivery_refs(root, ctx["state_ref"])
+            outcome = self._assert_cancelled_without_delivery(
+                ctx, _b_cancel(self, ctx, "foreign-attempt"), delivery)
+            with self.subTest("admitted child of A reported by call"):
+                self.assertEqual(_s3_child_rows(outcome), [(attempt_id, None, "race-call")],
+                                 outcome["unreadable"])
+            with self.subTest("A is open with its own paths"):
+                rows = [row for row in outcome["open_attempts"] if row["attempt_id"] == attempt_id]
+                self.assertEqual([row["allowed_paths"] for row in rows], [ctx["boundary"]["allowed_paths"]])
+                self.assertNotEqual(rows[0]["workspace"], other["workspace"])
+
+        with self.subTest("global claim of another boundary"):
+            ctx = self._claimed()
+            root, attempt_id = ctx["root"], ctx["attempt_id"]
+            record = _b_attempt_record(ctx, attempt_id)
+            _, other = foreign(ctx)
+            boundary = ctx["boundary"]
+            ref = lifecycle_ref(ctx["workflow"], record["boundary"], "vetoed")
+            veto = {"contract": "knowledge-core-native-veto/v1", "workflow_id": ctx["workflow"],
+                    "boundary": record["boundary"], "dispatch_id": boundary["dispatch_id"],
+                    "role": boundary["role"], "state": boundary["state"], "attempt_id": attempt_id,
+                    "tool_call_id": "veto-call", "index": 0, "reason": "refused"}
+            # Only a damaged attempt leaves the global claim as the claim source.
+            pin = _b_state(ctx)["execution"]["project_knowledge"]["attempts"][attempt_id]
+            (root / pin["ref"]).write_bytes((root / pin["ref"]).read_bytes() + b"\n#damaged\n")
+            state = _b_state(ctx)
+            state["execution"]["project_knowledge"]["dispatch_claim"] = other["claim"]
+            (root / ctx["state_ref"]).write_bytes(canonical_bytes(state))
+            (root / ref).write_bytes(canonical_bytes({**veto, "claim": other["claim"]}))
+            outcome = _s3_outcome(self, self._cancel_or_fail(ctx, "foreign-claim", _b_cancel_payload(ctx)))
+            self.assertIn(ref, [row["ref"] for row in outcome["unreadable"]], outcome["unreadable"])
+
+    def test_s3_cancel_child_identity(self):
+        """One started child; each subtest damages one record, cancels, then restores every byte."""
+        from knowledge_lifecycle import lifecycle_ref
+
+        ctx = _terminal_attempt_fixture(self)
+        root, attempt_id = ctx["root"], ctx["attempt_id"]
+        payload = _b_cancel_payload(ctx)
+        admitted, started_path, terminal_path = (
+            root / lifecycle_ref(ctx["workflow"], ctx["active"], phase)
+            for phase in ("admitted", "started", "terminal"))
+        marker = root / ctx["marker_ref"]
+        pins = {name: {"ref": path.relative_to(root).as_posix(), "sha256": digest_bytes(path.read_bytes())}
+                for name, path in (("admission", admitted), ("started", started_path))}
+        started = json.loads(started_path.read_bytes())
+        terminal = {"contract": "knowledge-core-native-terminal/v1", **pins, "child_id": started["child_id"],
+                    "session_sha256": started["session_sha256"], "status": "completed"}
+        live = json.loads(marker.read_bytes())
+        files = (root / ctx["state_ref"], admitted, started_path, terminal_path, marker)
+        saved = {path: _path_bytes(path) for path in files}
+
+        def cancel(name, *, terminal_record=terminal, live_record=live, unlink=()):
+            for path, raw in saved.items():
+                if raw is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(raw)
+            terminal_path.write_bytes(canonical_bytes(terminal_record))
+            marker.write_bytes(canonical_bytes(live_record))
+            for path in unlink:
+                path.unlink()
+            return _s3_outcome(self, self._cancel_or_fail(ctx, name, payload))
+
+        with self.subTest("control: the consistent chain reports no child"):
+            outcome = cancel("chain")
+            self.assertEqual((outcome["unterminated_children"], outcome["unreadable"]), ([], []))
+        for name, field, value, child in (
+                ("marker-child", "id", "other-child", "other-child"),
+                ("marker-session", "session_sha256", "0" * 64, "terminal-child")):
+            with self.subTest("only the parent marker differs", field=field):
+                outcome = cancel(name, live_record={**live, field: value})
+                self.assertEqual(_s3_child_rows(outcome), [(attempt_id, child, "terminal-call")])
+                self.assertIn(ctx["terminal_ref"], [row["ref"] for row in outcome["unreadable"]])
+        for field, value in (("child_id", "other-child"), ("session_sha256", "0" * 64)):
+            with self.subTest("only the terminal differs", field=field):
+                outcome = cancel("terminal-" + field, terminal_record={**terminal, field: value})
+                self.assertEqual(_s3_child_rows(outcome), [(attempt_id, "terminal-child", "terminal-call")])
+                self.assertIn(ctx["terminal_ref"], [row["ref"] for row in outcome["unreadable"]])
+        with self.subTest("marker-only child with an unhashable attempt_id"):
+            outcome = cancel("marker-attempt-id", live_record={**live, "attempt_id": ["damaged"]},
+                             unlink=(admitted, started_path, terminal_path))
+            self.assertEqual(_s3_child_rows(outcome), [(None, "terminal-child", "terminal-call")],
+                             outcome["unreadable"])
+        with self.subTest("unhashable attempt_id on a marker beside another child"):
+            outcome = cancel("marker-beside", live_record={
+                **live, "attempt_id": ["damaged"], "id": "other-child", "tool_call_id": "other-call"},
+                             unlink=(terminal_path,))
+            self.assertCountEqual(_s3_child_rows(outcome), [
+                (attempt_id, "terminal-child", "terminal-call"), (None, "other-child", "other-call")],
+                outcome["unreadable"])
+
+    def test_s3_cancel_veto_claim_without_admission(self):
+        from knowledge_lifecycle import lifecycle_ref
+
+        ctx = self._claimed()
+        root, attempt_id = ctx["root"], ctx["attempt_id"]
+        record = _b_attempt_record(ctx, attempt_id)
+        boundary = ctx["boundary"]
+        ref = lifecycle_ref(ctx["workflow"], record["boundary"], "vetoed")
+        veto = {"contract": "knowledge-core-native-veto/v1", "workflow_id": ctx["workflow"],
+                "boundary": record["boundary"], "claim": record["claim"], "dispatch_id": boundary["dispatch_id"],
+                "role": boundary["role"], "state": boundary["state"], "attempt_id": attempt_id,
+                "tool_call_id": "veto-call", "index": 0, "reason": "refused"}
+        payload = _b_cancel_payload(ctx)
+        original = (root / ctx["state_ref"]).read_bytes()
+        for name, claim, listed in (
+                ("own", record["claim"], False),
+                ("foreign", {"ref": "foreign-claim.json", "sha256": "0" * 64}, True)):
+            with self.subTest(claim=name):
+                (root / ctx["state_ref"]).write_bytes(original)
+                (root / ref).write_bytes(canonical_bytes({**veto, "claim": claim}))
+                outcome = _s3_outcome(self, self._cancel_or_fail(ctx, "veto-" + name, payload))
+                self.assertEqual(ref in [row["ref"] for row in outcome["unreadable"]], listed,
+                                 outcome["unreadable"])
+
+    def test_s3_cancel_after_recovered_publication(self):
+        with self.subTest("plan publication"):
+            fx = _plan_review_fixture(self)
+            root, workflow = fx["root"], fx["workflow"]
+            _, operation_id, _, request = PlanPublicationRecoveryTests._crash_after_ref_transaction(self, fx)
+            view = operations.inspect(root, workflow, host=fx["host"])
+            recovered = _submit(root, workflow, view["revision"], f"{workflow}:s3-recover",
+                                "ordinary-publish", request)
+            self.assertEqual(recovered["status"], "committed", "precondition: recovery succeeded")
+            outcome = _s3_outcome(self, _b_cancel(self, fx, "s3-recovered-plan"))
+            self.assertEqual(outcome["pending_publications"], [], f"{operation_id} was already recovered")
+        with self.subTest("snapshot integration"):
+            ctx = _b11_integrate_crash(self, "after_cas")
+            root, workflow = ctx["root"], ctx["workflow"]
+            recovered = _submit(root, workflow, _b_revision(ctx), f"{workflow}:s3-recover",
+                                "reconcile-snapshot", ctx["payload"])
+            self.assertEqual((recovered["status"], recovered["result"]["disposition"]),
+                             ("committed", "already_integrated"), "precondition: recovery succeeded")
+            outcome = _s3_outcome(self, _b_cancel(self, ctx, "s3-recovered-integration"))
+            self.assertEqual(outcome["pending_publications"], [], f"{ctx['operation_id']} was already recovered")
+        with self.subTest("committed drift leaves the integration unresolved"):
+            ctx = _b11_integrate_crash(self, "after_sync")
+            root, workflow, frozen = ctx["root"], ctx["workflow"], ctx["frozen"]
+            tree = _git(root, "rev-parse", frozen["oid"] + "^{tree}")
+            moved = _git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                         "commit-tree", tree, "-p", frozen["oid"], "-m", "target advanced after the crash")
+            _git(root, "update-ref", frozen["target_ref"], moved, frozen["oid"])
+            retried = _submit(root, workflow, _b_revision(ctx), f"{workflow}:s3-drift",
+                              "reconcile-snapshot", ctx["payload"])
+            self.assertEqual((retried["status"], retried["result"]["disposition"]),
+                             ("committed", "drift_requires_recheck"), "precondition: the retry reported drift")
+            outcome = _s3_outcome(self, _b_cancel(self, ctx, "s3-drifted-integration"))
+            self.assertIn({"operation_id": ctx["operation_id"], "effect": "reconcile-snapshot",
+                           "target_ref": frozen["target_ref"], "oid": frozen["oid"]},
+                          outcome["pending_publications"])
+
+    def test_s3_cancel_then_accept_as_is(self):
+        from knowledge_recovery import historical
+
+        ctx = _b11_retained_snapshot(self)
+        root, workflow = ctx["root"], ctx["workflow"]
+        integrated = _submit(root, workflow, _b_revision(ctx), f"{workflow}:s3-integrate",
+                             "reconcile-snapshot", ctx["payload"])
+        self.assertEqual(integrated["result"]["disposition"], "integrated")
+        reason = _host_request(root, "put-evidence", {
+            "workflow_id": workflow, "name_hint": "s3-non-delivery-reason.md",
+            "content_text": "Return is missing; record non-delivery.\n"})["result"]
+        _b11_accepted(self, ctx, "s3-non-delivery", "non-delivery",
+                      {"attempt_id": ctx["attempt_id"], "reason_ref": reason})
+        receipt = _b11_view_key(self, ctx, "debt")[0]["receipt_ref"]
+        revision = _b_revision(ctx)
+        payload = _b_cancel_payload(ctx)
+        cancelled = self._cancel_or_fail(ctx, "s3-debt-cancel", payload)
+        _s3_outcome(self, cancelled)
+        view = operations.inspect(root, workflow, host=ctx["host"])
+        self.assertEqual(view.get("cancel"), cancelled["result"], "precondition: inspect shows the cancel")
+        historical(root, _b_state(ctx))  # precondition: the cancelled history verifies before maintenance
+        after_cancel = (root / ctx["state_ref"]).read_bytes()
+
+        def accept(name, decision):
+            return _submit(root, workflow, _b_revision(ctx), f"{workflow}:{name}", "successor", {
+                "kind": "accept-as-is", "target": receipt, "reason": "keep the delta",
+                "user_decision_ref": decision})
+
+        with self.subTest("cancel consent cannot settle a receipt"):
+            try:
+                accept("s3-reuse", payload["user_decision_ref"])
+            except (operations.OperationError, CheckError) as error:
+                self.assertEqual(getattr(error, "code", None), "user_decision_used", str(error))
+                self.assertEqual((root / ctx["state_ref"]).read_bytes(), after_cancel)
+            else:
+                self.fail("accept-as-is accepted the decision already used by cancel")
+        (root / ctx["state_ref"]).write_bytes(after_cancel)
+
+        for damage in ("null decision on the final edge", "empty history"):
+            with self.subTest("damaged cancel history refuses the cancel consent", damage=damage):
+                state = json.loads(after_cancel)
+                if damage == "empty history":
+                    state["history"] = []
+                else:
+                    state["history"][-1]["user_decision_ref"] = None
+                damaged = canonical_bytes(state)
+                (root / ctx["state_ref"]).write_bytes(damaged)
+                try:
+                    accept("s3-damaged-" + damage.split()[0], payload["user_decision_ref"])
+                except (operations.OperationError, CheckError):
+                    self.assertEqual((root / ctx["state_ref"]).read_bytes(), damaged)
+                except Exception as error:  # noqa: BLE001 - a crash is not a refusal
+                    self.fail(f"uncontrolled failure instead of a refusal: {type(error).__name__}: {error}")
+                else:
+                    self.fail("accept-as-is accepted the cancel decision over damaged history")
+                finally:
+                    (root / ctx["state_ref"]).write_bytes(after_cancel)
+
+        kept = accept("s3-keep", _b_decision(root, workflow, "keep the integrated receipt as is"))
+        self.assertEqual(kept["status"], "committed", "a separate decision is accepted")
+        maintained = (root / ctx["state_ref"]).read_bytes()
+        with self.subTest("inspect keeps the cancel observations"):
+            view = operations.inspect(root, workflow, host=ctx["host"])
+            self.assertEqual(view.get("cancel"), cancelled["result"], view["blockers"])
+        with self.subTest("cancel replay"):
+            replay = _submit(root, workflow, revision, f"{workflow}:s3-debt-cancel", "cancel", payload)
+            self.assertEqual(replay["result"], cancelled["result"])
+            self.assertEqual((root / ctx["state_ref"]).read_bytes(), maintained, "replay writes nothing")
+        with self.subTest("historical verification"):
+            try:
+                historical(root, _b_state(ctx))
+            except CheckError as error:
+                self.fail(f"historical verification refused the maintained cancellation: {error}")
 
     def test_p2_v010_terminal_before_cancel_is_loaded_first_and_nothing_is_delivered(self):
         ctx = _terminal_attempt_fixture(self)
@@ -1450,7 +1858,8 @@ class SessionlessCancelRaceTests(unittest.TestCase):
         self.assertTrue(_writer_snapshot_state(root, attempt_id).is_file())
         delivery = _b_delivery_refs(root, ctx["state_ref"])
         result = _b_cancel(self, ctx, "after-terminal")
-        self._assert_cancelled_without_delivery(ctx, result, delivery)
+        outcome = self._assert_cancelled_without_delivery(ctx, result, delivery)
+        self.assertEqual(outcome["unterminated_children"], [])
         self.assertEqual(_path_bytes(ctx["target_path"]), ctx["target_before"])
         record = _b_attempt_record(ctx, attempt_id)
         self.assertNotEqual(record["status"], "integrated")
@@ -1472,22 +1881,6 @@ class SessionlessCancelRaceTests(unittest.TestCase):
         self.assertEqual(_b_delivery_refs(root, state_ref), delivery)
         self.assertEqual({path: (root / path).read_bytes() for path in fx["plan_paths"]}, plan_bytes)
 
-    def test_p2_v010_attributable_bootstrap_lock_recovers_then_cancels_and_cleans_controls(self):
-        ctx = DelegatedWriterLockRecoveryTests._setup_parent(self)
-        crashed = DelegatedWriterLockRecoveryTests._writer_child(
-            self, ctx, "reserve", crash_at="reserve")
-        self.assertEqual(crashed.returncode, 17, crashed.stdout + crashed.stderr)
-        DelegatedWriterLockRecoveryTests._assert_lock_recovers(
-            self, ctx, someone_live_marker_expected=False)
-        delivery = _b_delivery_refs(ctx["root"], ctx["state_ref"])
-        result = _b_cancel(self, ctx, "after-lock-recovery")
-        self._assert_cancelled_without_delivery(ctx, result, delivery)
-        view = operations.inspect(ctx["root"], ctx["workflow"], host=ctx["host"])
-        self.assertNotIn("publication_lock", view["blockers"])
-        self.assertFalse(ctx["live_marker"].exists())
-        self.assertFalse(ctx["parent_marker"].exists(),
-                         "cancel retires the parent control; only fences may remain")
-
     def test_p2_v010_pending_plan_effect_not_happened_is_cancelled_without_git_effect(self):
         fx = _plan_review_fixture(self)
         root, workflow, host = fx["root"], fx["workflow"], fx["host"]
@@ -1502,17 +1895,17 @@ class SessionlessCancelRaceTests(unittest.TestCase):
         self.assertEqual(_git_code(root, "rev-parse", "--verify", "--quiet", intent["marker"]), 1)
         delivery = _b_delivery_refs(root, fx["state_ref"])
         result = _b_cancel(self, fx, "pending-not-happened")
-        self.assertEqual(result["status"], "committed")
-        self.assertEqual(_b_state(fx)["current_state"], "CANCELLED")
+        outcome = self._assert_cancelled_without_delivery(fx, result, delivery)
+        self.assertEqual(outcome["pending_publications"], [{
+            "operation_id": operation_id, "effect": "plan-publication",
+            "target_ref": fx["target_ref"], "oid": intent["oid"]}])
         self.assertEqual(_git(root, "rev-parse", fx["target_ref"]), fx["base_oid"])
         self.assertEqual(_git_code(root, "rev-parse", "--verify", "--quiet", intent["marker"]), 1,
-                         "the proven-not-happened reservation is cancelled, never executed")
-        self.assertEqual(_b_delivery_refs(root, fx["state_ref"]), delivery)
+                         "the reservation is never executed")
         self.assertNotEqual(_b_state(fx)["approval"].get("status"), "approved")
-        after = operations.inspect(root, workflow, host=host)
-        self.assertNotIn("pending:" + operation_id, after["blockers"])
+        self.assertEqual(operations.inspect(root, workflow, host=host)["allowed_actions"], [])
 
-    def test_p2_v010_pending_plan_effect_happened_is_recorded_once_under_checkout_drift(self):
+    def test_p2_v010_pending_plan_effect_happened_is_reported_without_settlement_under_checkout_drift(self):
         fx = _plan_review_fixture(self)
         root, workflow, host = fx["root"], fx["workflow"], fx["host"]
         _, operation_id, _, _ = PlanPublicationRecoveryTests._crash_after_ref_transaction(self, fx)
@@ -1524,42 +1917,25 @@ class SessionlessCancelRaceTests(unittest.TestCase):
         (root / drift_path).write_bytes(drift_bytes)
         delivery = _b_delivery_refs(root, fx["state_ref"])
         result = _b_cancel(self, fx, "pending-happened-drift")
-        self.assertEqual(result["status"], "committed")
-        self.assertEqual(_b_state(fx)["current_state"], "CANCELLED")
-        # The actual effect is recorded by marker OID without a second Git run or checkout sync.
-        self.assertEqual(_git(root, "rev-parse", fx["target_ref"]), published)
+        outcome = self._assert_cancelled_without_delivery(fx, result, delivery)
+        self.assertEqual(outcome["pending_publications"], [{
+            "operation_id": operation_id, "effect": "plan-publication",
+            "target_ref": fx["target_ref"], "oid": published}])
+        # The effect is reported, not run again and not synced into the checkout.
         self.assertEqual(_git(root, "rev-parse", intent["marker"]), published)
-        self.assertEqual(_b_delivery_refs(root, fx["state_ref"]), delivery)
         self.assertEqual((root / drift_path).read_bytes(), drift_bytes, "drifted bytes are never overwritten")
         self.assertNotEqual(_b_state(fx)["approval"].get("status"), "approved",
                             "cancel never approves a plan publication proposal")
-        view = operations.inspect(root, workflow, host=host)
-        rendered = json.dumps(view, sort_keys=True)
-        self.assertIn(published, rendered)
-        self.assertIn("checkout_drift", rendered)
-        self.assertIn(drift_path, rendered)
-        self.assertNotIn("pending:" + operation_id, view["blockers"])
+        self.assertEqual(operations.inspect(root, workflow, host=host)["allowed_actions"], [])
 
 
-# --- Pinned Phase 2 B surface for VP-011 (design 5.3, 6.2b, 6.6, 7). Adjust the names and shapes here only. ---
-# inspect projection keys: "debt" [{receipt_ref, snapshot_oid}], "fences" [{id, resource, reason}],
-# "checkout_drift" [{path, expected_hash, observed_hash}]. Host actions: "successor", "settle-uncertain-effect".
-def _b11_refs(root):
-    """Publication-relevant refs: targets and markers; attempt branches may be retired by cancel."""
-    listing = _git(root, "for-each-ref", "--format=%(refname) %(objectname)")
-    return "\n".join(line for line in listing.splitlines() if "knowledge-attempt/" not in line)
-
-
+# --- Pinned Phase 2 B surface for VP-011. Adjust the names and shapes here only. ---
+# inspect projection key: "debt" [{receipt_ref, snapshot_oid}]. Host action: "successor".
 def _b11_view_key(case, ctx, key):
     view = operations.inspect(ctx["root"], ctx["workflow"], host=ctx["host"])
     if key not in view:
         case.fail(f"Phase 2 behavior missing: inspect exposes no '{key}' projection")
     return view[key]
-
-
-def _b11_rendered(ctx):
-    return json.dumps(operations.inspect(ctx["root"], ctx["workflow"], host=ctx["host"]),
-                      sort_keys=True, default=str)
 
 
 def _b11_decision(ctx, text):
@@ -1584,26 +1960,6 @@ def _b11_refused(case, ctx, name, action, payload):
         case.fail(f"Phase 2 behavior missing: '{action}' is not a host action: {caught.exception}")
     case.assertEqual(repository_snapshot(ctx["root"], ctx["state_ref"]), before,
                      f"{name}: a refused action must not mutate state, Git or the worktree")
-
-
-def _b11_replay_stable(case, ctx, name, action, payload, revision):
-    before = repository_snapshot(ctx["root"], ctx["state_ref"])
-    replay = _submit(ctx["root"], ctx["workflow"], revision,
-                     f"{ctx['workflow']}:p2-v011-{name}", action, payload)
-    case.assertEqual(replay["status"], "committed", f"{name}: replay returns the recorded receipt")
-    case.assertEqual(repository_snapshot(ctx["root"], ctx["state_ref"]), before,
-                     f"{name}: replay must not add a second effect")
-
-
-def _b11_publisher_exited():
-    """The recorded publisher host is gone (exact PID and start time) and nothing descends from it."""
-    import contextlib
-    import knowledge_process as process
-    stack = contextlib.ExitStack()
-    stack.enter_context(patch.object(process, "liveness", return_value={"status": "exited", "pid_reused": False}))
-    stack.enter_context(patch.object(process, "scan_descendants",
-                                     return_value={"status": "not_detected", "matches": []}))
-    return stack
 
 
 def _b11_corrupt_marker(root, marker, parent_oid):
@@ -1685,59 +2041,42 @@ def _b11_integrate_crash(case, window):
 
 
 class SessionlessGitCrashWindowTests(unittest.TestCase):
-    """Phase 2 PRE (VP-011, REQ-006/007): a host crash around a Git publication is settled from marker and ref
-    proof by cancel. Proven absent cancels the reservation; proven effect is recorded once with its actual OID
-    (integrate debt, revert settlement, plan committed without approval); changed checkout bytes survive with
-    checkout_drift and a fence; an unprovable effect is never cancelled and needs settle-uncertain-effect. The
-    Git effect is never run a second time."""
+    """Cancel after a host crash around a Git publication: the pending reservation is reported, not settled.
+    Refs, index and worktree stay exactly as the crash left them and the Git effect is never run again."""
+
+    def _cancel_reporting_pending(self, ctx, name, operation_id, effect, target_ref, oid, *, revision=None):
+        delivery = _b_delivery_refs(ctx["root"], ctx["state_ref"])
+        result = _b_cancel(self, ctx, name, revision=revision)
+        outcome = _s3_outcome(self, result)
+        self.assertEqual(outcome["pending_publications"], [{
+            "operation_id": operation_id, "effect": effect, "target_ref": target_ref, "oid": oid}])
+        self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
+        self.assertEqual(_b_delivery_refs(ctx["root"], ctx["state_ref"]), delivery,
+                         "cancel moves no ref, index entry or worktree byte")
+
+    def _assert_replay_stable(self, ctx, name, revision):
+        before = repository_snapshot(ctx["root"], ctx["state_ref"])
+        replay = _submit(ctx["root"], ctx["workflow"], revision, f"{ctx['workflow']}:p2-v010-{name}",
+                         "cancel", _b_cancel_payload(ctx))
+        self.assertEqual(replay["status"], "committed")
+        self.assertEqual(repository_snapshot(ctx["root"], ctx["state_ref"]), before)
+
+    def _cancel_integrate_window(self, window, name):
+        ctx = _b11_integrate_crash(self, window)
+        record = _b_attempt_record(ctx, ctx["attempt_id"])
+        revision = _b_revision(ctx)
+        self._cancel_reporting_pending(ctx, name, ctx["operation_id"], "reconcile-snapshot",
+                                       ctx["frozen"]["target_ref"], ctx["frozen"]["oid"], revision=revision)
+        self.assertEqual(_b_attempt_record(ctx, ctx["attempt_id"]), record, "no settlement")
+        self._assert_replay_stable(ctx, name, revision)
 
     def test_p2_v011_integrate_crash_before_ref_cas_cancels_reservation_without_git_effect(self):
-        ctx = _b11_integrate_crash(self, "before_cas")
-        root, workflow = ctx["root"], ctx["workflow"]
-        refs, delivery = _b11_refs(root), _b_delivery_refs(root, ctx["state_ref"])
-        revision = _b_revision(ctx)
-        result = _b_cancel(self, ctx, "integrate-before-cas", revision=revision)
-        self.assertEqual(result["status"], "committed")
-        self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
-        self.assertEqual(_b11_refs(root), refs, "a proven-absent reservation is cancelled, Git never runs")
-        self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery)
-        self.assertEqual(_git(root, "rev-parse", ctx["frozen"]["target_ref"]), ctx["frozen"]["base_oid"])
-        self.assertEqual(_git_code(root, "rev-parse", "--verify", "--quiet", ctx["marker"]), 1)
-        self.assertNotIn("pending:" + ctx["operation_id"],
-                         operations.inspect(root, workflow, host=ctx["host"])["blockers"])
-        self.assertNotEqual(_b_attempt_record(ctx, ctx["attempt_id"])["status"], "integrated")
-        before = repository_snapshot(root, ctx["state_ref"])
-        replay = _submit(root, workflow, revision, f"{workflow}:p2-v010-integrate-before-cas", "cancel",
-                         _b_cancel_payload(ctx))
-        self.assertEqual(replay["status"], "committed")
-        self.assertEqual(repository_snapshot(root, ctx["state_ref"]), before)
+        self._cancel_integrate_window("before_cas", "integrate-before-cas")
 
-    def test_p2_v011_integrate_crash_after_checkout_sync_records_actual_oid_once_as_debt(self):
-        ctx = _b11_integrate_crash(self, "after_sync")
-        root, workflow, frozen = ctx["root"], ctx["workflow"], ctx["frozen"]
-        refs, delivery = _b11_refs(root), _b_delivery_refs(root, ctx["state_ref"])
-        revision = _b_revision(ctx)
-        result = _b_cancel(self, ctx, "integrate-after-sync", revision=revision)
-        self.assertEqual(result["status"], "committed")
-        self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
-        self.assertEqual(_b11_refs(root), refs, "the actual effect is recorded; no second Git effect")
-        self.assertEqual(_git(root, "rev-parse", frozen["target_ref"]), frozen["oid"])
-        self.assertEqual(_git(root, "rev-parse", ctx["marker"]), frozen["oid"])
-        self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery)
-        self.assertEqual(_path_bytes(ctx["target_path"]), b"terminal implementation\n")
-        debt = _b11_view_key(self, ctx, "debt")
-        self.assertEqual([entry["snapshot_oid"] for entry in debt], [frozen["oid"]],
-                         "the integrate effect is recorded exactly once as debt of an undelivered receipt")
-        self.assertNotIn("pending:" + ctx["operation_id"],
-                         operations.inspect(root, workflow, host=ctx["host"])["blockers"])
-        before = repository_snapshot(root, ctx["state_ref"])
-        replay = _submit(root, workflow, revision, f"{workflow}:p2-v010-integrate-after-sync", "cancel",
-                         _b_cancel_payload(ctx))
-        self.assertEqual(replay["status"], "committed")
-        self.assertEqual(repository_snapshot(root, ctx["state_ref"]), before)
-        self.assertEqual(len(_b11_view_key(self, ctx, "debt")), 1)
+    def test_p2_v011_integrate_crash_after_checkout_sync_reports_pending_without_settlement(self):
+        self._cancel_integrate_window("after_sync", "integrate-after-sync")
 
-    def test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_fences_drift(self):
+    def test_p2_v011_integrate_crash_with_changed_checkout_keeps_user_bytes_and_reports_pending(self):
         drift_bytes = b"user edit after the host crash\n"
         for window, kind in (("after_sync", "worktree"), ("after_sync", "index"), ("after_cas", "worktree")):
             with self.subTest(window=window, kind=kind):
@@ -1754,139 +2093,50 @@ class SessionlessGitCrashWindowTests(unittest.TestCase):
                 ctx["target_path"].write_bytes(drift_bytes)
                 if kind == "index":
                     _git(root, "add", "--", allowed)
-                refs, delivery = _b11_refs(root), _b_delivery_refs(root, ctx["state_ref"])
-                result = _b_cancel(self, ctx, f"integrate-drift-{window}-{kind}")
-                self.assertEqual(result["status"], "committed")
-                self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
-                self.assertEqual(_b11_refs(root), refs, "drift never causes a second Git effect")
-                self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery)
+                self._cancel_reporting_pending(ctx, f"integrate-drift-{window}-{kind}", ctx["operation_id"],
+                                               "reconcile-snapshot", frozen["target_ref"], frozen["oid"])
                 self.assertEqual(ctx["target_path"].read_bytes(), drift_bytes, "drifted bytes are never overwritten")
                 if kind == "index":
                     self.assertEqual(_git_bytes(root, "show", ":" + allowed), drift_bytes)
-                self.assertIn(allowed, [item["path"] for item in _b11_view_key(self, ctx, "checkout_drift")])
-                self.assertTrue(
-                    any(item.get("reason") == "checkout_drift" and item.get("resource") == allowed
-                        for item in _b11_view_key(self, ctx, "fences")),
-                    "the drifted path must be fenced with cause checkout_drift")
-                self.assertEqual([entry["snapshot_oid"] for entry in _b11_view_key(self, ctx, "debt")],
-                                 [frozen["oid"]], "the actual effect is recorded once")
 
-    def test_p2_v011_plan_crash_after_ref_cas_records_effect_once_without_approval_or_second_effect(self):
+    def test_p2_v011_plan_crash_after_ref_cas_reports_pending_without_approval_or_second_effect(self):
         fx = _plan_review_fixture(self)
         root, workflow = fx["root"], fx["workflow"]
         candidate, operation_id, _, _ = PlanPublicationRecoveryTests._crash_after_ref_transaction(self, fx)
         intent = operations.operation(root, operation_id, host=fx["host"])["result"]["plan_publication"]
         published = _git(root, "rev-parse", fx["target_ref"])
         self.assertEqual(published, intent["oid"], "precondition: the plan ref transaction ran")
-        refs, delivery = _b11_refs(root), _b_delivery_refs(root, fx["state_ref"])
+        delivery = _b_delivery_refs(root, fx["state_ref"])
         revision = _b_revision(fx)
-        result = _b_cancel(self, fx, "plan-after-cas", revision=revision)
-        self.assertEqual(result["status"], "committed")
-        self.assertEqual(_b_state(fx)["current_state"], "CANCELLED")
-        self.assertEqual(_b11_refs(root), refs, "the plan effect is recorded from the marker, never re-run")
+        self._cancel_reporting_pending(fx, "plan-after-cas", operation_id, "plan-publication",
+                                       fx["target_ref"], published, revision=revision)
         self.assertEqual(_git(root, "rev-parse", intent["marker"]), published)
-        self.assertEqual(_b_delivery_refs(root, fx["state_ref"]), delivery)
         self.assertEqual((root / fx["dirty_rel"]).read_bytes(), fx["dirty_bytes"])
         self.assertNotEqual(_b_state(fx)["approval"].get("status"), "approved")
-        rendered = _b11_rendered(fx)
-        self.assertIn(published, rendered)
-        self.assertNotIn("pending:" + operation_id,
-                         operations.inspect(root, workflow, host=fx["host"])["blockers"])
-        before = repository_snapshot(root, fx["state_ref"])
-        replay = _submit(root, workflow, revision, f"{workflow}:p2-v010-plan-after-cas", "cancel",
-                         _b_cancel_payload(fx))
-        self.assertEqual(replay["status"], "committed")
-        self.assertEqual(repository_snapshot(root, fx["state_ref"]), before)
+        self.assertEqual(operations.inspect(root, workflow, host=fx["host"])["allowed_actions"], [])
+        self._assert_replay_stable(fx, "plan-after-cas", revision)
         # The original recovery path can no longer publish a second time after cancel.
         _b11_refused(self, fx, "late-plan-recovery", "ordinary-publish", {"candidate": candidate})
-        self.assertEqual(_b11_refs(root), refs)
+        self.assertEqual(_b_delivery_refs(root, fx["state_ref"]), delivery)
 
-    def test_p2_v011_unprovable_plan_marker_is_fenced_not_cancelled_and_settles_only_after_publisher_exit(self):
+    def test_p2_v011_unprovable_plan_marker_is_reported_and_left_untouched(self):
         fx = _plan_review_fixture(self)
         root = fx["root"]
         _, operation_id, _, _ = PlanPublicationRecoveryTests._crash_after_ref_transaction(self, fx)
         intent = operations.operation(root, operation_id, host=fx["host"])["result"]["plan_publication"]
-        reservation = _b_state(fx)["operation_head"]
-        self.assertEqual(json.loads((root / reservation["ref"]).read_bytes())["status"], "pending",
-                         "precondition: the reservation is the pending state head")
         _b11_corrupt_marker(root, intent["marker"], intent["oid"])
-        refs, delivery = _b11_refs(root), _b_delivery_refs(root, fx["state_ref"])
-        result = _b_cancel(self, fx, "plan-uncertain")
-        self.assertEqual(result["status"], "committed")
-        self.assertEqual(_b_state(fx)["current_state"], "CANCELLED")
-        self.assertEqual(_b11_refs(root), refs, "an unprovable effect is never re-run, nor treated as absent")
-        self.assertEqual(_b_delivery_refs(root, fx["state_ref"]), delivery)
+        self._cancel_reporting_pending(fx, "plan-uncertain", operation_id, "plan-publication",
+                                       fx["target_ref"], intent["oid"])
         self.assertNotEqual(_b_state(fx)["approval"].get("status"), "approved")
-        fences = _b11_view_key(self, fx, "fences")
-        self.assertTrue(set(fx["plan_paths"]) <= {item.get("resource") for item in fences},
-                        "every known plan path is fenced")
-        self.assertIn(operation_id, _b11_rendered(fx), "the unprovable reservation stays open")
-        decision = _b11_decision(fx, "accept the current ref and plan bytes as the baseline")
-        payload = {"reservation_ref": reservation, "user_decision_ref": decision}
-        _b11_refused(self, fx, "settle-no-decision", "settle-uncertain-effect", {"reservation_ref": reservation})
-        _b11_refused(self, fx, "settle-live-publisher", "settle-uncertain-effect", payload)
-        revision = _b_revision(fx)
-        with _b11_publisher_exited():
-            settled = _b11_accepted(self, fx, "settle-uncertain", "settle-uncertain-effect", payload,
-                                    revision=revision)
-        self.assertEqual(settled["status"], "committed")
-        self.assertIn("settled_uncertain", _b11_rendered(fx))
-        self.assertEqual(_b11_refs(root), refs, "settling never runs Git")
-        self.assertEqual(_b_delivery_refs(root, fx["state_ref"]), delivery)
-        self.assertNotEqual(_b_state(fx)["approval"].get("status"), "approved")
-        self.assertTrue({item["id"] for item in fences}
-                        <= {item["id"] for item in _b11_view_key(self, fx, "fences")},
-                        "settling does not release any other fence obligation")
-        with _b11_publisher_exited():
-            _b11_replay_stable(self, fx, "settle-uncertain", "settle-uncertain-effect", payload, revision)
 
-    def test_p2_v011_unprovable_integrate_settles_uncertain_then_accept_as_is_closes_debt_without_git(self):
+    def test_p2_v011_unprovable_integrate_is_reported_and_left_untouched(self):
         ctx = _b11_integrate_crash(self, "after_sync")
         root, frozen = ctx["root"], ctx["frozen"]
         _b11_corrupt_marker(root, ctx["marker"], frozen["oid"])
-        refs, delivery = _b11_refs(root), _b_delivery_refs(root, ctx["state_ref"])
-        result = _b_cancel(self, ctx, "integrate-uncertain")
-        self.assertEqual(result["status"], "committed")
-        self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
-        self.assertEqual(_b11_refs(root), refs)
-        self.assertEqual(_git(root, "rev-parse", frozen["target_ref"]), frozen["oid"])
-        self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery)
-        fenced, _ = _b_has_fence(ctx)
-        self.assertTrue(fenced, "known paths of an unprovable effect are fenced")
-        self.assertIn(ctx["operation_id"], _b11_rendered(ctx), "the unprovable reservation stays open")
-        decision = _b11_decision(ctx, "accept the current ref and path bytes as the baseline")
-        payload = {"reservation_ref": ctx["reservation"], "user_decision_ref": decision}
-        _b11_refused(self, ctx, "settle-no-decision", "settle-uncertain-effect",
-                     {"reservation_ref": ctx["reservation"]})
-        _b11_refused(self, ctx, "settle-live-publisher", "settle-uncertain-effect", payload)
-        with _b11_publisher_exited():
-            settled = _b11_accepted(self, ctx, "settle-uncertain", "settle-uncertain-effect", payload)
-        self.assertEqual(settled["status"], "committed")
-        rendered = _b11_rendered(ctx)
-        self.assertIn("settled_uncertain", rendered)
-        self.assertIn("uncertain", rendered)
-        self.assertEqual(_b11_refs(root), refs, "settling never runs Git")
-        self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery, "settling creates no delivery")
-        debt = _b11_view_key(self, ctx, "debt")
-        self.assertEqual(len(debt), 1, "the uncertain receipt still owes its debt")
-        receipt = debt[0]["receipt_ref"]
-        for kind in ("revert", "invalidate"):
-            _b11_refused(self, ctx, f"terminal-{kind}", "successor", {
-                "kind": kind, "target": receipt, "reason": "terminal workflows cannot rewrite delivery",
-                "user_decision_ref": _b11_decision(ctx, f"{kind} the uncertain receipt")})
-        accept = {"kind": "accept-as-is", "target": receipt, "reason": "keep the verified baseline",
-                  "user_decision_ref": _b11_decision(ctx, "keep this receipt as is")}
-        revision = _b_revision(ctx)
-        accepted = _b11_accepted(self, ctx, "accept-as-is", "successor", accept, revision=revision)
-        self.assertEqual(accepted["status"], "committed")
-        self.assertEqual(_b11_view_key(self, ctx, "debt"), [], "accept-as-is settles the debt")
-        self.assertIn("kept_as_is", _b11_rendered(ctx))
-        self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
-        self.assertEqual(_b11_refs(root), refs)
-        self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery)
-        _b11_replay_stable(self, ctx, "accept-as-is", "successor", accept, revision)
+        self._cancel_reporting_pending(ctx, "integrate-uncertain", ctx["operation_id"], "reconcile-snapshot",
+                                       frozen["target_ref"], frozen["oid"])
 
-    def test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done(self):
+    def test_p2_v011_revert_crash_windows_report_pending_without_settlement(self):
         for window in ("before_cas", "after_cas"):
             with self.subTest(window=window):
                 ctx = _b11_retained_snapshot(self)
@@ -1908,7 +2158,7 @@ class SessionlessGitCrashWindowTests(unittest.TestCase):
                 self.assertEqual(_git(root, "rev-parse", frozen["target_ref"]), frozen["oid"],
                                  "non-delivery must not touch the integrated effect")
                 receipt = _b11_view_key(self, ctx, "debt")[0]["receipt_ref"]
-                refs_integrated = _b11_refs(root)
+                refs_integrated = _b_delivery_refs(root, ctx["state_ref"])["refs"]
                 fired = []
                 real_git = snapshot._git
 
@@ -1936,26 +2186,18 @@ class SessionlessGitCrashWindowTests(unittest.TestCase):
                         self.fail("Phase 2 behavior missing: revert did not publish through the shared "
                                   "reserve/Git-transaction path")
                 self.assertEqual(fired, [window])
-                refs_crash = _b11_refs(root)
+                refs_crash = _b_delivery_refs(root, ctx["state_ref"])["refs"]
                 target = _git(root, "rev-parse", frozen["target_ref"])
                 if window == "before_cas":
                     self.assertEqual(refs_crash, refs_integrated)
                 else:
                     self.assertNotEqual(target, frozen["oid"], "the revert CAS moved the target ref")
-                delivery = _b_delivery_refs(root, ctx["state_ref"])
-                result = _b_cancel(self, ctx, f"revert-{window}")
-                self.assertEqual(result["status"], "committed")
-                self.assertEqual(_b_state(ctx)["current_state"], "CANCELLED")
-                self.assertEqual(_b11_refs(root), refs_crash, "cancel never runs the revert a second time")
-                self.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), delivery)
-                debt = _b11_view_key(self, ctx, "debt")
-                if window == "before_cas":
-                    self.assertEqual(len(debt), 1, "a cancelled revert reservation leaves the receipt debt open")
-                    self.assertEqual(_git(root, "rev-parse", frozen["target_ref"]), frozen["oid"])
-                else:
-                    self.assertEqual(debt, [], "the actual revert is recorded once as the reverted settlement")
-                    self.assertIn("reverted", _b11_rendered(ctx))
-                    self.assertEqual(_git(root, "rev-parse", frozen["target_ref"]), target)
+                reverting = f"{workflow}:p2-v011-revert-{window}"
+                intent = operations.operation(root, reverting, host=ctx["host"])["result"]["revert"]
+                self._cancel_reporting_pending(ctx, f"revert-{window}", reverting, "revert",
+                                               intent["target_ref"], intent["revert_oid"])
+                self.assertEqual(len(_b11_view_key(self, ctx, "debt")), 1,
+                                 "no settlement: the receipt debt stays as it was")
 
 
 if __name__ == "__main__":

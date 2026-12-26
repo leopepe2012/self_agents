@@ -119,10 +119,6 @@ historical_stage = getattr(_knowledge_recovery, "historical_stage", None)
 import knowledge_lifecycle as _knowledge_lifecycle
 lifecycle_ref = getattr(_knowledge_lifecycle, "lifecycle_ref", None)
 for_resolution = getattr(_knowledge_lifecycle, "for_resolution", None)
-import knowledge_recovery_control as _knowledge_recovery_control
-retained_lock = getattr(_knowledge_recovery_control, "retained_lock", None)
-orphan_arm = getattr(_knowledge_recovery_control, "orphan_arm", None)
-from runtime_state_publication import state_lock
 from check_knowledge_targets import CheckError
 import argparse
 from datetime import datetime, timezone
@@ -1872,70 +1868,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                 request["preflight"] = save(folder+"preflight.json", legacy_preflight)
                 boundary = {**prepared["boundary"], "baseline": request["baseline"], "preflight": request["preflight"]}
                 request["boundary"] = save(folder+"boundary.json", boundary)
-                if recovery and not veto:
-                    # Simulate a process dying after acquiring the lease but
-                    # before arm CAS; no claim or child authority exists.
-                    with state_lock(root/state_ref,original["sha256"],operation="arm",boundary=request["boundary"]):
-                        with self.assertRaises(FileExistsError):
-                            retained_lock(root,persisted,{})
-                    script=("import os,sys,json; from pathlib import Path; "
-                            "sys.path.insert(0,sys.argv[1]); "
-                            "from runtime_state_publication import state_lock; "
-                                                        "root=Path(sys.argv[2]); target=root/sys.argv[3]; boundary=json.loads(sys.argv[5]); "
-                            "lock=state_lock(target,sys.argv[4],operation='arm',boundary=boundary); "
-                            "lock.__enter__(); os._exit(0)")
-                    proc=subprocess.run([sys.executable,"-c",script,str(REPO_ROOT/".agents/scripts"),str(root),
-                                         state_ref,original["sha256"],json.dumps(request["boundary"]),workflow],
-                                        capture_output=True,text=True)
-                    self.assertEqual(proc.returncode,0,proc.stdout+proc.stderr)
-                    lock_diag=save(folder+"orphan-lock.json",retained_lock(root,persisted,{})["diagnostic"])
-                    if host_attempts:
-                        with self.assertRaises(_knowledge_operations.OperationError) as locked:
-                            _submit_request(root, workflow, original["sha256"],
-                                f"{workflow}:locked-host-arm", "arm", request)
-                        self.assertIsInstance(locked.exception.__cause__, FileExistsError)
-                    else:
-                        with self.assertRaises(FileExistsError):
-                            publish_update(root,state_ref,original["sha256"],"arm",request)
-                    self.assertTrue(list((root/folder).glob("core-publication-rejected-*.json")))
-                    if host_attempts:
-                        recovered = _submit_request(root, workflow, original["sha256"],
-                            f"{workflow}:host-recover-lock", "recover-lock", {"diagnostic":lock_diag})
-                        self.assertEqual(recovered["status"], "committed")
-                        recovered_lock = recovered["result"]
-                        persisted = json.loads((root/state_ref).read_bytes())
-                        original = {"sha256": sha256((root/state_ref).read_bytes())}
-                    else:
-                        recovered_lock=publish_update(root,state_ref,original["sha256"],"recover-lock",{"diagnostic":lock_diag})
-                    self.assertEqual(recovered_lock["outcome"],"publication_lock_recovered")
-                    # The historical preflight has bool drift telemetry; only
-                    # that field can differ from today's unobserved telemetry.
-                    state_bytes=(root/state_ref).read_bytes()
-                    saved_boundary=(root/request["boundary"]["ref"]).read_bytes()
-                    self.assertEqual(orphan_arm(root,persisted,{"diagnostic":lock_diag})["boundary"],request["boundary"])
-                    for slot,key,value in (
-                        ("preflight","policy_drift","unknown"),
-                        ("preflight","outcome","blocked"),
-                        ("baseline","policy_drift",None),
-                    ):
-                        changed=copy.deepcopy(prepared)
-                        changed[slot][key]=value
-                        with self.subTest(orphan_evidence=slot,field=key), \
-                                patch("knowledge_recovery_control.prepare",return_value=changed):
-                            with self.assertRaisesRegex(CheckError,"Unpublished arm baseline/readiness changed"):
-                                orphan_arm(root,persisted,{"diagnostic":lock_diag})
-                            self.assertEqual((root/state_ref).read_bytes(),state_bytes)
-                            self.assertEqual((root/request["boundary"]["ref"]).read_bytes(),saved_boundary)
-                    if host_attempts:
-                        recovered = _submit_request(root, workflow, original["sha256"],
-                            f"{workflow}:host-recover-orphan-arm", "recover-orphan-arm", {"diagnostic":lock_diag})
-                        self.assertEqual(recovered["status"], "committed")
-                        recovered_arm = recovered["result"]
-                        persisted = json.loads((root/state_ref).read_bytes())
-                        original = {"sha256": sha256((root/state_ref).read_bytes())}
-                    else:
-                        recovered_arm=publish_update(root,state_ref,original["sha256"],"recover-orphan-arm",{"diagnostic":lock_diag})
-                    self.assertEqual(recovered_arm["outcome"],"unpublished_arm_lease_recovered")
                 if host_attempts:
                     armed_response = _submit_request(root, workflow, original["sha256"],
                         f"{workflow}:host-implementation-arm", "arm", request)
@@ -4689,30 +4621,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                             after_business=copy.deepcopy(persisted)
                             after_business.pop("operation_head",None)
                             self.assertEqual(after_business,before_business)
-                        def recover_crashed_stop_lock(label):
-                            nonlocal persisted
-                            original=(root/state_ref).read_bytes()
-                            script=("import os,sys,json; from pathlib import Path; "
-                                    "sys.path.insert(0,sys.argv[1]); "
-                                    "from runtime_state_publication import state_lock; "
-                                    "lock=state_lock(Path(sys.argv[2])/sys.argv[3],sys.argv[4],"
-                                    "operation='request-stop',boundary=json.loads(sys.argv[5])); "
-                                    "lock.__enter__(); os._exit(0)")
-                            child=subprocess.run([sys.executable,"-c",script,str(REPO_ROOT/".agents/scripts"),
-                                str(root),state_ref,sha256(original),json.dumps(active)],
-                                capture_output=True,text=True)
-                            self.assertEqual(child.returncode,0,child.stdout+child.stderr)
-                            evidence=save(prefix+label+"-stop-lock.json",retained_lock(root,persisted,{})["diagnostic"])
-                            recovered=_submit_request(root,workflow,sha256(original),
-                                f"{workflow}:{did}-{label}-recover-lock","recover-lock",{"diagnostic":evidence})
-                            self.assertEqual(recovered["result"]["outcome"],"publication_lock_recovered")
-                            persisted=json.loads((root/state_ref).read_bytes())
-                            actual=copy.deepcopy(persisted)
-                            actual.pop("operation_head",None)
-                            expected=json.loads(original)
-                            expected.pop("operation_head",None)
-                            self.assertEqual(actual,expected)
-                        recover_crashed_stop_lock("before")
                         self.assertFalse((root/stop_fence_ref(workflow)).exists())
                         original=(root/state_ref).read_bytes()
                         fields["state_sha256"]=sha256(original)
@@ -4729,8 +4637,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                         same=_submit_request(root,workflow,sha256(original),stop_id,"request-stop",stop_request)
                         self.assertEqual(same,receipt)
                         fence_bytes=(root/stopped["stop_fence"]["ref"]).read_bytes()
-                        recover_crashed_stop_lock("after")
-                        self.assertEqual((root/stopped["stop_fence"]["ref"]).read_bytes(),fence_bytes)
                         self.assertEqual(recovery_status(root,persisted)["status"],"unknown")
                         admission=save(lifecycle_ref(workflow,active,"admitted"),{
                             "contract":"knowledge-core-native-admission/v1","workflow_id":workflow,
@@ -7056,66 +6962,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                 historical(p.root, self._forged_correction(p, result, elsewhere))
         self.exercise_disabled_intent(multi_unit=True, independent_units=True, host_attempts=True, unit_probe=probe)
 
-    def test_final_anchored_cancel_admits_only_corrections_made_before_it(self):
-        import test_knowledge_round2 as round2
-        import knowledge_projection as projection
-        case = round2.SessionlessCorruptionTests()
-        self.addCleanup(case.doCleanups)
-        # No attempt exists here: an anchored cancel cannot account for claims behind a damaged record.
-        fx = case.reached_pre()
-        root, workflow = fx["root"], fx["workflow"]
-        def correct(name, target):
-            response = case.submit(fx, name, "successor", case.successor_payload(
-                "invalidate", case.target("evidence", target), "fixture correction", case.decision(fx, name)))
-            self.assertEqual(response["status"], "committed", response)
-            return case.state(fx)["operation_head"]
-        # Evidence sealed by the current phase rewinds nothing, so a second correction can follow and be the head.
-        ref = fx["folder"] + "pre-idle-update.json"
-        raw = canonical_bytes(case.state(fx))
-        (root / ref).write_bytes(raw)
-        sealed_here = {"ref": ref, "sha256": sha256(raw)}
-        case.submit(fx, "idle-update", "ordinary-publish", {"candidate": sealed_here})
-        genuine = correct("correct-entry", sealed_here)
-        correct("correct-check", fx["checked"])
-        # Damaging the first correction's own record puts that operation behind the anchor; the head stays
-        # readable (a damaged head could not be linked from).
-        case.damage(fx, genuine)
-        cancelled = case.submit_degraded(fx, "cancel-anchor", "cancel",
-            {"user_decision_ref": case.decision(fx, "cancel over the damaged chain")}, case.revision(fx))
-        self.assertEqual(cancelled["status"], "committed", cancelled)
-        state = case.state(fx)
-        self.assertEqual(state["current_state"], "CANCELLED")
-        self.assertIsInstance(case.knowledge(fx).get("recovery_anchor"), dict, "fixture precondition")
-        with self.subTest(correction="genuine, behind the anchor"):
-            self.admitted("audit of the anchored history", lambda: historical(root, state))
-        # A second correction no operation committed, with every derived field truthful for its position.
-        k = state["execution"]["project_knowledge"]
-        def read(ref):
-            return _knowledge_core.pointer(root, workflow, ref, historical=True)
-        sequence = k["publication_seq"] + 1
-        target = {"kind": "evidence", "ref": k["intent"]}
-        head = projection.fold(k, read)["heads"][projection.head_key(target)]
-        stale, rewind_to = projection.cutoff(k, head["pointers"], head["seq"], sequence)
-        operation = f"{workflow}:unknown-correction"
-        decision = case.decision(fx, "a decision no operation settled")
-        record = {"contract": projection.SUCCESSOR_CONTRACT, "kind": "invalidate", "target": target,
-                  "reason": "appended", "user_decision_ref": decision, "operation_id": operation,
-                  "publication_seq": sequence, "target_seq": head["seq"], "invalidated": [target],
-                  "stale": stale, "rewind_to": rewind_to}
-        raw = canonical_bytes(record)
-        ref = f".agents/orchestration/runtime/{workflow}-evidence/forged-unknown-successor.json"
-        (root / ref).write_bytes(raw)
-        forged = copy.deepcopy(state)
-        log = forged["execution"]["project_knowledge"]
-        log["publications"].append({**log["publications"][-1], "publication_seq": sequence,
-            "operation_id": operation,
-            "facts": [{"kind": "successor", "ref": {"ref": ref, "sha256": sha256(raw)}},
-                      {"kind": "user_decision", "ref": decision}]})
-        log["publication_seq"] = sequence
-        with self.subTest(correction="appended under an unknown operation"), self.assertRaisesRegex(
-                CheckError, "Retained successor correction differs from its committed operation"):
-            historical(root, forged)
-
     def _failed_then_withdrawn_test(self, p):
         """A genuine TESTING production_failure return, invalidated while still in TESTING; returns its route."""
         p.finalize_unit("TASK-001", "a-repair", p.source)
@@ -7320,72 +7166,6 @@ class CandidateIntegrationTests(unittest.TestCase):
         _knowledge_core.verify_corrections(REPO_ROOT, state("proof"))  # control: no correction, nothing to pin
         with self.assertRaisesRegex(CheckError, "Retained successor correction differs from its committed operation"):
             _knowledge_core.verify_corrections(REPO_ROOT, state("settlement"))
-
-    def test_final_cancel_recorded_revert_needs_a_happened_effect(self):
-        import test_knowledge_crash_recovery as crash
-        import knowledge_projection as projection
-        for window, outcome in (("after_cas", "happened"), ("before_cas", "absent")):
-            with self.subTest(window=window):
-                ctx = crash._b11_retained_snapshot(self)
-                root, workflow, frozen = ctx["root"], ctx["workflow"], ctx["frozen"]
-                view = _knowledge_operations.inspect(root, workflow, host=ctx["host"])
-                crash._submit(root, workflow, view["revision"], f"{workflow}:revert-integrate",
-                              "reconcile-snapshot", ctx["payload"])
-                reason = _host_request(root, "put-evidence", {"workflow_id": workflow,
-                    "name_hint": "revert-non-delivery.md", "content_text": "Keep the delta; no return.\n"})["result"]
-                crash._b11_accepted(self, ctx, "non-delivery", "non-delivery",
-                                    {"attempt_id": ctx["attempt_id"], "reason_ref": reason})
-                receipt = crash._b11_view_key(self, ctx, "debt")[0]["receipt_ref"]
-                real_git = crash.snapshot._git
-                def crashing(git_root, *args, **kwargs):
-                    if args[:1] == ("update-ref",) and "--stdin" in args and kwargs.get("data"):
-                        if window == "after_cas":
-                            real_git(git_root, *args, **kwargs)
-                        raise crash.CrashInjected(window)
-                    return real_git(git_root, *args, **kwargs)
-                payload = {"kind": "revert", "target": receipt, "reason": "undo the integrated delta",
-                           "user_decision_ref": crash._b11_decision(ctx, "revert the receipt")}
-                with patch.object(crash.snapshot, "_git", crashing), self.assertRaises(crash.CrashInjected):
-                    crash._submit(root, workflow, crash._b_revision(ctx), f"{workflow}:revert", "successor", payload)
-                crash._b_cancel(self, ctx, "revert")
-                state = crash._b_state(ctx)
-                k = state["execution"]["project_knowledge"]
-                self.assertEqual([item["outcome"] for item in k["pending_effects"]], [outcome], "fixture precondition")
-                with self.subTest(control="genuine history"):
-                    self.admitted("audit of the cancelled revert", lambda: historical(root, state))
-                if outcome == "happened":
-                    self.assertTrue(any(f["kind"] == "successor" for f in k["publications"][-1]["facts"]),
-                                    "fixture precondition: cancel recorded the revert")
-                    continue
-                # What cancel would have recorded, had it claimed an effect it proved absent.
-                def read(ref):
-                    return _knowledge_core.pointer(root, workflow, ref, historical=True)
-                def save(name, value):
-                    ref = f".agents/orchestration/runtime/{workflow}-evidence/{name}"
-                    (root / ref).write_bytes(canonical_bytes(value))
-                    return {"ref": ref, "sha256": sha256(canonical_bytes(value))}
-                head, record = state["operation_head"], None
-                while record is None or record["request"]["operation_id"] != f"{workflow}:revert":
-                    record = json.loads((root / head["ref"]).read_bytes())
-                    head = record["previous"]
-                intent, decision = record["result"]["revert"], record["request"]["payload"]["user_decision_ref"]
-                git = {key: intent[key] for key in ("revert_oid", "target_ref", "expected_old")}
-                target = {"kind": "receipt", "ref": receipt}
-                expected = projection.recompute_correction(k, target, k["publication_seq"], read)
-                baseline = projection.fold(k, read)["receipts"][receipt]["baseline_oid"]
-                successor = save("forged-revert.json", {"contract": projection.SUCCESSOR_CONTRACT, "kind": "revert",
-                    "reason": record["request"]["payload"]["reason"], "user_decision_ref": decision,
-                    "operation_id": f"{workflow}:revert", "baseline_oid": baseline, "git": git, **expected})
-                settlement = save("forged-reverted.json", {"contract": projection.SETTLEMENT_CONTRACT,
-                    "receipt_ref": receipt, "kind": "reverted", "user_decision_ref": decision,
-                    "successor_ref": successor, "git": git})
-                forged = copy.deepcopy(state)
-                forged["execution"]["project_knowledge"]["publications"][-1]["facts"] += [
-                    {"kind": "successor", "ref": successor}, {"kind": "settlement", "ref": settlement},
-                    {"kind": "user_decision", "ref": decision}]
-                with self.assertRaisesRegex(
-                        CheckError, "Retained successor correction differs from its committed operation"):
-                    historical(root, forged)
 
     def _refused_on_forged_log(self, p, forged, label, call):
         """`call` on the forged state refuses by the correction check and publishes nothing."""

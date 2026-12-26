@@ -584,14 +584,11 @@ class Incident20261208CharacterizationTests(unittest.TestCase):
         from knowledge_transition import transition_edge, CORE
         root = Path(__file__).resolve().parents[2]
         for name in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):
-            for phase in CORE:
+            for phase in (*CORE, "BLOCKED"):
                 with self.subTest(workflow=name, phase=phase):
                     _, guard = transition_edge(root, {"workflow_name":name,"current_state":phase},
                                                "cancelled", "CANCELLED")
-                    self.assertEqual(guard,"user_cancelled_at_idle_frontier")
-        state={"workflow_name":"wf_feature_development","current_state":"BLOCKED"}
-        _, guard = transition_edge(root,state,"cancelled","CANCELLED")
-        self.assertEqual(guard,"user_cancelled")
+                    self.assertEqual(guard,"user_cancelled")
 
     def test_w00_git_delta_distinguishes_ignored_and_tracked_evidence(self):
         import subprocess

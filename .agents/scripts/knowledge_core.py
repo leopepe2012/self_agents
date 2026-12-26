@@ -635,11 +635,7 @@ def _genuine_correction(k, group, ref, read):
     if record.get("contract") != SUCCESSOR_CONTRACT:
         return False
     if record.get("operation_id") != group["operation_id"]:
-        # Only a cancel publishes another operation's correction: the reserved revert it proved to have happened.
-        effects = [read(fact["ref"]) for fact in group["facts"] if fact["kind"] == "control"]
-        if not any(effect.get("effect") == "revert" and effect.get("outcome") == "happened"
-                   and effect.get("operation_id") == record.get("operation_id") for effect in effects):
-            return False
+        return False
     if record.get("kind") == "accept-as-is":
         return True
     expected = recompute_correction(k, record["target"], group["publication_seq"], read)

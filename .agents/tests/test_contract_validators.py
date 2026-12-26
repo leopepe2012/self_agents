@@ -1292,15 +1292,15 @@ class ContractValidatorTests(unittest.TestCase):
     def test_workflow_validator_rejects_implementation_cancel_without_exact_guard(self) -> None:
         root = self.make_fixture()
         path = root / ".agents/orchestration/wf_feature_development/state-model.md"
-        self.replace_once(
-            path,
-            "| `IMPLEMENTATION` | `cancelled` | `user_cancelled_at_idle_frontier` | `CANCELLED` |",
-            "| `IMPLEMENTATION` | `cancelled` | `user_cancelled` | `CANCELLED` |",
-        )
+        # Swap whatever guard the model declares for one that asks no user.
+        text, count = re.subn(r"(\| `IMPLEMENTATION` \| `cancelled` \| `)[^`]+(` \| `CANCELLED` \|)",
+                              r"\1agent_cancelled\2", path.read_text(encoding="utf-8"))
+        self.assertEqual(count, 1)
+        path.write_text(text, encoding="utf-8")
         self.assert_validator_fails(
             "validate_workflow_contracts.py",
             root,
-            "IMPLEMENTATION/cancelled requires the user-consented host cancel guard 'user_cancelled_at_idle_frontier' and CANCELLED target",
+            "IMPLEMENTATION/cancelled requires the user-consented host cancel guard 'user_cancelled' and CANCELLED target",
         )
 
     def test_workflow_validator_rejects_tests_bypassing_reviewer(self) -> None:

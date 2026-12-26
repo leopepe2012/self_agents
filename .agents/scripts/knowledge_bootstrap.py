@@ -200,7 +200,6 @@ def publish(root, ref, expected_state_sha256):
 
     Requires a pre-existing ignored runtime directory and a single writer.
     Caller must verify ignore status under the project Git contract before use.
-    A retained lock after process death is a manual setup blocker.
     """
     return _publish(root, ref, expected_state_sha256, checked=False)
 
@@ -216,9 +215,7 @@ def _publish(root, ref, expected_state_sha256, *, checked):
         ignored_runtime_ref(root, workflow, ref)
     runtime_path = optional_regular_path(root, ref)
     parent = runtime_path.parent
-    if (parent / f"{workflow}-bootstrap.lock").exists():
-        reject("Retained bootstrap lock; review before retry")
-    with state_lock(runtime_path, expected_state_sha256,operation="bootstrap-publish"):
+    with state_lock(runtime_path, expected_state_sha256):
         read_expected_state(root, ref, expected_state_sha256)
         proposal = _propose(root, workflow, state)
         knowledge = proposal["project_knowledge"]

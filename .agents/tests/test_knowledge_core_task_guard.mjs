@@ -1253,7 +1253,6 @@ test('p1-v002: non-main host bridge entrypoints and knowledge_operations imports
     'python .agents/scripts/knowledge_snapshot.py',
     'python .agents/scripts/knowledge_transition.py',
     'python .agents/scripts/knowledge_activation.py',
-    'python .agents/scripts/knowledge_recovery_control.py',
     'python .agents/scripts/knowledge_finalization.py',
     'python .agents/scripts/knowledge_worktree.py',
     'python .agents/scripts/runtime_state_publication.py',
@@ -1525,24 +1524,6 @@ test('core task consumes one claim independent of advisor ledger', async t => {
   assert.deepEqual(replay.value.result, first.value.result);
   const after = await g.inspect();
   assert.equal(after.attempts.length, 1);
-});
-
-test('operator recovery command and records are agent-refused but compile-only call is not', async t => {
-  const g = await g1ArmedGate(t);
-  const script = path.join(REPO_ROOT, '.agents/scripts/knowledge_operator_recovery.py');
-  const statePath = path.join(g.root, g.stateRef);
-  const before = fs.readFileSync(statePath);
-  const diagnosed = cp.spawnSync(g1Python, [script, '--root', g.root, '--workflow-id', g.workflow],
-    {cwd: g.root, encoding: 'utf8', timeout: 60000});
-  assert.equal(diagnosed.status, 0, diagnosed.stderr);
-  assert.equal(JSON.parse(diagnosed.stdout).transition_authorized, false);
-  assert.deepEqual(fs.readFileSync(statePath), before);
-  const compile = await g.hooks.get('tool_call')({toolName: 'bash',
-    input: {command: `python -m py_compile ${script}`}}, g.ctx);
-  assert.equal(compile?.block, undefined, 'compile-only inspection remains usable');
-  const record = `.agents/orchestration/runtime/${g.workflow}-evidence/core-operator-retirement-${'a'.repeat(64)}.json`;
-  const write = await g.hooks.get('tool_call')({toolName: 'write', input: {path: record}}, g.ctx);
-  assert.equal(write?.block, true, 'direct operator record write must be agent-refused');
 });
 
 test('F04 bound runtime artifacts require exact claimed dispatch allocation', async t => {

@@ -126,13 +126,13 @@ def core_phase(phase):
 
 def phase_kind(state, phase):
     """Select one adapter path; explicit staged APIs do not authorize resume."""
-    bootstrap = phase in ("bootstrap","bootstrap-publish","core-recover-lock")
+    bootstrap = phase in ("bootstrap","bootstrap-publish")
     kind = lifecycle_kind(state,bootstrap=bootstrap)
     terminal = state.get("current_state") in TERMINAL
     if core_phase(phase):
         if kind != "core":
             raise ValueError("Core phase requires default v6 delivery; legacy ownership is separate")
-        if terminal and phase not in ("core-history","core-recover-lock","activation-publish"):
+        if terminal and phase not in ("core-history","activation-publish"):
             raise ValueError("Historical state is read-only")
         return kind
     if kind == "core":

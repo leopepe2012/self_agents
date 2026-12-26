@@ -118,7 +118,9 @@ If the user requested only analysis, review, planning, or a proposed diff, do no
 Before a DIRECT write or test run, check `python -B .agents/scripts/knowledge_inventory.py --inventory --root <checkout>`.
 Only this checkout counts. If `unsettled` is true, refuse the batch unless all writers are planners writing declared `.agents/plans/` targets (any phase). Unreadable state files warn by name; they do not block writers or override a readable running workflow. A failed scan is not clearance. `create_workflow` refuses both running workflows and unreadable state files.
 
-Put one line naming the exact files in each external `implementer`, `worker`, `tester` or `planner` task, for example `TARGETS: src/app.py` or `TARGETS: tests/test_app.py`. Readers need none. Grammar, path kinds, whole-batch refusal and exceptions: [scoped admission](../.agents/orchestration/contracts/RUNTIME_CONTRACT.md#omp-scoped-admission).
+Cancellation does not stop an existing writer. A child may keep writing after `CANCELLED`; the user must inspect `git diff`, the reported workspaces and refs before starting again.
+
+Put one line naming the exact files in each external `implementer`, `worker`, `tester` or `planner` task, for example `TARGETS: src/app.py, src/handlers.py` or `TARGETS: tests/test_app.py`. Separate entries with commas, not spaces. Readers need none. Grammar, path kinds, whole-batch refusal and exceptions: [scoped admission](../.agents/orchestration/contracts/RUNTIME_CONTRACT.md#omp-scoped-admission).
 
 ## DIRECT Validation
 

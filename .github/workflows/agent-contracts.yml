@@ -249,12 +249,12 @@ jobs:
           PYTHONPATH=.agents/tests python -m unittest -v \
             test_runtime_state_publication.StatePublicationTests.test_failure_outcome_is_conservative \
             test_runtime_state_publication.StatePublicationTests.test_w05e_diagnostics_preserve_recovery_authority \
-            test_runtime_state_publication.StatePublicationTests.test_failed_cleanup_does_not_imply_uncommitted_state \
             test_runtime_state_publication.StatePublicationTests.test_state_cas_is_not_immutable_evidence_failure \
-            test_runtime_state_publication.StatePublicationTests.test_confirmed_commit_survives_cleanup_failure \
+            test_runtime_state_publication.StatePublicationTests.test_confirmed_commit_survives_a_later_failure \
             test_runtime_state_publication.StatePublicationTests.test_publication_retry_refuses_semantic_drift_and_no_progress \
             test_runtime_state_publication.StatePublicationTests.test_unverified_durable_budget_never_resets_across_publication_calls \
             test_runtime_state_publication.StatePublicationTests.test_shared_lock_and_stale_writer \
+            test_runtime_state_publication.StatePublicationTests.test_s3_dead_state_writer \
             test_runtime_state_publication.StatePublicationTests.test_staged_guard_refuses_concurrent_recovery_and_persists_identity \
             test_runtime_state_publication.StatePublicationTests.test_empty_guard_is_completed_only_by_a_creating_caller \
             test_runtime_state_publication.StatePublicationTests.test_malformed_guard_is_refused_and_never_overwritten \
@@ -274,16 +274,13 @@ jobs:
             test_knowledge_crash_recovery.PlanPublicationRecoveryTests.test_plan_ref_crash_is_recoverable_and_reconciles_exact_marker_ref_index \
             test_knowledge_crash_recovery.PlanPublicationRecoveryTests.test_intervening_target_drift_and_unrelated_request_are_refused \
             test_knowledge_crash_recovery.PlanPublicationRecoveryTests.test_crash_before_plan_ref_transaction_leaves_no_git_effect \
-            test_knowledge_crash_recovery.LockRecoveryTests.test_terminal_lock_accepts_only_server_derived_diagnostic_and_recovers \
-            test_knowledge_crash_recovery.DelegatedWriterLockRecoveryTests.test_delegated_writer_reserve_crash_lock_is_registered_and_recovers \
-            test_knowledge_crash_recovery.DelegatedWriterLockRecoveryTests.test_delegated_writer_handback_crash_lock_is_registered_and_recovers \
             test_knowledge_crash_recovery.TerminalSettlementCrashTests.test_crash_after_snapshot_persistence_before_attempt_cas_reuses_pinned_oid \
-            test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_attributable_bootstrap_lock_recovers_then_cancels_and_cleans_controls \
-            test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_pending_plan_effect_happened_is_recorded_once_under_checkout_drift \
+            test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_s3_cancel_every_nonterminal \
+            test_knowledge_crash_recovery.SessionlessCancelRaceTests.test_p2_v010_pending_plan_effect_happened_is_reported_without_settlement_under_checkout_drift \
             test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_before_ref_cas_cancels_reservation_without_git_effect \
-            test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_after_checkout_sync_records_actual_oid_once_as_debt \
-            test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_unprovable_integrate_settles_uncertain_then_accept_as_is_closes_debt_without_git \
-            test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_revert_crash_windows_cancel_when_absent_and_record_reverted_once_when_done \
+            test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_integrate_crash_after_checkout_sync_reports_pending_without_settlement \
+            test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_unprovable_integrate_is_reported_and_left_untouched \
+            test_knowledge_crash_recovery.SessionlessGitCrashWindowTests.test_p2_v011_revert_crash_windows_report_pending_without_settlement \
             test_knowledge_round2.HostDispatcherAuthorityTests.test_cr011_create_bootstrap_capability_identity_reset_and_read_only_projection \
             test_knowledge_round2.RecoveryMarkerTests.test_cr013_marker_survives_wrong_snapshot_baseline_drift_and_retires_on_integrate \
             test_knowledge_round2.CheckoutCreationTests \
