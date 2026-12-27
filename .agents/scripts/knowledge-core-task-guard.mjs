@@ -211,7 +211,7 @@ export async function releaseCoreWriter(cwd,event) {
   row.closing=true;
   const {result}=await hosts.get(root)('delegated-writer',{...row.params,status:event.status});
   delegates.delete(delegateKey(root,event.id));
-  if(result.disposition!=='integrated') console.warn('Delegated handback rejected; inspect the preserved workspace',result.reasons);
+  if(!result.late && result.disposition!=='integrated') console.warn('Delegated handback rejected; inspect the preserved workspace',result.reasons);
   return true;
 }
 

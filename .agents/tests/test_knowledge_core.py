@@ -155,7 +155,7 @@ class CoreBoundaryTests(unittest.TestCase):
             k = {key: {"ref": "x"}}
             state = {"workflow_id": "w", "execution": {"project_knowledge": k}}
             with self.subTest(key=key), patch.object(core, "context", return_value=(k, {}, "w")):
-                with self.assertRaisesRegex(CheckError, "Outstanding boundary or dispatch claim"):
+                with self.assertRaisesRegex(CheckError, "(?i)outstanding boundary"):
                     core.prepare(Path("."), state, {})
 
     def test_history_cannot_drop_accepted_result(self):

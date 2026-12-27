@@ -11,6 +11,7 @@ from __future__ import annotations
 from contextlib import contextmanager, ExitStack
 from contextvars import ContextVar
 from datetime import datetime, timezone
+import copy
 import json
 import os
 from pathlib import Path
@@ -753,8 +754,6 @@ def _inspect_view(root, workflow_id, ref, state, revision, host):
                 actions -= {"claim", "finalize-return", "no-start"}
             else:
                 actions -= {"arm", "review-arm", "transition-publish", "complete", "bind"}
-            if k.get("dispatch_claim"):
-                actions.discard("claim")
             if not outstanding:
                 actions -= {"interrupted", "reconcile-snapshot"}
             # Non-delivery retires the parent's terminal attempt or its still pending integrated return.
@@ -773,7 +772,7 @@ def _inspect_view(root, workflow_id, ref, state, revision, host):
                 if not item["outstanding"]:
                     continue
                 blockers.append("outstanding_attempt:" + item["attempt_id"])
-                actions &= {"request-stop", "no-start", "recover-parent", "recover-writer",
+                actions &= {"claim", "request-stop", "no-start", "recover-parent", "recover-writer",
                             *(("reconcile-snapshot", "non-delivery") if item["terminal"] else ("interrupted",))}
         from knowledge_recovery import stop_fence_status
         if stop_fence_status(root, workflow_id):
@@ -783,7 +782,9 @@ def _inspect_view(root, workflow_id, ref, state, revision, host):
         if state["current_state"] not in TERMINAL:
             actions.add("cancel")
         for marker in ("core-parent-live.json", "core-delegated-writer-live.json"):
-            if optional_regular_path(root, core.PREFIX + workflow_id + "-evidence/" + marker) is not None:
+            marker_ref = core.PREFIX + workflow_id + "-evidence/" + marker
+            observed = core.worktree.read_marker(root, marker_ref)
+            if observed is not None and not core.worktree.stale_marker(root, state, observed[1]):
                 blockers.append(marker)
         debt_view = []
         for item in debt:
@@ -808,35 +809,45 @@ def _effective(root, workflow, k):
     return projection.settled_attempts(k, lambda pointer: core.pointer(root, workflow, pointer))
 
 
-def remediation_receipts(root, state, boundary_ref):
-    """Receipt IDs the committed remediation `arm` of `boundary_ref` bound (design §4.4), else [].
-
-    The retained arm request is the one binding record: claim, finalization and replay read it,
-    so the boundary keeps the shape an ordinary prepare derives.
-    """
-    for _, record in _records(root, state):
+def remediation_receipts(root, state, boundary_ref, *, historical=False):
+    """The original consented arm's debt binding survives same-work replacement claims."""
+    workflow = state["workflow_id"]
+    k = state["execution"]["project_knowledge"]
+    for _, record in _records(root, state, historical=historical):
         request = record["request"]
-        if (record["status"] == "committed" and request["action"] == "arm"
-                and request["payload"].get("boundary") == boundary_ref):
+        if record["status"] != "committed" or request["payload"].get("boundary") != boundary_ref:
+            continue
+        if request["action"] == "arm":
             return list(request["payload"].get("debt_refs") or ())
+        if request["action"] == "claim":
+            for group in k.get("publications", []):
+                if group["operation_id"] == request["operation_id"]:
+                    for fact in group["facts"]:
+                        if fact["kind"] == "resolution":
+                            prior = core.pointer(root, workflow, fact["ref"], historical=historical)
+                            return remediation_receipts(root, state, prior["boundary"], historical=historical)
+    # During admission only the still-persisted preimage can supply an inherited binding.
+    request = _REQUEST.get()
+    if request and request["action"] == "claim" and request["payload"]["boundary"] == boundary_ref:
+        _, before, revision = _load(root, workflow)
+        held = before["execution"]["project_knowledge"]
+        active = held.get("outstanding_boundary") or held.get("expected_review")
+        if revision == request["expected_revision"] and held.get("dispatch_claim") and active != boundary_ref:
+            return remediation_receipts(root, before, active, historical=historical)
     return []
 
 
 def remediation_scope(root, state, boundary, *, historical=False):
-    """Receipt-path union bound by the committed remediation arm of exactly `boundary`, else None.
-
-    Matched by the armed boundary's content, so callers holding only the boundary (claim,
-    resolution, historical replay) read the same `_remediation`-validated record.
-    """
+    """The same exact receipt-path union for a consented arm and each of its replacements."""
     workflow = state["workflow_id"]
-    for _, record in _records(root, state, historical=historical):
-        request = record["request"]
-        refs = request["payload"].get("debt_refs")
-        if record["status"] != "committed" or request["action"] != "arm" or not refs:
-            continue
-        if core.pointer(root, workflow, request["payload"]["boundary"], historical=historical) == boundary:
-            return core.receipt_paths(root, workflow, state["execution"]["project_knowledge"], refs,
-                                      historical=historical)
+    k = state["execution"]["project_knowledge"]
+    pin = k.get("attempts", {}).get(boundary["attempt_id"])
+    active = (core.pointer(root, workflow, pin, historical=historical)["boundary"] if pin else
+              k.get("outstanding_boundary") or k.get("expected_review"))
+    if active and core.pointer(root, workflow, active, historical=historical) == boundary:
+        refs = remediation_receipts(root, state, active, historical=historical)
+        if refs:
+            return core.receipt_paths(root, workflow, k, refs, historical=historical)
     return None
 
 
@@ -890,16 +901,54 @@ def _claim(root, state, request, host):
     require_dispatch(root, "submit", host)
     workflow = state["workflow_id"]
     payload = request["payload"]
-    k = state["execution"]["project_knowledge"]
-    if k.get("dispatch_claim"):
-        raise CheckError("slot_busy", "Reconcile the occupied dispatch slot first")
-    proposal = core.claim_dispatch(root, state, payload)
+    # Retire only in the candidate; release its markers only after the replacement CAS.
+    candidate = copy.deepcopy(state)
+    k = candidate["execution"]["project_knowledge"]
     boundary = core.pointer(root, workflow, payload["boundary"])
     aid = boundary["attempt_id"]
     if aid in k.get("attempts", {}):
         raise CheckError("slot_busy", "Use a fresh approved dispatch identity")
+    markers, links = [], []
+    replacement = bool(k.get("dispatch_claim"))
+    if replacement:
+        active = k.get("outstanding_boundary") or k.get("expected_review")
+        old = core.pointer(root, workflow, active)
+        _, attempt, old, chain = _active(root, candidate, old["attempt_id"], statuses=("open", "integrated"))
+        if any(boundary.get(key) != old.get(key) for key in
+               ("contract", "slot_id", "state", "role", "intent_digest", "execution_unit_id",
+                "allowed_paths", "scope_digest", "tester_cycle_token", "cycle")):
+            raise CheckError("slot_busy", "A replacement must keep the exact work, scope and tester cycle")
+        unit, old_unit = boundary.get("pre_unit"), old.get("pre_unit")
+        if (type(unit) is not type(old_unit) or (isinstance(unit, dict)
+                and {key: value for key, value in unit.items() if key != "observations"}
+                != {key: value for key, value in old_unit.items() if key != "observations"})):
+            raise CheckError("slot_busy", "A replacement must keep the PRE unit declaration and identity")
+        markers = _markers(root, candidate, attempt, old, chain)
+        if old["role"] == "tester":
+            from tester_stage import reopen_delivery
+            reopen_delivery(candidate, old)
+        debt_refs = remediation_receipts(root, candidate, active)
+        _retire(root, candidate, attempt, old, chain)
+        links = [{"kind": "attempt", "ref": k["attempts"][attempt["attempt_id"]]},
+                 {"kind": "resolution", "ref": k["boundary_history"][-1]}]
+        review = boundary["contract"] == core.REVIEW
+        arm_request = {key: boundary[key] for key in
+                       (("dispatch", "readiness") if review else ("dispatch", "allowed_paths", "baseline", "preflight"))}
+        if debt_refs:
+            arm_request["debt_refs"] = debt_refs
+        arm_request["boundary"] = payload["boundary"]
+        candidate["execution"]["project_knowledge"] = core.arm(
+            root, candidate, arm_request, review=review, retiring=markers)["project_knowledge"]
+        links += projection.request_facts({key: value for key, value in arm_request.items() if key != "boundary"})
+    proposal = core.claim_dispatch(root, candidate, payload)
+    # A prior retirement may have committed without releasing its observed markers.
+    for name in ("core-parent-live.json", "core-delegated-writer-live.json"):
+        ref = core.PREFIX + workflow + "-evidence/" + name
+        observed = core.worktree.read_marker(root, ref)
+        if observed is not None and core.worktree.stale_marker(root, state, observed[1]):
+            markers.append({"ref": ref, "sha256": digest_bytes(observed[0]), "value": observed[1]})
     identity = process.host_identity(host.host_pid(), rows=host.rows)
-    core.worktree.require_parent_idle(root, workflow)
+    core.worktree.require_parent_idle(root, workflow, state=candidate, retiring=markers)
     if isinstance(host, _BridgeHost) and identity != host.identity:
         raise CheckError("process_unknown", "The original host instance changed before claim")
     workspace = None
@@ -908,8 +957,9 @@ def _claim(root, state, request, host):
         target = git(root, "symbolic-ref", "-q", "HEAD").stdout.decode().strip()
         base = git(root, "rev-parse", "HEAD").stdout.decode().strip()
         plan = core.pointer(root, workflow, k["plan_check"])
+        artifacts = approved_artifacts(state, plan)
         workspace = snapshot.provision(root, aid, target, base, allowed_paths=boundary["allowed_paths"],
-                                       approved_plan_artifacts=approved_artifacts(state, plan))["workspace"]
+                                       approved_plan_artifacts=artifacts)["workspace"]
     attempt = {"workflow_id": workflow, "attempt_id": aid, "dispatch_id": boundary["dispatch_id"],
                "slot_id": boundary["slot_id"], "operation_id": request["operation_id"], **payload,
                "role": boundary["role"], "phase": boundary["state"], "approval_ref": boundary.get("approval_ref") or
@@ -922,9 +972,15 @@ def _claim(root, state, request, host):
         # It is not part of the operation result or a user-facing tool argument.
         host.reservation = secrets.token_hex(32)
         attempt["reservation_sha256"] = digest_bytes(host.reservation.encode())
-    state["execution"]["project_knowledge"] = proposal["project_knowledge"]
     _save_attempt(root, proposal["project_knowledge"], attempt)
-    return {"outcome": "claimed", **{key: attempt[key] for key in ("dispatch_id", "slot_id", "attempt_id", "workspace")}}
+    state["execution"]["project_knowledge"] = proposal["project_knowledge"]
+    if replacement and boundary["role"] == "tester":
+        for key in ("dispatch_return", "stage_clock"):
+            state["execution"][key] = candidate["execution"][key]
+    if boundary["role"] == "tester":
+        state["execution"]["dispatch_return"]["attempt_id"] = aid
+    return ({"outcome": "claimed", **{key: attempt[key] for key in ("dispatch_id", "slot_id", "attempt_id", "workspace")}},
+            markers, links)
 
 
 def _active(root, state, aid, *, interrupt=False, operation=None, statuses=("open",)):
@@ -971,26 +1027,30 @@ def verify_interruption(root, workflow, k, boundary, entry, *, historical):
 
 
 def _retire(root, state, attempt, boundary, chain, *, interruption=None, reason=None):
-    """Shared retirement (design §4.3) of the exact attempt of the armed boundary and its claim.
-
-    Writes the resolution, retires claim, boundary and `expected_review`, and stamps the
-    attempt `delivery: not_delivered`, so no delivery can follow; Git is never touched and the
-    attempt keeps its Git axis. Every such resolution has outcome `interrupted`, the only
-    unaccepted outcome of a claimed boundary. The attempt is charged, so a replacement exists
-    only while the work's attempt budget remains; that is the return value.
-    """
+    """Close only delivery; preserve integrated Git bytes and charge the claimed attempt."""
     k = state["execution"]["project_knowledge"]
     workflow = state["workflow_id"]
-    fields = {"workflow_id": workflow, "boundary": attempt["boundary"], "dispatch_id": attempt["dispatch_id"],
-              "outcome": "interrupted", "native_lifecycle": chain}
+    if boundary["role"] == "tester":
+        from check_knowledge_targets import read_optional_bytes
+        # Both replacement and normal re-arm must reject the retired attempt's report bytes.
+        returned = state["execution"]["dispatch_return"]
+        returned.pop("replacement_report_sha256", None)
+        filename = "pre-test-report.md" if boundary["state"] == "PRE_IMPLEMENT_TESTING" else "test-report.json"
+        raw = read_optional_bytes(root, core.PREFIX + workflow + "-evidence/" + filename)
+        if raw is not None:
+            returned["replacement_report_sha256"] = digest_bytes(raw)
+    resolution = core.retirement(attempt, chain)
     if interruption:
-        fields["interruption"] = interruption
-    diagnostic = {"contract": "knowledge-core-interrupted/v1", **fields}
+        resolution.update(outcome="interrupted", interruption=interruption)
+    elif attempt["status"] != "integrated":
+        attempt.update(status="rejected", native_lifecycle=chain,
+                       disposition={"disposition": "rejected", "attempt_id": attempt["attempt_id"],
+                                    "oid": (attempt.get("snapshot") or {}).get("oid"), "delivered": False})
+    diagnostic = {**resolution, "contract": ("knowledge-core-interrupted/v1" if interruption
+                                           else "knowledge-core-non-delivery/v1")}
     if reason:
         diagnostic["reason_ref"] = reason
-    pin = store(root, workflow, "non-delivery", diagnostic)
-    resolution = {"contract": core.RESOLUTION, **fields, "claim": attempt["claim"], "diagnostic": pin,
-                  "receipt": None, "return": None, "acceptance": None}
+    resolution["diagnostic"] = store(root, workflow, "non-delivery", diagnostic)
     k.setdefault("boundary_history", []).append(store(root, workflow, "resolution", resolution))
     k["outstanding_boundary"] = k["expected_review"] = k["review"] = k["completion"] = None
     k.pop("dispatch_claim")
@@ -1002,11 +1062,7 @@ def _retire(root, state, attempt, boundary, chain, *, interruption=None, reason=
 
 
 def _non_deliver(root, state, payload):
-    """Path (c) of design §4.3: retire a terminal attempt whose return is missing or unacceptable.
-
-    An unintegrated snapshot becomes `git=rejected`; an integrated one keeps `git=integrated`
-    and opens integration debt (§4.4). Neither touches Git or launches a replacement.
-    """
+    """Close a terminal attempt without delivery, debt, Git changes or an immediate rerun."""
     require_dispatch(root, "submit")
     workflow = state["workflow_id"]
     k, attempt, boundary, chain = _active(root, state, payload["attempt_id"], operation="non-delivery",
@@ -1014,28 +1070,14 @@ def _non_deliver(root, state, payload):
     if not chain.get("terminal"):
         raise CheckError("attempt_not_terminal", "Retire a started attempt without a terminal as interrupted")
     core.pointer(root, workflow, payload["reason_ref"], json=False)
-    markers = []
-    if attempt["status"] == "open":
-        if not attempt.get("native_lifecycle"):
-            markers = _markers(root, state, attempt, boundary, chain)
-            if any(item["ref"].endswith("core-delegated-writer-live.json") for item in markers):
-                raise CheckError("slot_busy", "Reconcile the retained delegated writer first")
-        workspace = attempt["workspace_record"]
-        frozen = snapshot.terminal_snapshot(root, workspace, chain["terminal"])[0] if workspace else None
-        if attempt.get("snapshot") and attempt["snapshot"] != frozen:
-            raise CheckError("invalid_attempt", "Recorded terminal snapshot differs from the attempt")
-        attempt.update(status="rejected", snapshot=frozen, native_lifecycle=chain,
-                       disposition={"disposition": "rejected", "attempt_id": attempt["attempt_id"],
-                                    "oid": frozen["oid"] if frozen else None, "delivered": False})
-    if not markers:
-        core.worktree.require_parent_idle(root, workflow)
+    markers = _markers(root, state, attempt, boundary, chain)
+    core.worktree.require_parent_idle(root, workflow, retiring=markers)
     allowed = _retire(root, state, attempt, boundary, chain, reason=payload["reason_ref"])
-    _release_markers(root, markers)
     git_state = projection.git_axis(attempt)
     from knowledge_recovery import stop_fence_status
-    return {"outcome": "not_delivered", "attempt_id": attempt["attempt_id"], "outstanding": False,
-            "delivered": False, "git": git_state, "delivery": attempt["delivery"],
-            "replacement_allowed": allowed and git_state != "integrated" and stop_fence_status(root, workflow) is None}
+    return ({"outcome": "not_delivered", "attempt_id": attempt["attempt_id"], "outstanding": False,
+             "delivered": False, "git": git_state, "delivery": attempt["delivery"],
+             "replacement_allowed": allowed and stop_fence_status(root, workflow) is None}, markers)
 
 
 def _markers(root, state, attempt, boundary, chain):
@@ -1045,13 +1087,15 @@ def _markers(root, state, attempt, boundary, chain):
     markers = []
     for name in ("core-delegated-writer-live.json", "core-parent-live.json"):
         ref = prefix + name
-        if optional_regular_path(root, ref) is None:
+        observed = core.worktree.read_marker(root, ref)
+        if observed is None:
             continue
         ignored_runtime_ref(root, workflow, ref)
-        if not chain.get("started"):
+        raw, marker = observed
+        if core.worktree.stale_marker(root, state, marker):
+            continue
+        if marker is None or not chain.get("started"):
             raise CheckError("invalid_attempt", "Unattributable live marker; reconcile before retirement")
-        raw = evidence_bytes(root, ref)
-        marker = strict_json(raw, ref, "invalid_attempt")
         started = core.pointer(root, workflow, chain["started"])
         if name == "core-parent-live.json":
             admission = core.pointer(root, workflow, chain["admission"])
@@ -1352,6 +1396,7 @@ def audit_attempts(root, state, records, *, completion=False):
         if (not record or record["status"] != "committed" or record["result"].get("attempt_id") != attempt["attempt_id"]
                 or (not cancelled and attempt["status"] == "open")
                 or (not (cancelled and attempt["status"] == "open") and attempt["status"] != "interrupted"
+                    and attempt.get("delivery") != "not_delivered"
                     and not chain.get("terminal") and not (chain.get("veto") and attempt["status"] == "rejected"))):
             raise CheckError("invalid_attempt", "Reconcile outstanding or unverified dispatch attempts")
 
@@ -1986,7 +2031,10 @@ def _publish(root, ref, state, request, host):
                                     None if view is None else set(view["settled"]))
         # The debt a remediation binds never blocks its own arm or claim; any other debt still does.
         bound = (_remediation(root, state, payload) if action == "arm" and "debt_refs" in payload
-                 else _bound_attempts(root, state, payload["boundary"]) if action == "claim" else set())
+                 else _bound_attempts(root, state,
+                                     (k.get("outstanding_boundary") or k.get("expected_review"))
+                                     if k.get("dispatch_claim") else payload["boundary"])
+                 if action == "claim" else set())
         debt = [item for item in debt if item["attempt_id"] not in bound]
         if debt:
             raise CheckError("integrated_debt", "Settle the integration debt of attempt " + debt[0]["attempt_id"] + " first")
@@ -1998,9 +2046,10 @@ def _publish(root, ref, state, request, host):
         target = root / ref
         with state_lock(target, revision):
             if action == "claim":
-                result = _claim(root, state, request, host)
+                result, markers, links = _claim(root, state, request, host)
                 _commit(root, target, state, revision, result,
-                        facts=_attempt_facts(state, payload, result["attempt_id"]))
+                        facts=_attempt_facts(state, payload, result["attempt_id"], links))
+                _release_markers(root, markers)
             else:
                 def reserve(name, aid):
                     nonlocal revision
@@ -2008,15 +2057,16 @@ def _publish(root, ref, state, request, host):
                         # Link the recovery handle before Git can advance its ref.
                         _commit(root, target, state, revision, {"attempt_id": aid, "effect": action}, status="pending")
                         revision = digest_bytes(canonical_bytes(state))
-                links = []
+                links, markers = [], []
                 if action == "interrupted":
                     result = _interrupt(root, state, payload, host)
                 elif action == "non-delivery":
-                    result = _non_deliver(root, state, payload)
+                    result, markers = _non_deliver(root, state, payload)
                 else:
                     result, links = _reconcile(root, state, payload, reserve)
                 _commit(root, target, state, revision, result,
                         facts=_attempt_facts(state, payload, payload["attempt_id"], links))
+                _release_markers(root, markers)
                 k = state["execution"]["project_knowledge"]
                 attempt = core.pointer(root, workflow, k["attempts"][payload["attempt_id"]])
                 if attempt["status"] == "interrupted":
@@ -2073,7 +2123,10 @@ def submit(root, workflow_id, expected_revision, operation_id, action, payload, 
         else:
             if lifecycle_kind(state, bootstrap=True) != "core":
                 raise OperationError("not_authorized", "Only delivery workflows can publish")
-            prior = _lookup(root, state, operation_id, request)
+            try:
+                prior = _lookup(root, state, operation_id, request)
+            except CheckError as exc:
+                raise _corrupt_control(root, state, operation_id, expected_revision, actual) or exc
             if prior:
                 if prior["action"] == "interrupted" and prior["status"] == "committed":
                     _resume_interruptions(root, ref, state, actual, operation_id=operation_id)
@@ -2197,6 +2250,11 @@ def _writer_event(root, state, params, host):
     workflow, aid, status = params["workflow_id"], params["attempt_id"], params["status"]
     if state["current_state"] in TERMINAL:
         return {"late": True}
+    k = state["execution"]["project_knowledge"]
+    if aid in k.get("attempts", {}):
+        original = core.pointer(root, workflow, k["attempts"][aid])
+        if original.get("delivery") == "not_delivered" and original["status"] != "interrupted":
+            return {"late": True}
     prefix = core.PREFIX + workflow + "-evidence/"
     live = prefix + "core-delegated-writer-live.json"
     identity = canonical_digest({"attempt_id": aid, "child_id": params["child_id"]})
@@ -2251,7 +2309,7 @@ def _writer_event(root, state, params, host):
         value = {k: v for k, v in params.items() if k != "status"}
         value.update(contract="knowledge-core-delegated-writer/v1", claim=attempt["claim"],
                      role="worker", workspace_record=workspace, workspace=workspace["path"])
-        core.worktree.retain_exact(root, live, canonical_bytes(value))
+        core.worktree.retain_exact(root, live, canonical_bytes(value), state=state)
         store(root, workflow, "writer", value, identity=identity)
         return {"workspace": workspace["path"]}
     if not reservation or not writer or writer["sha256"] != marker["sha256"]:
@@ -2284,6 +2342,10 @@ def _callback(root, workflow, attempt_id, event, *, host, reservation=None):
         attempt, boundary, chain = selected
         call = event.get("tool_call_id")
         status = event.get("status")
+        if attempt.get("delivery") == "not_delivered" and attempt["status"] != "interrupted":
+            if status in ("admitted", "vetoed"):
+                raise CheckError("not_authorized", "A retired reservation cannot launch a child")
+            return {"late": True}
         if (not isinstance(call, str) or not call.strip() or event.get("role") != attempt["role"]
                 or type(event.get("index")) is not int or event["index"] != 0):
             raise CheckError("invalid_attempt", "Native call, role or dispatch index differs")
@@ -2372,7 +2434,7 @@ def _callback(root, workflow, attempt_id, event, *, host, reservation=None):
             marker = core.worktree._parent_record(state, attempt_id, attempt["boundary"], attempt["claim"], child, call)
             parent_ref = core.PREFIX + workflow + "-evidence/core-parent-live.json"
             ignored_runtime_ref(root, workflow, parent_ref)
-            core.worktree.retain_exact(root, parent_ref, canonical_bytes(marker))
+            core.worktree.retain_exact(root, parent_ref, canonical_bytes(marker), state=state)
         if phase == "vetoed":
             attempt.update(status="rejected", disposition={"disposition": "not_started"})
             _save_attempt(root, k, attempt)

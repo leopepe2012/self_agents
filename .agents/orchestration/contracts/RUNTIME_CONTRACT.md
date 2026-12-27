@@ -275,7 +275,7 @@ Always derive the tester's return status from durable files, never from a live h
 
 | Field | Values |
 |---|---|
-| `cycle_token` | Nonempty string, fresh for each dispatch |
+| `cycle_token` | Nonempty string, fresh per stage open; kept when a replacement claim takes over the held attempt |
 | `handle` | `tracked_task` or `resumed_turn` |
 | `wait_started_at` | Recorded before the tester spawn |
 | `status` | `waiting`, `handle_lost` or `dispatch_lost` |
@@ -291,23 +291,24 @@ Always derive the tester's return status from durable files, never from a live h
 | `not_started` | Neither the sidecar nor a report carries `T`. |
 | `stale_leftover` | The sidecar or a report carries a superseded token. This is readable history, never a reason to end the wait. |
 
-Only token equality proves delivery, never a file time or similar content. The effective stage SLO is the only wait budget. Extend it only through `stage_clock.slo_minutes` and its reason rule.
+Token equality supports only the checker verdict, never acceptance; a file time or similar content proves neither. Acceptance also requires the current boundary, claim, attempt and child evidence, so a replaced child cannot be accepted by reusing the token. The effective stage SLO is the only wait budget. Extend it only through `stage_clock.slo_minutes` and its reason rule.
 
-1. **Open.** Before a PRE or TESTING spawn call `tester_stage` with `argv` starting `["open","--workflow-id","<id>"]` plus the assigned cases and requirements. It persists the stage state, dispatch time, SLO (the explicit default unless you adjust it) and its reason, a fresh token, the handle and `wait_started_at`, without earlier `triage` or `escalations`. Default to a fresh `tracked_task`. Use `--handle resumed_turn` only for a declared session reuse. Before a redispatch open record the user's decision in `history` or `metadata`.
-2. **Check.** Run the checker once, without blocking, whenever control returns while the stage is open and at least once per wait budget. End the wait only on `delivered`, then apply the ordinary report and transition guards.
+1. **Open.** Before an ordinary PRE or TESTING spawn call `tester_stage` with `argv` starting `["open","--workflow-id","<id>"]` plus the assigned cases and requirements. It persists stage state, dispatch time, SLO and reason, a fresh token, handle and `wait_started_at`, without earlier `triage` or `escalations`. Default to a fresh `tracked_task`; use `--handle resumed_turn` only for declared session reuse. A held-claim replacement keeps the same tester cycle and does not open another one. After non-delivery, interruption or a genuine veto, normal arm may reuse a still-open cycle; a cycle already closed as delivered needs a new open. Before a redispatch open record the user's decision in `history` or `metadata`.
+2. **Check.** Run the checker once, without blocking, whenever control returns while the stage is open and at least once per wait budget. `delivered` permits the ordinary report checks, not acceptance. Core v6 may instead replace a missing or bad return under the same-work rule; waiting is not a replacement prerequisite.
 3. **Close.** Normally integrate the terminal snapshot and publish the report first. Then call `tester_stage` with `close` and the same workflow ID. It records `checked_at` and `last_verdict` and exits 0 when delivered, otherwise 3. On delivery it also records `returned_at`, `elapsed_minutes` and the final `status`. Repeating close for a delivered token keeps them.
 4. **Lost handle.** If a wait returns immediately without a result after any dispatch, record `status: handle_lost` and monitor only with the checker. Never poll in-band, because the death of a process can hide a lost wait.
 5. **Budget reached without delivery.** If the sidecar's `updated_at` is fresh within the checker threshold, extend exactly once, to the hard cap of twice the budget, and append `triage`. Otherwise probe the child channel once.
-6. **Cap reached with a fresh sidecar.** Stop extending, append `triage` and notify the user. Only the user decides to continue, re-dispatch or abort. Never abort on time alone or declare a live dispatch lost.
-7. **Stale or absent sidecar and a silent probe.** Record `status: dispatch_lost` and `execution.blocker` as `{classification: environment_or_tooling, cause: dispatch_lost, detail: <evidence>, resume_target: TESTING | PRE_IMPLEMENT_TESTING}`. Enter `BLOCKED` through `testing_blocked` or `pre_testing_blocked` without relaxing obligations or guards. The user decides `resume_testing` or `resume_pre_testing`.
-8. **Late reports.** Record a superseded report, also one that arrives after `dispatch_lost`, in metadata or report history. Never apply it automatically or transition on it.
+6. **Cap reached with a fresh sidecar.** Stop extending, append `triage` and notify the user. Core v6 still permits same-work replacement for a missing or bad return, without proof that the child stopped. Otherwise the user decides whether to continue, re-dispatch or abort. Never abort on time alone or declare a live dispatch lost.
+7. **Stale or absent sidecar and a silent probe.** In core v6 a missing return permits [same-work replacement](./RUNTIME_RECOVERY_CORRECTION.md#shared-retirement) under a new dispatch ID in the same tester cycle. No terminal, non-delivery or BLOCKED transition is required. Otherwise retain the existing dispatch-loss route: record `status: dispatch_lost` and the actual environment/tooling blocker, use the phase's BLOCKED edge where its guards hold, and let the user decide the resume.
+8. **Late reports.** Never apply a superseded report or transition on it. Callbacks of a replaced core attempt return `{"late": true}` and write nothing, including metadata or evidence. Other superseded reports may remain in metadata or report history.
 
 Both checkers are read-only. In v6 procedures `tester_stage.py open|close|abandon` means the `tester_stage` host tool with those arguments in `argv` and without `--root`, never a CLI write. Missing host capability blocks v6. There is no manual fallback. `tester_stage.py` writes only `execution.stage_clock`, `execution.dispatch_return`, and `metadata.updated_at`. You alone decide and record `status: handle_lost | dispatch_lost`, `triage`, `escalations` and transitions.
 
 **Close evidence.** A core v6 close needs a valid canonical phase report, the required PRE manifest, the current cycle, approved inputs and report evidence.
 
-- A missing or stale report stays undelivered. Diagnose the expected artifact and token without claiming success or redispatching. A wrong phase or inconsistent slot refuses. Diagnose missing manifest evidence or an identity mismatch without alternate aliases or a recovery bypass.
+- A missing or stale report stays undelivered. Diagnose the expected artifact and token without claiming success. Core v6 permits same-work replacement in the same cycle. A wrong phase or inconsistent slot still refuses. Missing manifest evidence or identity mismatch grants no alias or acceptance bypass.
 - A fresh close pins the exact `delivery_dependencies` in `dispatch_return` and in content-addressed storage. Finalization and transition must reproduce them. A repair may restore the exact bytes under the same claim but never silently change a revision. Receipts already sealed without this pin stay valid. This rewrites no history and enables no profile.
+- A held tester claim can be replaced after report close or handle loss. Replacement keeps its cycle token and unit, reopens delivery as `waiting`, clears the old verdict, delivered report, dependencies and that PRE unit's sealed result, and restarts the full stage budget. Prepare previews this without writing. Result-free tester retirement pins the canonical report digest; a later attempt must produce different valid report bytes, whether admitted by direct replacement or normal arm in the still-open cycle.
 - A nested `stage_return.verdict` is only an observation. Only a successful close publication returns top-level `delivered=true`. An error with `runtime_updated=false` cannot exclude a lost acknowledgment. Inspect the persisted state and the publication diagnostics before any retry or advancement.
 
 ### Dispatch telemetry
@@ -379,9 +380,9 @@ The decision is an `orchestrator-transition-decision/v1` with `workflow_id`, `fr
 | Before plan review | Run `scope-plan` with the implementation plan, one `--planned-path` per exact path, approved control refs as `--control-path` and optional `--staging-ref`. Save its scope_check. Run `activation-plan` with `{scope_check: pointer}`, plus an explicit opt-in proposal or superseded rationale digests if they apply. Keep the successful plan receipt for user review. Put its pointer in `decision.plan_check` and in `decision.evidence` of the transition to PLAN_REVIEW. The later approval and bind use this exact receipt. A changed plan returns through ordinary planning and review. |
 | After approval | Submit `ordinary-publish` with the actual approval, exact role scopes and plan pins (see approved plans). Capture the original aggregate v2 baseline. Run `activation-intent` with `{plan_check,baseline}` and retain the knowledge_intent. Submit `bind` with the same pointers plus the intent. Bind pins **knowledge intent only**. Revisions keep the original baseline and lineage. |
 | Expanded remediation | In `REMEDIATION_APPROVAL` run scope-plan and activation-plan. Publish `approval.remediation_plan_check` through `ordinary-publish` **before presentation**. Publish the actual remediation approval separately, with matching knowledge and remediation refs and scopes. Use that exact receipt for intent and transition. A new entry clears the old presentation. |
-| Before mutation | Run the ordinary dispatch preflight, and tester open where applicable. Run `core-prepare` with `{dispatch,allowed_paths}`. Retain baseline and preflight and put their pointers in the boundary. Submit `arm` with dispatch, allowed_paths, baseline, preflight and boundary. |
-| Before reviewer | Run `core-review-prepare` with the dispatch pointer. Retain readiness, and a boundary that contains the readiness pointer. Submit `review-arm` with dispatch, readiness and boundary. |
-| Dispatch | Submit `claim` with `{boundary,claim}` pointers. Prepare, arm and claim once. Only the fresh claimant issues one native main task, with the exact line `KNOWLEDGE_CORE_BOUNDARY <dispatch_id> <boundary_sha256>`. Then follow [attempt handling](#attempts-and-writer-routing). |
+| Before mutation | Run the ordinary dispatch preflight. Open the tester stage for an ordinary dispatch; keep the existing cycle for a held-claim replacement. Run `core-prepare` with `{dispatch,allowed_paths}`. Retain baseline and preflight and put their pointers in the boundary. Without a held claim, submit `arm` with dispatch, allowed_paths, baseline, preflight and boundary. With one, go directly to replacement `claim`. |
+| Before reviewer | Run `core-review-prepare` with the dispatch pointer. Retain readiness and a boundary containing its pointer. Without a held claim, submit `review-arm` with dispatch, readiness and boundary. With one, go directly to same-work replacement `claim`. |
+| Dispatch | Submit `claim` with `{boundary,claim}` pointers. Normally prepare, arm and claim once. For a held claim with a missing or bad return, prepare the same work under a new dispatch ID and claim directly, without another arm. Only the fresh claimant issues one native main task, with the exact line `KNOWLEDGE_CORE_BOUNDARY <dispatch_id> <boundary_sha256>`. Then follow [attempt handling](#attempts-and-writer-routing). |
 | After return | Normally reconcile the snapshot (integrate), publish the ordinary artifact slots, close the tester stage where applicable and submit [`finalize-return`](#core-return-finalization). A completed review also needs its [stored report](#review-report-persistence). |
 | Completion | In CODE_REVIEW run `core-complete` and retain its receipt. Check applicable advisor obligations. Publish COMPLETED with `transition-publish` and the completion pointer. Then validate the persisted state and run [`core-history`](#retained-history-verification). |
 
@@ -446,7 +447,7 @@ A dispatch uses one attempt for one occurrence of one work.
 
 - **Work.** `work_id = (workflow, role, phase, unit_id|default, generation)` is immutable and issued by approval. Each implementation unit and each PRE unit is one work. A phase without units has one default work per role and phase. `generation` increases only when a new approval declares genuinely new work for the same key with `new_generation: true`. A changed intent digest alone does not increase it.
 - **Occurrence.** `occurrence_id = (work_id, ordinal)`. The ordinal increases monotonically per work. An occurrence has at most one effective head, that is, one current accepted result.
-- **Spent attempts.** Count every attempt of the work that is open, terminal or interrupted. An attempt with an evidenced no-start does not count.
+- **Spent attempts.** Count every claimed attempt, including one replaced as `not_delivered`. An evidenced synchronous veto (`not_started`) does not count and permits an unchanged retry without a changed prompt or `reason_ref`.
 - **Budget.** Each work has five attempts (`slot_attempts`), plus one for each user grant for that `work_id`. There is no aggregate limit per root, workflow or category.
 - **No reset.** Only different work with a new approval starts with a fresh budget. Rewording, a new occurrence, cycle, dispatch ID, intent or schedule, or missing metrics never resets it.
 
@@ -454,17 +455,17 @@ Admit an occurrence only when all of this holds:
 
 1. The spent attempts are below the budget.
 2. The work has no effective head.
-3. The nearest predecessor attempt, if any, is retired.
+3. The nearest predecessor attempt, if any, is retired, or the same-work replacement claim retires it atomically.
 4. The workflow has no pending Git effect requiring reconciliation.
 5. No integration debt blocks the work.
 
-Prepare, claim and historical replay also check the retry predecessor and the effective schedule. Claim rechecks the armed slot and entry, approval, attempt identity, unused dispatch ID and staging reservation before any spawn. If admission refuses, or the work already has an attempt, that is an [exception](#when-to-read-the-recovery-contract).
+Prepare, claim and historical replay also check the retry predecessor and effective schedule. Claim rechecks slot, entry, approval, attempt identity, unused dispatch ID and staging reservation before any spawn. For [same-work replacement](./RUNTIME_RECOVERY_CORRECTION.md#shared-retirement), read-only prepare computes `prior` as if the held attempt had closed without delivery and refuses a different slot. Claim checks the same slot, phase, role, intent, unit, scope and tester cycle. A refused claim preserves the held claim, boundary and attempt; the host may record the refusal. If admission refuses, or the work already has an attempt, that is an [exception](#when-to-read-the-recovery-contract).
 
 #### Claim and lifecycle evidence
 
-- The claim evidence is `knowledge-core-dispatch-claim/v1` with `workflow_id`, the boundary pointer, `dispatch_id` and `intent_digest`. A committed claim records the workflow, logical slot, dispatch, unique attempt, operation, boundary, phase, role, approval, allowed paths, baseline, host PID and start, and the workspace where one applies. It is a reservation, not delivery. Exactly one native task and role must match it, and the host adapter consumes the reservation once, before the subagent spawns. The adapter publishes `admitted` or a synchronous `vetoed` through its private `native-event` method; you never publish either. An occupied dispatch slot blocks another claim in that workflow.
-- Never dispatch or transition over unresolved work. Never redispatch to resolve a doubt.
-- Only the matching native chain certifies a return: admitted, started and terminal, bound to the original workflow, attempt, call ID, index and role, with the actual child ID and session. Retain the SHA-256 of the child session path as evidence. A missing or substituted chain cannot certify a return. Late callbacks stay on the original attempt.
+- The claim evidence is `knowledge-core-dispatch-claim/v1` with `workflow_id`, the boundary pointer, `dispatch_id` and `intent_digest`. A committed claim records workflow, slot, dispatch, unique attempt, operation, boundary, phase, role, approval, allowed paths, baseline, host PID/start and any workspace. It is a reservation, not delivery. Exactly one native task and role must match it. The adapter consumes the fresh reservation once before spawn and privately publishes `admitted` or a synchronous `vetoed`; main never publishes either. A held claim permits only same-work replacement. A replaced or wrong reservation cannot launch.
+- Never transition over unresolved work. A missing or bad return permits [same-work replacement](./RUNTIME_RECOVERY_CORRECTION.md#shared-retirement), not reuse of the old dispatch or reservation.
+- Only the matching native chain certifies a return: admitted, started and terminal, bound to the original workflow, attempt, call ID, index and role, with the actual child ID and session. Retain the SHA-256 of the child session path as evidence. A missing or substituted chain cannot certify a return. Match callbacks to the original attempt and claim, never the slot. Start, terminal and handback callbacks of a replaced attempt return `{"late": true}` without writing state, snapshot, markers, `late_events` or evidence files.
 - A positive synchronous veto proves nonexecution only when it is bound to the same workflow, attempt, call ID, index and role. A veto of another item never retires this attempt.
 - Silence, a later external denial or an interrupted publication is uncertainty, never a no-start.
 - Core write and preliminary checks run before advisor discovery. Commit core admission once per independently permitted route. An unsafe advisor association is skipped; it neither vetoes nor replaces pending evidence. The inventory reloads current bytes after admission. A failed inventory save changes neither the native nor the core lifecycle.
@@ -479,14 +480,22 @@ Prepare, claim and historical replay also check the retry predecessor and the ef
 
 #### Two closures for launched work
 
+For a missing or bad return, main need not wait for either closure below. Run `core-prepare` or `core-review-prepare` for the same work with a new dispatch ID, retain its boundary and claim record, then submit `claim` with `{boundary,claim}` directly. Without a held claim, use normal arm then claim.
+
+Replacement uses one state CAS, one operation, one fresh reservation and `publication_seq + 1` to close the old attempt and claim the new one. The old resolution has outcome and delivery `not_delivered`, with no return, acceptance or delivery receipt. An unintegrated attempt becomes `rejected` without importing its snapshot. An integrated attempt stays `integrated` with its Git receipt, OID and bytes. It creates no failure, debt, pending work, pass or unit closure. Real integrated failure and withdrawal of an accepted delivery still create debt.
+
+The replacement starts at current HEAD with a fresh baseline and its own workspace. Under the lock remove only parent and delegated markers whose recorded identity matches the replaced attempt. Its own live markers do not block prepare or claim. Keep other markers and the old workspace. The old child may still run; inspect its workspace and `git diff`. Reconcile pending snapshot, plan or revert Git CAS first; never guess an outcome.
+
+The existing closures remain available when no immediate replacement is wanted:
+
 1. A native terminal **and** a reconciled delta. Non-workspace attempts record `no_delta`.
    - A writer's terminal freezes a commit, even without changes. Submit `reconcile-snapshot` with `{attempt_id,oid,expected_old_oid,decision:"integrate"|"reject"}` for that snapshot and base. No host exit is required.
    - The whole frozen diff is validated against current scope, role and path kinds. An unsafe or out-of-scope delta refuses as a whole. Only the checked OID is integrated, by CAS on the target ref. Later workspace edits cannot enter.
    - A moved ref, dirty or untracked target paths that intersect the allowed paths or the delta, or changed approved plan bytes require a recheck. Preserve unrelated staged, unstaged and untracked work. Target dirtiness follows normal Git conversion rules, so a clean CRLF checkout of an LF blob is not drift. Host-managed worktrees preserve exact bytes across CRLF settings and Git filters; never normalize approved hashes.
    - Drift or refusal leaves the work open. An explicit rejection retires it without delivery.
-   - Integration retires the workspace but does not accept the return. Until valid finalization settles the snapshot as `delivered`, it is waiting debt: it blocks only actions that need a clean baseline, that is a forward transition or completion.
+   - Integration retires the workspace but does not accept the return. While finalization is pending, it is waiting debt and blocks forward transition or completion. Same-work replacement or optional terminal `non-delivery` closes that wait without new debt. A real integrated failure still opens debt.
    - If the callback was lost, `inspect` shows the retained snapshot or an exact `recovery` payload. Follow [snapshot and marker repair](./RUNTIME_RECOVERY_CORRECTION.md#snapshot-and-marker-repair).
-2. Without a terminal, only a committed [interrupted operation](./RUNTIME_RECOVERY_CORRECTION.md#interrupted-work-and-retained-evidence) retires uncertain execution. It preserves workspace and evidence without delivery or integration.
+2. Without a terminal, a committed [interrupted operation](./RUNTIME_RECOVERY_CORRECTION.md#interrupted-work-and-retained-evidence) remains an optional closure without immediate replacement. It preserves workspace and evidence without delivery or integration.
 
 A spawn with a positive veto [bound to this attempt](#claim-and-lifecycle-evidence) is nonexecution, not a third closure for launched work.
 
@@ -681,8 +690,8 @@ These are declarations of the owners, not another trace matrix to edit.
 
 **F03 release evidence is historical.** Its operator procedures and certification claims do not apply to new workflows. Do not provision recovery credentials or operate on old records. Use the workflow ID and the original attempt.
 
-- Preserve the exact lifecycle, stage snapshots, ordinary decisions, approval, blocker and completion evidence. Before recovery follow the [interruption procedure](./RUNTIME_RECOVERY_CORRECTION.md#interrupted-work-and-retained-evidence).
-- A missing event, a timeout or an absent marker is neither a terminal nor proof of nonexecution. A completed child without a return needs reconciliation, never an invented delivery or interruption.
+- Preserve exact lifecycle, snapshots, decisions, approval, blocker and completion evidence. Missing or bad returns use [same-work replacement](./RUNTIME_RECOVERY_CORRECTION.md#shared-retirement); the [interruption procedure](./RUNTIME_RECOVERY_CORRECTION.md#interrupted-work-and-retained-evidence) remains optional for closure without an immediate replacement.
+- A missing event, timeout or absent marker is neither a terminal nor proof of nonexecution. A completed child without a return may be replaced or closed by terminal non-delivery, never an invented delivery or interruption.
 - A genuine recovery resolution on a legal BLOCKED edge must be the latest exact one, with the original resume target and decision evidence.
 - Keep retry accounting. Recovery implies neither success nor transition permission.
 

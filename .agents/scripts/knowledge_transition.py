@@ -68,7 +68,7 @@ def current_return(root, state, event, *, advisor_route=False):
     if (boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"], **slot_arguments(boundary))
             or boundary["state"] != state["current_state"]
             or boundary["intent_digest"] != k["intent"]["sha256"]
-            or resolution["outcome"] in ("not_started","interrupted") or resolution.get("return_disposition")=="rejected"
+            or resolution["outcome"] in ("not_started","interrupted","not_delivered") or resolution.get("return_disposition")=="rejected"
             or not current_delivery(root, state, records)):
         reject("Latest resolution does not belong to current stage slot")
     from knowledge_result_lineage import committed_pointer, committed_payload
@@ -438,7 +438,7 @@ def proposal(root, state, request, *, audit=None):
             if rejected:
                 verify_blocked_route(source,event,target,state["execution"].get("blocker"))
             from knowledge_execution_units import slot_arguments
-            if ((not rejected and resolution["outcome"] not in ("not_started","interrupted")) or b["state"]!=source
+            if ((not rejected and resolution["outcome"] not in ("not_started","interrupted","not_delivered")) or b["state"]!=source
                     or b["intent_digest"]!=k["intent"]["sha256"] or b["slot_id"]!=logical_slot(state,k["intent"]["sha256"],**slot_arguments(b))
                     or state["execution"].get("blocker",{}).get("resume_target")!=source):
                 reject("Recovery BLOCKED decision differs from original logical slot or blocker")

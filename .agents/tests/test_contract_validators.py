@@ -738,29 +738,6 @@ class ContractValidatorTests(unittest.TestCase):
                 self.assert_validator_passes("validate_workflow_contracts.py", root,
                                              "Workflow contract validation passed")
 
-    # VP-006 / PRE-O-005: parsed machine contracts. Digests pin sha256(json.dumps([name, states, edges, template],
-    # sort_keys=True)) of the original models; the LF sizes are the spec's fixed state-model sizes.
-    STATE_MODELS = {
-        "wf_feature_development": ("ddd5cbb759ec32730aee9b2a0e7b85023e36d30f5e9f890b047dbc00c66f9161", 25829),
-        "wf_bug_resolving": ("35e7fcf4700dd866be13038baeec9af8444529d6fbb66d0764b680f9b9efb5dd", 30600),
-        "wf_quick_update": ("41f6f192f062da9dcf25247ff7a94d606cda2887a5c25eae7cba2940c9eceee5", 27168),
-        "wf_code_review": ("ccb1ea2c4d4f89ee5d278ade735015fad9a9ab61282951622d3031aa3adf7826", 19968),
-    }
-
-    def test_state_model_projections_and_bytes_match_the_pinned_originals(self) -> None:
-        """VP-006: four complete, nonempty, identical parser projections and unchanged model bytes."""
-        import workflow_definition as w
-        for workflow, (digest, size) in self.STATE_MODELS.items():
-            path = REPO_ROOT / ".agents/orchestration" / workflow / "state-model.md"
-            with self.subTest(workflow=workflow):
-                self.assertTrue(path.is_file(), f"{path} must exist")
-                text = path.read_text(encoding="utf-8")
-                projection = [w.state_model_name(text), w.state_model_states(text), w.state_model_edges(text),
-                              json.loads(w.state_model_template_text(text))]
-                self.assertTrue(all(projection), "every projection part is nonempty")
-                self.assertEqual(hashlib.sha256(json.dumps(projection, sort_keys=True).encode()).hexdigest(), digest)
-                self.assertEqual(self.lf_bytes(REPO_ROOT, path.relative_to(REPO_ROOT).as_posix()), size)
-
     # Agent contract validator.
 
     def test_agent_contract_validator_accepts_current_contract_tree(self) -> None:

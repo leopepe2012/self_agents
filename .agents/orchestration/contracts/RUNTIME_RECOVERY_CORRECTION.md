@@ -2,7 +2,7 @@
 
 **Loading condition:** Before acting on an interruption; no-start; partial mutation or partial recovery (not an accepted first unit that waits for the second); uncertain or abandoned claim (not one that is executing normally); attempt exhaustion or grant; further attempt for a work that already has one; request for or interpretation of the partial-unit frontier diagnostic `knowledge-partial-unit-frontier/v1` (not ordinary progress between accepted units); actual admission refusal; operational `BLOCKED`; launched attempt without acceptable delivery; lost terminal callback or recovery from a retained terminal snapshot; open integration debt (not the ordinary waiting debt between integration and valid finalization); any route that withdraws an existing accepted head, including `production_failure` and `findings_found` (see the [route table](#effective-work)) but not a first forward transition that has no earlier head, before the route is published; successor correction; recording of the user's stop intent; cancellation; stop fence; recovery-lease check; damaged ref; marker repair; quarantine; ambiguous publication or one that stays pending after a crash; confirmed post-commit failure; lost finalization acknowledgment; investigation of an abnormal status or history; replay of a pre-cutover record; more than one declared PRE unit; stale, skipped or failed PRE unit; PRE revision; PRE debt migration; POST repair, also of an unstaged shared path; or post-unit remediation reapproval.
 
-Orchestrator only. Apply with [RUNTIME](./RUNTIME_CONTRACT.md), which owns every rule of an ordinary successful delivery. Never infer cessation or retry automatically. No correction or maintenance action launches work, accepts an unevidenced delivery or skips PRE, TESTING or review.
+Orchestrator only. Apply with [RUNTIME](./RUNTIME_CONTRACT.md), which owns every rule of an ordinary successful delivery. Never infer cessation. A missing or bad return permits the same-work replacement below, not an automatic replay of a launch. No correction or maintenance action launches work, accepts an unevidenced delivery or skips PRE, TESTING or review.
 
 ## Attempt state and work identity
 
@@ -63,35 +63,45 @@ With explicit execution units, `production_failure` → IMPLEMENTATION requires 
 
 RUNTIME owns the ordinary [accounting and admission](./RUNTIME_CONTRACT.md#attempt-accounting-and-admission): which attempts count, the budget and the admission conditions. This section covers the exceptions.
 
-- After an evidenced `not_started`, never auto-retry that work. Admit it again only on a changed relevant input (role, scope, prompt digest, baseline), on recorded evidence that the cause was handled (a decision with `reason_ref`), or on a user decision. No new intent or work is needed.
+- An evidenced `not_started` is a genuine synchronous veto and costs no attempt. An unchanged retry is admitted without a changed prompt, `reason_ref`, new intent or user decision, subject to the normal approval, schedule and reservation checks.
 - Exhaustion reports only `slot_attempts_exhausted`. The exits are a grant, cancellation, or a successor when a head or receipt exists.
 - A grant needs every attempt of the `work_id` retired and binds `work_id`, `user_decision_ref` and `operation_id`. Replay adds nothing, and a grant never legitimizes over-budget history.
 
 ### Shared retirement
 
-`interrupted` and `not_delivered` share one retirement: identify the exact attempt, claim and boundary; record the resolution; retire claim, boundary and `expected_review`; forbid delivery; replay cleanup by hash and by attempt.
+For a missing, invalid or unacceptable return while an attempt holds the claim, main runs `core-prepare` or `core-review-prepare` for the same work with a new dispatch ID. Store the new boundary and its `knowledge-core-dispatch-claim/v1` record. Submit `claim` with exactly `{boundary,claim}` directly. No arm, terminal, non-delivery or recovery command is required. Without a held claim, use normal arm then claim.
 
-| Path | Condition | Caller | Specific effect |
-|---|---|---|---|
-| `interrupted` | No terminal; [interruption procedure](#interrupted-work-and-retained-evidence) passed | Orchestrator | Retires as non-delivery |
-| `non-delivery` | `terminal` or interruption passed; return missing, invalid or unacceptable | Orchestrator | An unintegrated snapshot becomes `git=rejected`. An integrated snapshot keeps `git=integrated` and opens debt. No Git effect. |
+Same work means the same slot, phase, role, intent, unit, scope and tester cycle. Prepare is read-only. It refuses a different slot while a claim is held and computes `prior` as if the old attempt had closed without delivery. Claim checks the full same-work rule. A refused claim leaves the old claim, boundary and attempt intact; the host may record the refusal.
 
-A `terminal` attempt with a valid return and a reconciled snapshot is an ordinary delivery and goes through RUNTIME [finalization](./RUNTIME_CONTRACT.md#core-return-finalization).
+One state CAS closes the old attempt and claims the new one: one operation, one fresh reservation and `publication_seq + 1`. The old boundary-history resolution has outcome `not_delivered` and delivery `not_delivered`, with no return, acceptance or delivery receipt. An unintegrated attempt becomes `rejected`; its snapshot is not imported. An integrated attempt stays `integrated` with its Git receipt, OID and bytes. The new attempt starts at current HEAD with a fresh baseline and its own workspace. It still needs real compile, test and review evidence; retained code is no pass and closes no unit.
+
+Under the state lock remove only parent and delegated markers whose recorded identity matches the replaced attempt. Other markers stay; never delete the workspace. The held attempt's own live markers do not block its replacement. The old child may still run, so inspect its workspace and `git diff`. Start, terminal and handback callbacks matched to that original attempt and claim return `{"late": true}` and write nothing: no state, snapshot, markers, `late_events` or evidence files. Never redirect them by slot. Admission with a replaced or wrong reservation still refuses.
+
+| Path | Condition | Specific effect |
+|---|---|---|
+| Replacement `claim` | Held claim, same work, new dispatch ID | Closes the old attempt and claims the new one atomically, without delivery |
+| `non-delivery` | Terminal attempt; return missing, invalid or unacceptable | Optional closure without an immediate rerun; same `not_delivered` outcome and Git rules as replacement |
+| `interrupted` | No terminal; [interruption procedure](#interrupted-work-and-retained-evidence) passed | Retires without delivery, without an immediate replacement |
+
+A replaced claimed attempt still consumes its attempt. Only a genuine `not_started` veto is exempt. Limits, grants, approvals, schedules and real integration debt remain in force. Reconcile any pending `reconcile-snapshot`, plan or revert Git CAS first; never guess its outcome.
+
+A terminal attempt with a valid return and a reconciled snapshot is an ordinary delivery and goes through RUNTIME [finalization](./RUNTIME_CONTRACT.md#core-return-finalization).
 
 ### Integration debt and remediation
 
-- Debt is a Git effect without an effective settlement. Every effective receipt (not `reverted` or `kept_as_is`) needs exactly one settlement:
+- Open integration debt comes from a real integrated failure or withdrawal of an accepted delivery. Missing or bad returns closed as `not_delivered` are neither failure, debt nor pending work. Their retained Git receipts need no delivery settlement and never prove success.
+- Every effective debt receipt (not `reverted` or `kept_as_is`) needs exactly one settlement:
   - `delivered`: that attempt's delivery is accepted and effective;
   - `remediated`: an accepted remediation bound by `debt_ref`;
   - `reverted` or `kept_as_is`; or
   - `empty`: a replay-verifiable equal snapshot and equal before/after tree OIDs.
-- Invalidating a settling delivery reopens the debt. An integrated snapshot that still awaits valid finalization is waiting debt under RUNTIME, not open debt.
+- Invalidating a settling delivery reopens the debt. An active integrated snapshot that still awaits finalization is waiting debt under RUNTIME, not open debt. Replacement or terminal non-delivery ends that wait without creating debt.
 - Open debt (`integrated_debt`) blocks forward transition, completion, admission of later work and ordinary admission of the same `work_id`.
 - Debts of one `work_id` form a lineage. Debts of another lineage are never bypassed.
 - Remediation is a special occurrence of the same `work_id`. It inherits the budget, the role and the path kind. The role follows the receipt: PRE ⇒ tester, implementation ⇒ implementer; a mixed receipt is invalid.
 - Its authority scope is the union of the checked paths of its `debt_ref` receipts in one lineage, not the full unit scope.
 - It dispatches only in the original work's phase (rewind first). It needs a user decision, and a fresh approval when the original is stale. It keeps lifecycle, fence, PRE, TESTING and review.
-- Only one remediation may be open per lineage. A failed remediation leaves the debt open, and the next needs another user decision. A remediation that integrates and is not delivered joins the same lineage.
+- Only one remediation may be open per lineage. A failed remediation leaves the debt open, and the next needs another user decision. A real integrated remediation failure joins the same lineage. Missing delivery adds no debt and does not settle existing debt.
 
 ### Effective projection
 
@@ -335,9 +345,10 @@ From any actual main, `inspect(workflow_id)` and look up the original `operation
 
 Inspection, planning and read-only reconciliation remain possible while an attempt is unresolved. A missing reply, missing event or restarted UI says nothing about whether a launch ran.
 
-- **Terminal recorded:** follow [snapshot reconciliation](./RUNTIME_CONTRACT.md#attempts-and-writer-routing) even if the host is alive. An open terminal writer cannot be interrupted. A rejected snapshot is not a delivered result. A valid return needs its original evidence and [finalization checks](./RUNTIME_CONTRACT.md#core-return-finalization); existing evidence alone grants no acceptance. An unacceptable return retires through `non-delivery`.
+- **Missing or bad return:** use [same-work replacement](#shared-retirement), even without a terminal or while the old host lives. Terminal `non-delivery` is optional when no immediate rerun is wanted.
+- **Terminal recorded with a usable return:** follow [snapshot reconciliation](./RUNTIME_CONTRACT.md#attempts-and-writer-routing) even if the host is alive. An open terminal writer cannot be interrupted. A rejected snapshot is not a delivered result. A valid return needs its original evidence and [finalization checks](./RUNTIME_CONTRACT.md#core-return-finalization); existing evidence alone grants no acceptance.
 - **Positive pre-start veto:** only the exact durable synchronous veto from the cooperating guard proves that a claimed invocation did not start. Use `core-no-start` to propose the diagnostic and then the resolution. Retain both and submit `no-start` where eligible. Neither external denial nor silence qualifies.
-- **Open, no terminal or veto:** only the explicit `interrupted` CAS below can retire uncertain execution. Do not fabricate a diagnostic, result, acceptance, veto or terminal. An unclaimed arm is not an attempt.
+- **Open, no terminal or veto:** same-work replacement needs no interruption. To retire without an immediate replacement, the explicit `interrupted` procedure below remains available. Do not fabricate a diagnostic, result, acceptance, veto or terminal. An unclaimed arm is not an attempt.
 
 ### Host liveness and one-way descendant scan
 
@@ -361,9 +372,9 @@ Different or unverifiable domains (for example WSL and Windows sharing a checkou
    - The host checks the current list when it records the decision and again under publication exclusion. On `descendants_detected` inspect the changed matches and obtain a new decision with a fresh revision and ID. Consent is not cessation evidence.
 4. **Verify** the committed outcome, not merely a prompt or proposal. The host retains the probe, any decision, original evidence and marker identities. It retires only this attempt and claim as non-delivery and preserves the worktree and delta for inspection. This leaves no writer-path protection.
    - It brings no integration, ordinary success, no-start, refund, stage transition or automatic retry. No stage, scope or retry permission is implied.
-   - Late callbacks remain evidence on that original attempt. If a terminal won the race, reconcile normally.
+   - Late callbacks stay attributed to that original attempt. After replacement they return `{"late": true}` without any write. If a terminal won the interruption race, inspect the original outcome.
    - If cleanup was interrupted, inspect `interruption_cleanup_pending`. Exact replay or replacement admission can finish matching retirement. Changed markers stay held.
-5. **Replace.** A replacement is a new attempt in the same occurrence and needs ordinary [admission](./RUNTIME_CONTRACT.md#attempt-accounting-and-admission). It requires remaining budget, approval, an effective schedule, no durable stop fence, no pending Git effect requiring reconciliation and no blocking integration debt. Arm and claim it with a new dispatch, attempt and workspace; never reuse a reservation. After valid replacement delivery the retired attempt is not outstanding. All independent transition and review gates still apply.
+5. **Run again.** After interruption has cleared the claim, prepare, arm and claim a new dispatch, attempt and workspace under ordinary [admission](./RUNTIME_CONTRACT.md#attempt-accounting-and-admission). Never reuse a reservation. With a claim still held, use [direct replacement](#shared-retirement) instead. Remaining budget, approval, schedule, stop controls, pending Git reconciliation and real integration debt still apply. All independent transition and review gates remain.
 
 ### Snapshot and marker repair
 

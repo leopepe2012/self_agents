@@ -155,11 +155,6 @@ def _admission_code(boundary, prior, *, historical):
     return None
 
 
-def _reasoned(boundary, reason_ref):
-    """Single seam: a retry that carries a new decision `reason_ref` (design 4.2, pre-start)."""
-    return {**boundary, "reason_ref": reason_ref}
-
-
 def assert_a_slot_ceiling(case):
     """PRE-O-012 / VP-004 (REQ-002): one work admits attempts one to five, the sixth is refused.
 
@@ -295,7 +290,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         assert_a_slot_ceiling(self)
 
     def test_p2_v004_work_budget_no_start_economics_and_generation(self):
-        """PRE-O-012 / VP-004 (REQ-002): proven no-start is free but cannot be repeated unchanged."""
+        """PRE-O-012 / VP-004 (REQ-002): a genuine veto is free and the ceiling stays at five."""
         core = _knowledge_core
         assert_a_slot_ceiling(self)
         intent = "a" * 64
@@ -306,34 +301,22 @@ class CandidateIntegrationTests(unittest.TestCase):
                                             "generation": generation, "new_generation": new_generation}]}}
         g1, g2 = work_state(1), work_state(2, True)
         work = core.logical_slot(g1, intent, execution_unit_id="TASK-001", role="implementer")
-        def boundary(n, slot=work, prompt="prompt-a.json", intent_digest=intent, did=None):
-            return {"dispatch_id": did or f"impl-{n:02d}-{prompt}", "state": "IMPLEMENTATION", "role": "implementer",
+        def boundary(n, slot=work, intent_digest=intent, did=None):
+            return {"dispatch_id": did or f"impl-{n:02d}", "state": "IMPLEMENTATION", "role": "implementer",
                     "intent_digest": intent_digest, "execution_unit_id": "TASK-001", "slot_id": slot,
-                    "attempt": n, "dispatch": prompt, "allowed_paths": ["src/a.py"]}
+                    "attempt": n, "dispatch": "prompt-a.json", "allowed_paths": ["src/a.py"]}
         failed = {"outcome": "failed"}
         four_failed = [(boundary(n), failed) for n in range(1, 5)]
         vetoed = (boundary(5), {"outcome": "not_started", "diagnostic": "veto-diagnostic.json"})
         after_veto = four_failed + [vetoed]
-        changed = boundary(5, prompt="prompt-b.json")
+        retry = boundary(5, did="impl-05-retry")
         for historical in (False, True):
             with self.subTest(no_start_historical=historical):
-                unchanged = _admission_code(boundary(5, did="impl-05-auto-retry"), after_veto, historical=historical)
-                self.assertIsNotNone(unchanged, "the same automatic retry after a proven no-start must be refused")
-                self.assertNotEqual(unchanged, "slot_attempts_exhausted",
-                                    "a proven no-start must not spend one of the five attempts")
-                self.assertIsNone(_admission_code(changed, after_veto, historical=historical),
-                                  "a changed prompt must admit the fifth turn after a free no-start")
-                for label, altered in (
-                        ("scope", {**boundary(5, did="impl-05-scope"), "allowed_paths": ["src/other.py"]}),
-                        ("baseline", {**boundary(5, did="impl-05-base"), "baseline": {"ref": "baseline-b.json"}}),
-                        ("reason_ref", _reasoned(boundary(5, did="impl-05-reason"),
-                                                 {"ref": "reason-handled.md", "sha256": "e" * 64}))):
-                    self.assertIsNone(_admission_code(altered, after_veto, historical=historical),
-                                      f"a changed {label} must admit the retry after a free no-start")
+                self.assertIsNone(_admission_code(retry, after_veto, historical=historical),
+                                  "a genuine veto must not spend one of the five attempts")
                 self.assertEqual(
-                    _admission_code(boundary(6, prompt="prompt-c.json"), after_veto + [(changed, failed)],
-                                    historical=historical),
-                    "slot_attempts_exhausted", "the no-start must not add a sixth turn either")
+                    _admission_code(boundary(6), after_veto + [(retry, failed)], historical=historical),
+                    "slot_attempts_exhausted", "the veto must not add a sixth turn either")
         # Intent revision keeps the work and its spend; only a new approved generation resets.
         self.assertEqual(work, core.logical_slot(g1, "b" * 64, execution_unit_id="TASK-001", role="implementer"))
         fresh = core.logical_slot(g2, intent, execution_unit_id="TASK-001", role="implementer")
@@ -1329,7 +1312,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                                     publish_update(root,state_ref,before["sha256"],"arm",other)
                                 with self.assertRaisesRegex(CheckError,"Cannot arm another unresolved boundary"):
                                     publish_update(root,state_ref,armed["state_sha256"],"arm",other)
-                            with self.assertRaisesRegex(CheckError,"Outstanding boundary or dispatch claim"):
+                            with self.assertRaisesRegex(CheckError,"Outstanding boundary"):
                                 prepare(root,armed_state,other)
                             self.assertEqual((root/state_ref).read_bytes(),armed_bytes)
                             self.assertEqual(armed_state["execution"]["project_knowledge"]["outstanding_boundary"],r["boundary"])
@@ -1369,8 +1352,14 @@ class CandidateIntegrationTests(unittest.TestCase):
                                     publish_update(root,state_ref,claimed["state_sha256"],"claim",
                                                    {"boundary":r["boundary"],"claim":claim})
                                 self.assertEqual((root/state_ref).read_bytes(),claimed_bytes)
-                        with self.assertRaises(CheckError):
-                            prepare(root,persisted,unit_request("TASK-002","parallel-forbidden",[second_source]))
+                        # The held unit's own work may be replaced, so probe the other unit.
+                        other_work=("TASK-001",[source]) if uid=="TASK-002" else ("TASK-002",second_scope)
+                        with self.assertRaises(CheckError) as busy:
+                            prepare(root,persisted,unit_request(other_work[0],"parallel-forbidden",other_work[1]))
+                        # Otherwise a dependency (dependent TASK-002) or repair order (staged TASK-001) refuses first.
+                        # Without host attempts the claim has no attempt record, so prepare refuses earlier.
+                        if host_attempts and (independent_units or (uid=="TASK-002" and not staged_repair)):
+                            self.assertEqual(busy.exception.code,"slot_busy",str(busy.exception))
                         changed=list(scope) if mutate else []
                         if staged_repair and not success:
                             # Failed original writer may mutate production but
@@ -2015,14 +2004,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                             persisted["execution"]["project_knowledge"]["results"]], [pre_did])
                         retry=copy.deepcopy(dispatch);retry["dispatch_id"]="impl-retry"
                         retry_ref=save(folder+"retry-dispatch.json",retry)
-                        # Design 4.2 (M21): a proven no-start costs zero and keeps the ordinal; an
-                        # unchanged retry is refused until it carries a new decision reason_ref.
-                        with self.assertRaises(CheckError) as unchanged:
-                            prepare(root,persisted,{"dispatch":retry_ref,"allowed_paths":[source]})
-                        self.assertEqual(unchanged.exception.code,"prestart_retry_unchanged")
-                        reason=save(folder+"veto-reason-handled.json",{"decision":"veto cause handled"})
-                        self.assertEqual(prepare(root,persisted,{"dispatch":retry_ref,"allowed_paths":[source],
-                                                                 "reason_ref":reason})["boundary"]["attempt"],1)
+                        # A genuine veto costs zero and keeps the ordinal.
+                        self.assertEqual(prepare(root,persisted,{"dispatch":retry_ref,
+                                                                 "allowed_paths":[source]})["boundary"]["attempt"],1)
                         cancel_terminal(resolution)
                         remove_git_dir(root/".git")
                         self.assertEqual(historical(root,persisted)["resolution_count"],2)
@@ -4236,12 +4220,10 @@ class CandidateIntegrationTests(unittest.TestCase):
                         before=save(state_ref,persisted)
                         publish_update(root,state_ref,before["sha256"],"no-start",{"diagnostic":d,"resolution":r})
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                        def attempt_of(dispatch_id,reason_ref=None):
+                        def attempt_of(dispatch_id):
                             copy_dispatch=copy.deepcopy(dispatch);copy_dispatch["dispatch_id"]=dispatch_id
                             retry_request={"dispatch":save(folder+dispatch_id+"-dispatch.json",copy_dispatch),
                                            "allowed_paths":request["allowed_paths"]}
-                            if reason_ref is not None:
-                                retry_request["reason_ref"]=reason_ref
                             return prepare(root,persisted,retry_request)["boundary"]
                         if schedule_retry=="writer":
                             # VP-013: W resolved unsuccessfully; a W retry and an earlier dispatch after W are refused.
@@ -4250,16 +4232,12 @@ class CandidateIntegrationTests(unittest.TestCase):
                             with self.assertRaisesRegex(CheckError,"Earlier dispatch after writer deadline"):
                                 attempt_of("pre_implement_testing-1-2")
                             return
-                        # Design 4.2 (M21): the proven no-start keeps ordinal 1; an unchanged retry is refused.
-                        with self.assertRaises(CheckError) as unchanged:
-                            attempt_of("pre_implement_testing-1-2")
-                        self.assertEqual(unchanged.exception.code,"prestart_retry_unchanged")
-                        reason=save(prefix+"veto-reason-handled.json",{"decision":"veto cause handled"})
-                        reserved=attempt_of("pre_implement_testing-1-2",reason)
+                        # A genuine veto keeps ordinal 1 for the reserved retry.
+                        reserved=attempt_of("pre_implement_testing-1-2")
                         self.assertEqual(reserved["attempt"],1)
                         self.assertNotIn("retry_reservation",reserved)
                         with self.assertRaisesRegex(CheckError,"Scheduled retry requires reserved earlier ID or explicit reapproval|has no reservation; reserve PRE retries"):
-                            attempt_of("pre_implement_testing-unreserved-retry",reason)
+                            attempt_of("pre_implement_testing-unreserved-retry")
                         return
                     if recovery_cancel and stage=="IMPLEMENTATION":
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
@@ -6405,7 +6383,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                 self.assertEqual(boundary["attempt"], 2)
                 def judge(state):
                     check_retry_predecessor(state["execution"]["project_knowledge"], boundary, prior,
-                        historical=True, prestart=False, budget=False,
+                        historical=True, budget=False,
                         reopened=lambda: reopened_work(run.root, state, boundary, records[:index], prior,
                                                        historical=True))
                 judge(run.state)
@@ -7238,7 +7216,7 @@ class CandidateIntegrationTests(unittest.TestCase):
             boundary = records[current][0]
         def judge(value, candidate=boundary):
             check_retry_predecessor(value["execution"]["project_knowledge"], candidate, prior,
-                historical=True, prestart=False, budget=False,
+                historical=True, budget=False,
                 reopened=lambda: reopened_work(root, value, candidate, records[:current], prior, historical=True))
         def altered(authorities, how=None):
             """`state` with each authority isolated in its own group, then one `how` applied to them."""
@@ -7266,7 +7244,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         with self.subTest(control="same intent before the log"):
             self.admitted("same-intent retry without publications", lambda: check_retry_predecessor(
                 {}, {**boundary, "intent_digest": prior[-1][0]["intent_digest"]}, prior,
-                historical=True, prestart=False, budget=False))
+                historical=True, budget=False))
             def position(groups, fact):
                 return next(i for i, g in enumerate(groups) if fact in g["facts"])
         frontier = publication_frontier(k, boundary["dispatch"])

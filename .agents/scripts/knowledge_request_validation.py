@@ -15,7 +15,7 @@ PUBLISH_OPERATIONS=(
 EXACT_OPERATIONS=frozenset(PUBLISH_OPERATIONS)|{"bootstrap-publish","ordinary-publish","transition-publish",
                                                 "reconcile-snapshot","cancel"}
 # Declared optional fields of those actions (keyed like `fields`); their shape is checked below.
-_OPTIONAL={"core-arm":{"reason_ref","debt_refs","consent"},"core-review-arm":{"reason_ref"},
+_OPTIONAL={"core-arm":{"debt_refs","consent"},
            "bind":{"revision_decision"},"transition-publish":{"completion"},"interrupted":{"consent"},
            "finalize-return":{"review_report"}}
 # Command (3), design §5.1: every correction kind shares one payload and one validation.
@@ -128,9 +128,6 @@ def validate_request(operation,request):
         reject("request_field_invalid","request","amendment only","remove_extra_schedule_fields")
     if operation=="activation-plan" and "verification_revision" in request:
         fields={**fields,"verification_revision":"EvidencePointer"}
-    # Optional decision that a proven no-start cause was handled (design 4.2, pre-start).
-    if aliases.get(operation,operation) in ("core-prepare","core-review-prepare","core-arm","core-review-arm") and "reason_ref" in request:
-        fields={**fields,"reason_ref":"EvidencePointer"}
     # Remediation (design §4.4): open debt receipts and the user's fresh decision, always together.
     if aliases.get(operation,operation)=="core-arm" and ("debt_refs" in request or "consent" in request):
         fields={**fields,"debt_refs":"receipt ID list","consent":"EvidencePointer"}

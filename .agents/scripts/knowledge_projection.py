@@ -454,9 +454,9 @@ def git_axis(attempt):
     return "retained" if attempt.get("snapshot") else None
 
 
-# Resolution outcome -> delivery axis. Every retirement without delivery resolves as "interrupted".
+# Resolution outcome -> delivery axis; interruption remains readable until its removal.
 _DELIVERY = {"accepted": "accepted", "failed": "failed", "not_started": "not_started",
-             "interrupted": "not_delivered"}
+             "interrupted": "not_delivered", "not_delivered": "not_delivered"}
 
 
 def delivery_axis(attempt, outcome=None):
@@ -494,19 +494,19 @@ def settled(attempt, effective=None):
 
 def open_debt(attempts, outcomes, effective=None):
     """Integration debt (design §4.4): an integrated Git effect without an effective settlement
-    whose delivery is no longer pending.
+    whose real failed or withdrawn accepted delivery remains unsettled.
 
-    Debt follows the effective state, not the retirement stamp: a not-delivered or failed
-    return is debt, and so is an accepted delivery that a successor withdrew, because its
-    `delivered` settlement then stops being effective. `integrated` while delivery is still
-    pending is a waiting return, not debt. Callers pass attempt records (or views of them)
+    Missing returns are neither debt nor pending. An accepted delivery that a successor
+    withdrew is debt because its `delivered` settlement stops being effective.
+    `integrated` while delivery is still pending is a waiting return, not debt.
+    Callers pass attempt records (or views of them)
     in claim order; `outcomes` maps a dispatch to its boundary resolution outcome
     (`resolution_outcomes`); `effective` as in `settled`.
     """
     return [{"code": "integrated_debt", "attempt_id": attempt["attempt_id"], "work": attempt["slot_id"]}
             for attempt in attempts
             if git_axis(attempt) == "integrated" and not settled(attempt, effective)
-            and delivery_axis(attempt, outcomes.get(attempt["dispatch_id"])) != "pending"]
+            and delivery_axis(attempt, outcomes.get(attempt["dispatch_id"])) in ("accepted", "failed")]
 
 
 def progress_blockers(attempts, outcomes, effective=None):

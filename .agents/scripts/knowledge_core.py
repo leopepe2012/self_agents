@@ -170,7 +170,7 @@ def _closed(root, workflow, k, *, historical=False):
         seen.add(boundary["dispatch_id"])
         if "retry_reservation" in boundary:
             reject("Retired retry reservation in boundary")
-        if entry.get("outcome") not in ("accepted", "failed", "not_started", "interrupted"):
+        if entry.get("outcome") not in ("accepted", "failed", "not_started", "interrupted", "not_delivered"):
             reject("Invalid boundary resolution outcome")
         # Retired profile result lineage (candidate, disposition, delivery revision,
         # infrastructure exemption) has no reader; fail closed instead of ignoring it.
@@ -208,6 +208,16 @@ def _closed(root, workflow, k, *, historical=False):
                     reject("Claimed no-start lacks exact native veto")
             elif entry.get("claim") is not None or entry.get("native_lifecycle") is not None:
                 reject("Unclaimed declaration cannot close a native claim")
+        elif entry["outcome"] == "not_delivered":
+            diagnostic = read(entry["diagnostic"])
+            expected = retirement({"workflow_id": workflow, "boundary": entry["boundary"],
+                                   "dispatch_id": boundary["dispatch_id"], "claim": entry.get("claim")},
+                                  entry.get("native_lifecycle"))
+            if (entry != {**expected, "diagnostic": entry["diagnostic"]}
+                    or diagnostic.get("contract") != "knowledge-core-non-delivery/v1"
+                    or any(diagnostic.get(key) != value for key, value in expected.items() if key != "contract")
+                    or entry.get("claim") is None):
+                reject("Invalid non-delivery diagnostic or fabricated result")
         elif entry["outcome"]=="interrupted":
             diagnostic=read(entry["diagnostic"])
             if (diagnostic.get("contract")!="knowledge-core-interrupted/v1"
@@ -247,6 +257,11 @@ def _closed(root, workflow, k, *, historical=False):
         if interruption:
             from knowledge_operations import verify_interruption
             verify_interruption(root, workflow, k, boundary, entry, historical=historical)
+        elif entry["outcome"] == "not_delivered":
+            from knowledge_lifecycle import inspect_lifecycle
+            if inspect_lifecycle(root, workflow, entry["boundary"], boundary, entry["claim"],
+                                 historical=historical) != entry["native_lifecycle"]:
+                reject("Retired attempt lifecycle differs from its original claim")
         elif entry.get("claim") is not None or entry.get("native_lifecycle") is not None:
             from knowledge_lifecycle import verify_retained
             verify_retained(root,workflow,entry["boundary"],boundary,entry.get("claim"),
@@ -823,16 +838,15 @@ def _pre_unit_stale(root, state, boundary, records, frontier):
     return True
 
 
-def check_retry_predecessor(k, boundary, prior, *, historical=False, prestart=True, budget=True, read=None,
+def check_retry_predecessor(k, boundary, prior, *, historical=False, budget=True, read=None,
                             reopened=None):
     """Same derived attempt and predecessor rules for live and retained lineage.
 
     The ordinal and predecessor come from the closed history of the work, never the
     caller. The ordinal follows the charged spend, so a proven no-start keeps it. The
     budget is checked before the predecessor rules so an intent revision or a re-entry
-    still reports the spend the work already consumed. `prestart=False` only defers the
-    pre-start barrier to a caller that has not yet derived the attempt's inputs; `budget=False`
-    only lets a non-admitting builder prepare evidence the admission will refuse. `read(pointer)`
+    still reports the spend the work already consumed. `budget=False` only lets a
+    non-admitting builder prepare evidence the admission will refuse. `read(pointer)`
     is the caller's verified evidence reader; a logged grant counts only once its record verifies
     and fails closed without one. `reopened()` supplies the verified effective-work facts
     (`reopened_work`); without it an accepted result stays fresh and no intent may change.
@@ -857,8 +871,6 @@ def check_retry_predecessor(k, boundary, prior, *, historical=False, prestart=Tr
                 or previous.get("execution_unit_id") != boundary.get("execution_unit_id")):
             raise CheckError("retry_predecessor_invalid", "Historical slot attempt or retry lineage differs" if historical
                              else "Retry requires resolved unsuccessful predecessor under same intent and role")
-    if prestart:
-        check_prestart(boundary, prior, historical=historical)
 
 
 def attempt_blockers(root, workflow, k, *, historical=False):
@@ -890,47 +902,14 @@ def require_progress(root, state):
         raise CheckError("integrated_debt", f"{action} of attempt {item['attempt_id']} first")
 
 
-def prestart_digest(role, scope, dispatch, anchor):
-    """Canonical pre-start inputs of one attempt: role, scope, prompt and baseline (design §4.2, M21).
-
-    The prompt is the dispatch document without its single-use `dispatch_id`, so an
-    unchanged retry under a fresh identity digests the same. `anchor` is the captured
-    baseline digest of a mutation, or the readiness snapshot digest of a review.
-    """
-    prompt = {key: value for key, value in dispatch.items() if key != "dispatch_id"}
-    return canonical_digest({"role": role, "scope": None if scope is None else sorted(scope),
-                             "prompt": prompt, "baseline": anchor})
+def retirement(attempt, chain):
+    """The same charged, result-free predecessor for preview and committed replacement."""
+    return {"contract": RESOLUTION, "workflow_id": attempt["workflow_id"], "boundary": attempt["boundary"],
+            "dispatch_id": attempt["dispatch_id"], "outcome": "not_delivered", "native_lifecycle": chain,
+            "claim": attempt["claim"], "receipt": None, "return": None, "acceptance": None}
 
 
-def _recorded_prestart(boundary):
-    # A boundary armed before the digest was recorded falls back to its own input fields.
-    recorded = boundary.get("prestart_digest")
-    if recorded is not None:
-        return recorded
-    scope = boundary.get("allowed_paths")
-    return canonical_digest({"role": boundary["role"], "scope": None if scope is None else sorted(scope),
-                             "prompt": boundary.get("dispatch"), "baseline": boundary.get("baseline")})
-
-
-def check_prestart(boundary, prior, *, historical=False):
-    """Refuse repeating a proven no-start unchanged (design §4.2, M21).
-
-    After the latest attempt of the work ended `not_started`, the next one is admitted
-    only with different pre-start inputs or a new decision `reason_ref` (cause handled
-    or user decision). Neither a new intent nor a new work is required.
-    """
-    if not prior or prior[-1][1]["outcome"] != "not_started":
-        return
-    previous = prior[-1][0]
-    reason = boundary.get("reason_ref")
-    if ((reason is None or reason == previous.get("reason_ref"))
-            and _recorded_prestart(boundary) == _recorded_prestart(previous)):
-        raise CheckError("prestart_retry_unchanged",
-                         "Historical retry repeats a proven no-start unchanged" if historical
-                         else "A proven no-start needs a changed role, scope, prompt or baseline, or a new decision reason_ref")
-
-
-def require_open_tester(root, state, records):
+def require_open_tester(root, state):
     from tester_stage import ENVELOPE_NAME, RUNTIME_REL
     from check_knowledge_targets import strict_json
     execution = state["execution"]
@@ -1089,16 +1068,15 @@ def _admission_frontier(root, state, intent, plan, schedule, allocation, records
         # Claim checks the pinned writer scope here; prepare derives it after admission.
         if boundary_ref is not None:
             require_writer_scope(schedule, preflight, did, stage, allocation["allowed_paths"], boundary=allocation)
-    # Prepare derives the pre-start inputs after admission and applies the barrier itself.
     check_retry_predecessor(k, allocation, prior, read=lambda ref: pointer(root, workflow, ref),
-                            prestart=boundary_ref is not None, budget=admit,
+                            budget=admit,
                             reopened=lambda: reopened_work(root, state, allocation, records, prior))
     check_dispatch_schedule(k, schedule, allocation, records, prior, plan=plan, root=root, workflow=workflow)
     require_writer_frontier(root, state, plan, schedule, allocation, records)
     return preflight
 
 
-def prepare(root, state, request, *, review=False, admit=False):
+def prepare(root, state, request, *, review=False, admit=False, retiring=()):
     """Pre-dispatch evidence of the next attempt; no state change.
 
     The attempt budget is an admission rule (design §4.2): only `admit=True` (arm and the
@@ -1108,10 +1086,26 @@ def prepare(root, state, request, *, review=False, admit=False):
     k, intent, workflow = context(root, state)
     from knowledge_recovery import require_unfenced
     require_unfenced(root,workflow)
-    worktree.require_parent_idle(root,workflow)
-    if k.get("outstanding_boundary") is not None or k.get("expected_review") is not None or k.get("dispatch_claim") is not None:
-        reject("Outstanding boundary or dispatch claim must be resolved first")
+    from knowledge_operations import _active, _markers, _pending_integration
+    if _pending_integration(root, state):
+        raise CheckError("integration_pending", "Reconcile the exact pending Git publication first")
+    if (not k.get("dispatch_claim")
+            and (k.get("outstanding_boundary") is not None or k.get("expected_review") is not None)):
+        reject("Outstanding boundary must be claimed or resolved first")
     records = closed(root, workflow, k)
+    held = None
+    markers = list(retiring)
+    if k.get("dispatch_claim"):
+        active = k.get("outstanding_boundary") or k.get("expected_review")
+        held = pointer(root, workflow, active)
+        _, attempt_record, held, chain = _active(root, state, held["attempt_id"], statuses=("open", "integrated"))
+        markers = _markers(root, state, attempt_record, held, chain)
+        records.append((held, retirement(attempt_record, chain)))
+        if held["role"] == "tester":
+            from tester_stage import reopen_delivery
+            state = copy.deepcopy(state)
+            reopen_delivery(state, held)
+    worktree.require_parent_idle(root, workflow, state=state, retiring=markers)
     dispatch, role, ownership = dispatch_identity(root, workflow, state, request, review=review)
     did = dispatch["dispatch_id"]
     if any(b["dispatch_id"] == did for b, _ in records):
@@ -1119,12 +1113,18 @@ def prepare(root, state, request, *, review=False, admit=False):
     from knowledge_execution_units import current_projection, dispatch_fields, slot_arguments
     plan = current_projection(root, state)
     # A remediation arm (design §4.4) scopes the unit to its bound receipts; operations validates the binding.
-    remediation = receipt_paths(root, workflow, k, request["debt_refs"]) if request.get("debt_refs") else None
+    debt_refs = request.get("debt_refs")
+    if held is not None:
+        from knowledge_operations import remediation_receipts
+        debt_refs = remediation_receipts(root, state, active)
+    remediation = receipt_paths(root, workflow, k, debt_refs) if debt_refs else None
     unit_fields = dispatch_fields(root, state, plan, dispatch,
                                   request.get("allowed_paths"), records, k["intent"]["sha256"],
                                   remediation_paths=remediation)
     slot = logical_slot(state, k["intent"]["sha256"],
                         **slot_arguments({**unit_fields, "role": role}))
+    if held is not None and held["slot_id"] != slot:
+        raise CheckError("slot_busy", "A held claim can only be replaced for the same work")
     prior = [(b, e) for b, e in records if b["slot_id"] == slot]
     attempt = spent(prior) + 1
     if admit and attempt > attempt_budget(k, slot, read=lambda ref: pointer(root, workflow, ref)):
@@ -1145,10 +1145,6 @@ def prepare(root, state, request, *, review=False, admit=False):
               "intent_provenance":provenance,"attempt_id":attempt_identity(workflow, did),
               "artifact_allocation":dispatch_artifact_allocation(workflow,did,state["current_state"],role),
               **unit_fields}
-    if request.get("reason_ref") is not None:
-        # A decision that the no-start cause was handled; only retained evidence counts.
-        pointer(root, workflow, request["reason_ref"], json=False)
-        common["reason_ref"] = request["reason_ref"]
     if review:
         if state["current_state"] != "CODE_REVIEW":
             reject("Reviewer requires CODE_REVIEW")
@@ -1172,16 +1168,14 @@ def prepare(root, state, request, *, review=False, admit=False):
             reject("Review cycle limit exhausted")
         boundary = {**common, "contract": REVIEW, "cycle": cycle,
                     "latest_result_sha256": last["sha256"],
-                    "snapshot_digest": readiness["snapshot_digest"],
-                    "prestart_digest": prestart_digest(role, None, dispatch, readiness["snapshot_digest"])}
-        check_prestart(boundary, prior)
+                    "snapshot_digest": readiness["snapshot_digest"]}
         return {"boundary": boundary, "readiness": readiness}
     scope = request["allowed_paths"]
     _require_role_scope(state["approval"], role, scope)
     require_writer_scope(schedule,preflight,did,state["current_state"],scope,boundary=allocation)
     if role == "tester":
         from knowledge_stage_evidence import tester_plan
-        common["tester_cycle_token"]=require_open_tester(root,state,records)
+        common["tester_cycle_token"]=require_open_tester(root,state)
         common["tester_plan"] = tester_plan(root, state)
         if (state["current_state"] == "PRE_IMPLEMENT_TESTING" and "pre_unit" not in common
                 and pointer(root, workflow, common["tester_plan"]).get("pre_units")):
@@ -1198,15 +1192,13 @@ def prepare(root, state, request, *, review=False, admit=False):
     verify_unit_before_baseline(root,common,baseline)
     boundary = {**common, "contract": MUTATION, "ownership": ownership,
                 "approval_ref": intent["approval_ref"], "scope_digest": canonical_digest(sorted(intent["planned_paths"])),
-                "allowed_paths": sorted(scope), "staging_slot": staging_slot(schedule, allocation),
-                "prestart_digest": prestart_digest(role, scope, dispatch, canonical_digest(baseline))}
-    check_prestart(boundary, prior)
+                "allowed_paths": sorted(scope), "staging_slot": staging_slot(schedule, allocation)}
     return {"boundary": boundary, "preflight": preflight, "baseline": baseline}
 
 
-def arm(root, state, request, *, review=False):
+def arm(root, state, request, *, review=False, retiring=()):
     # Recompute pre-dispatch evidence before accepting pointers; no caller-selected baseline.
-    proposal = prepare(root, state, request, review=review, admit=True)
+    proposal = prepare(root, state, request, review=review, admit=True, retiring=retiring)
     k, intent, workflow = context(root, state)
     candidate = dict(proposal["boundary"])
     for name in (("readiness",) if review else ("preflight", "baseline")):
@@ -1287,7 +1279,7 @@ def claim_dispatch(root, state, request):
         if boundary.get("staging_slot") != staging_slot(schedule, boundary):
             reject("Claim differs from approved staging reservation")
     if boundary["role"] == "tester":
-        if boundary.get("tester_cycle_token") != require_open_tester(root,state,records):
+        if boundary.get("tester_cycle_token") != require_open_tester(root,state):
             reject("Claim differs from opened tester token")
     controls=trusted_controls(root,intent)
     strict_v6_git_boundary(root,controls)

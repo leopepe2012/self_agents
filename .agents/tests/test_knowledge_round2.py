@@ -44,7 +44,7 @@ import knowledge_snapshot as snapshot  # noqa: E402
 import knowledge_transition as transition  # noqa: E402
 import tester_stage  # noqa: E402
 from test_check_knowledge_targets import Workspace  # noqa: E402
-from test_check_result_contract import DATA_REL, GATE, build_dispatch  # noqa: E402
+from test_check_result_contract import DATA_REL, GATE, build_dispatch, build_evidence, build_result  # noqa: E402
 from test_runtime_state_publication import pointer_file  # noqa: E402
 CAPABILITY = b"a" * 64
 
@@ -1091,12 +1091,25 @@ class SessionlessSuccessorTests(unittest.TestCase):
                       "an open-frontier refusal must list the work that has to close first")
         self.assertEqual(_git(root, "rev-parse", "HEAD"), fx["integrated_oid"])
 
-        reason = serve(root, "put-evidence", {
-            "workflow_id": workflow, "name_hint": "p2-non-delivery-reason.md",
-            "content_text": "Return is wrong; keep the integrated delta and record non-delivery.\n"})["result"]
-        self.submit(fx, "non-delivery", "non-delivery", self.non_delivery_payload(fx["attempt_id"], reason))
+        # A genuine failed return finalized after integration closes the frontier and leaves real debt.
+        payload_return = build_result(
+            root, workflow_id=workflow, dispatch_id=fx["boundary"]["dispatch_id"],
+            proposed_event="compile_failed", changed_paths=[fx["source"]])
+        payload_return["context_preflight"]["role_instruction"] = ".agents/agent_instructions/implementer.md"
+        payload_return["result"]["compile_validation"]["result"] = "failed"
+        payload_return["result"]["impact_handoff"]["changed_files"] = [fx["source"]]
+        failed = self.submit(fx, "failed-return", "finalize-return", {
+            "boundary": fx["boundary_ptr"],
+            "return": pointer_file(root, fx["folder"] + "failed-return.json", payload_return),
+            "ordinary_evidence": pointer_file(root, fx["folder"] + "failed-ordinary.json", build_evidence(
+                dispatch_id=fx["boundary"]["dispatch_id"], mutation_observed=False,
+                baseline_ref=fx["arm_request"]["baseline"]["ref"],
+                actual_changed_paths=[fx["source"]], gate_paths_read=[GATE]))})
+        self.assertIs(failed["result"]["ordinary_success"], False)
         self.assertEqual(_git(root, "rev-parse", "HEAD"), fx["integrated_oid"],
                          "closing the frontier must not touch the integrated effect")
+        self.assertEqual([item for item in self.view(fx)["blockers"] if str(item).startswith("integrated_debt")],
+                         ["integrated_debt:" + fx["attempt_id"]])
 
         response = self.submit(fx, "revert", "successor", payload)
         self.assertEqual(response["status"], "committed", response)

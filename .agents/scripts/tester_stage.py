@@ -441,6 +441,7 @@ def attempt_record(
     token = dispatch_return.get("cycle_token")
     cycle = cycle_of(state, phase)
     slot_id, budget = tester_work(root, state, workflow_id, phase)
+    attempt_id = dispatch_return.get("attempt_id")
     attempt = None if slot_id is None else 1 + sum(
         1 for record in existing
         if record.get("workflow_id") == workflow_id and record.get("slot_id") == slot_id
@@ -463,6 +464,7 @@ def attempt_record(
         "attempt": attempt,
         "attempt_budget": budget,
         "cycle_token": token,
+        "attempt_id": attempt_id,
         "handle": dispatch_return.get("handle"),
         "tier": plan.get("tier") if plan and isinstance(plan.get("tier"), str) else None,
         "zero_obligation": bool(phase == PRE_STATE and plan is not None and plan.get("obligations") == []),
@@ -616,6 +618,33 @@ def verify_candidate_stage(root, state, *, opening, explicit):
         raise Refusal(str(exc)) from exc
 
 
+def new_stage_clock(phase, now, slo_minutes, slo_reason):
+    return {
+        "state": phase, "dispatched_at": now, "returned_at": None, "slo_minutes": slo_minutes,
+        "slo_scope_reason": slo_reason, "checked_at": None, "elapsed_minutes": None, "status": "within_slo",
+        "escalations": [],
+    }
+
+
+def reopen_delivery(state, boundary):
+    """Replacement keeps the opened unit/token, never its predecessor's sealed delivery or budget."""
+    from check_knowledge_targets import CheckError
+    execution = state["execution"]
+    returned, clock = execution["dispatch_return"], execution["stage_clock"]
+    phase = state["current_state"]
+    if (returned.get("cycle_token") != boundary.get("tester_cycle_token") or clock.get("state") != phase
+            or boundary.get("state") != phase):
+        raise CheckError("core_boundary_invalid", "Replacement differs from the opened tester cycle")
+    now = resolve_now(None)
+    for key in ("checked_at", "last_verdict", "delivered_report", "delivery_dependencies"):
+        returned.pop(key, None)
+    returned.update(status="waiting", wait_started_at=now, triage=[])
+    unit = returned.get("pre_unit")
+    if phase == PRE_STATE and isinstance(unit, dict) and isinstance(returned.get("pre_units"), dict):
+        returned["pre_units"].get("results", {}).pop(unit["unit_id"], None)
+    execution["stage_clock"] = new_stage_clock(phase, now, clock["slo_minutes"], clock["slo_scope_reason"])
+
+
 def open_stage(args: argparse.Namespace) -> int:
     output: dict[str, Any] = {
         "action": "open", "valid": False, "dispatch_authorized": False, "errors": [], "cycle_token": None,
@@ -695,11 +724,7 @@ def open_stage(args: argparse.Namespace) -> int:
     candidate = copy.deepcopy(state)
     if not isinstance(candidate.get("execution"), dict) or not isinstance(candidate.get("metadata"), dict):
         return failed(["runtime state requires execution and metadata objects"])
-    stage_clock = {
-        "state": phase, "dispatched_at": now, "returned_at": None, "slo_minutes": slo_minutes,
-        "slo_scope_reason": slo_reason, "checked_at": None, "elapsed_minutes": None, "status": "within_slo",
-        "escalations": [],
-    }
+    stage_clock = new_stage_clock(phase, now, slo_minutes, slo_reason)
     candidate["execution"]["stage_clock"] = stage_clock
     # checked_at and last_verdict appear at the first close: the schema's verdict enum has no null.
     candidate["execution"]["dispatch_return"] = {
@@ -746,7 +771,9 @@ def open_stage(args: argparse.Namespace) -> int:
     if isinstance(prior_token, str) and prior_token.strip():
         try:
             existing, _ = read_records(metrics_path)
-            if all(record.get("cycle_token") != prior_token for record in existing):
+            prior_attempt = block(state, "dispatch_return").get("attempt_id")
+            if not any((record.get("attempt_id") == prior_attempt if prior_attempt is not None
+                        else record.get("cycle_token") == prior_token) for record in existing):
                 # The unclosed attempt belongs to the phase its own stage clock recorded.
                 prior_phase = str(block(state, "stage_clock").get("state") or "").upper()
                 superseded = attempt_record(
@@ -1135,6 +1162,8 @@ def close_stage(args: argparse.Namespace) -> int:
             from knowledge_artifact_history import retain_bytes
             raw=evidence_bytes(root,ref)
             report_pointer={"ref":ref,"sha256":hashlib.sha256(raw).hexdigest()}
+            if report_pointer["sha256"] == block(state, "dispatch_return").get("replacement_report_sha256"):
+                raise CheckError("tester_delivery_invalid", "Replacement tester must produce its own report")
             try:
                 dependencies=validate_tester_delivery(root,state,raw)
             except (CheckError, ValueError) as validation_error:
@@ -1254,13 +1283,14 @@ def close_stage(args: argparse.Namespace) -> int:
         # Measurement only: any failure here is reported and changes neither verdict nor exit code.
         try:
             existing, _ = read_records(evidence_dir / METRICS_NAME)
-            if any(record.get("cycle_token") == token for record in existing):
-                telemetry["error"] = "a record for this cycle_token already exists"
+            record = attempt_record(
+                root, args.workflow_id, candidate, phase, existing,
+                load_json_object(evidence_dir / ENVELOPE_NAME), now, "delivered",
+            )
+            if any((prior.get("attempt_id") == record["attempt_id"] if record["attempt_id"] is not None
+                    else prior.get("cycle_token") == token) for prior in existing):
+                telemetry["error"] = "a record for this tester attempt already exists"
             else:
-                record = attempt_record(
-                    root, args.workflow_id, candidate, phase, existing,
-                    load_json_object(evidence_dir / ENVELOPE_NAME), now, "delivered",
-                )
                 report = load_json_object(evidence_dir / "test-report.json") or {}
                 record.update(
                     returned_at=stage_clock["returned_at"],

@@ -395,7 +395,8 @@ def retained_parent(root,state,request):
         reject("Parent marker recovery requires exact observed terminal")
     folder=f".agents/orchestration/runtime/{workflow}-evidence/"
     ref=folder+"core-parent-live.json"
-    if optional_regular_path(root,folder+"core-delegated-writer-live.json") is not None:
+    writer=worktree.read_marker(root,folder+"core-delegated-writer-live.json")
+    if writer is not None and not worktree.stale_marker(root,state,writer[1]):
         reject("Delegated writer still retained; cannot clear parent")
     ignored_runtime_ref(root,workflow,ref)
     raw=evidence_bytes(root,ref)
@@ -731,9 +732,6 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
     if (mutation.get("ownership")!=ownership or mutation.get("baseline_required")!=(role!="code_reviewer")
             or mutation.get("write_intent")!=("none" if role=="code_reviewer" else ("test_artifacts" if role=="tester" else "production"))):
         reject("Historical dispatch ownership differs from role")
-    if boundary.get("reason_ref") is not None:
-        # A pre-start barrier decision must stay retained evidence (design 4.2, M21).
-        read(boundary["reason_ref"],json=False)
     entry=boundary.get("entry_sequence")
     history=state.get("history",[])
     if type(entry) is not int or not 1<=entry<=len(history):
@@ -838,7 +836,7 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
     from knowledge_artifact_history import rejected_return, verify_rejected_resolution
     if rejected_return(resolution):
         verify_rejected_resolution(root,workflow,boundary,resolution,historical=True)
-    if resolution["outcome"] in ("not_started", "interrupted") or rejected_return(resolution):
+    if resolution["outcome"] in ("not_started", "interrupted", "not_delivered") or rejected_return(resolution):
         outputs=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs",[])
         if not isinstance(outputs,list):
             reject("Historical recovery contradicts ordinary result index")
@@ -1160,7 +1158,7 @@ def admission_codes_for_stage(k, stage):
 
 def admission_observation(root, state, did, *, excluded=()):
     """Observe uncertainty before reproducing an error; an error is not no-start proof."""
-    from check_knowledge_targets import canonical_digest, capture_v2_baseline, read_optional_bytes
+    from check_knowledge_targets import canonical_digest, capture_v2_baseline
     workflow = state["workflow_id"]
     k = state["execution"]["project_knowledge"]
     prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
@@ -1209,8 +1207,11 @@ def admission_observation(root, state, did, *, excluded=()):
             records.append(pin)
     markers = {}
     for ref in (prefix + "core-parent-live.json", prefix + "core-delegated-writer-live.json"):
-        raw = read_optional_bytes(root, ref)
-        markers[ref] = None if raw is None else digest_bytes(raw)
+        observed = worktree.read_marker(root, ref)
+        if observed is not None and observed[0] is None:
+            raise CheckError("core_admission_uncertain", "Unreadable live marker: " + ref)
+        markers[ref] = (None if observed is None or worktree.stale_marker(root, state, observed[1])
+                        else digest_bytes(observed[0]))
     closed_ids = [pointer(root, workflow, pointer(root, workflow, p)["boundary"])["dispatch_id"]
                   for p in k.get("boundary_history", [])]
     return {"outstanding_boundary": k.get("outstanding_boundary"), "expected_review": k.get("expected_review"),

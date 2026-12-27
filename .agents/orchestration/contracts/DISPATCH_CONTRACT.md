@@ -62,7 +62,7 @@ Every orchestrated `tester` dispatch declares how its result returns, as top-lev
 
 ```yaml
 handle: tracked_task | resumed_turn
-cycle_token: <nonempty string, fresh per dispatch>
+cycle_token: <nonempty string, fresh per stage open; kept when a replacement claim takes over the held attempt>
 ```
 
 - `tracked_task` is a fresh tracked dispatch that the runtime can wait on. It is the default and required form for tester dispatches in `PRE_IMPLEMENT_TESTING` and `TESTING`. Dispatches are self-contained, so a fresh one loses no context.
@@ -74,7 +74,7 @@ cycle_token: <nonempty string, fresh per dispatch>
 
 A dispatch declares `result-contract/v1` by having a dispatch record. The prompt then names the contract, the expected variant and the identity values that the child echoes verbatim. Without a record the dispatch is legacy; a declared dispatch never falls back. [`RESULT_CONTRACT.md`](./RESULT_CONTRACT.md) owns the rollout rule, record keys, variants, check and persistence.
 
-Core dispatches have no correction boundary. A return is reconciled as delivered or rejected, never corrected in place.
+Core dispatches have no correction boundary. Accept a valid return through finalization. For a missing or bad return, prepare the same work under a new dispatch ID and claim it as [replacement work](./RUNTIME_RECOVERY_CORRECTION.md#shared-retirement), never correct the old return in place.
 
 ### Implementer / tester artifact reference preflight
 
@@ -143,7 +143,7 @@ Partitioned PRE dispatch is dormant tooling. [`PRE_TEST_PARTITIONER.md`](./PRE_T
 
 ### Work binding
 
-Every implementer, tester or delegated-worker dispatch binds one exact `work_id` occurrence (an approved unit or the default work) and the approved scope of that unit. Never widen scope across units. [Attempt accounting](./RUNTIME_CONTRACT.md#attempt-accounting-and-admission) decides admission. Remediation of [integration debt](./RUNTIME_RECOVERY_CORRECTION.md#integration-debt-and-remediation) is bound to its `debt_ref` scope. Correction, cancellation and maintenance actions are not dispatches and never launch work.
+Every implementer, tester or delegated-worker dispatch binds one exact `work_id` occurrence (an approved unit or the default work) and its approved scope. Never widen scope across units. For a missing or bad return, main prepares the same slot, phase, role, intent, unit, scope and tester cycle under a new dispatch ID, stores the boundary and claim record, then submits `claim` with `{boundary,claim}` directly. No arm, terminal or non-delivery step is needed while the old claim is held. Without a held claim, arm then claim normally. The old child may still run; inspect its workspace and `git diff`. [Attempt accounting](./RUNTIME_CONTRACT.md#attempt-accounting-and-admission) still applies. A genuine veto costs no attempt and permits an unchanged retry without a changed prompt or `reason_ref`. Remediation of [integration debt](./RUNTIME_RECOVERY_CORRECTION.md#integration-debt-and-remediation) stays bound to its `debt_ref` scope. Correction, cancellation and maintenance actions never launch work.
 
 ### Active dispatch and review
 
@@ -218,7 +218,7 @@ Baseline capture follows the actual write intent. Do **not** capture a Git works
 
 - With `baseline_required: true` capture a baseline that can distinguish existing user changes from changes by the agent. Prefer a Git status or diff snapshot plus path and content hashes for relevant modified or untracked files, when practical. Do not attribute existing changes to the child.
 - With `baseline_required: false` do **not** run Git status or diff solely to capture the mutation boundary. Set `workspace_baseline_ref: null`. When `write_intent: none` is declared, the child must honor it. An isolated support write without a baseline stays allowed with its isolation evidence.
-- For definition 6 delivery use the [core prepare, arm and claim lifecycle](./RUNTIME_CONTRACT.md#default-v6-core-lifecycle) before every core mutation or reviewer dispatch, and open the tester stage before arm. There is no manual fallback. Ordinary dispatch assurance is independent of this lifecycle. The lifecycle changes no role permission and no active v1 guard. Retired v5 and pilot or native enrollment records are never dispatched.
+- For definition 6 delivery use the [core lifecycle](./RUNTIME_CONTRACT.md#default-v6-core-lifecycle) before every core mutation or reviewer dispatch. Open the tester stage before an ordinary arm. A held-claim replacement keeps the same tester cycle and goes from prepare directly to claim. There is no manual fallback. Ordinary dispatch assurance is independent of this lifecycle. Role permissions and active v1 guards stay unchanged. Retired v5 and pilot or native enrollment records are never dispatched.
 
 **After the child returns**
 

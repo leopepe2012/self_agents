@@ -1774,16 +1774,8 @@ class SessionlessCancelRaceTests(unittest.TestCase):
     def test_s3_cancel_then_accept_as_is(self):
         from knowledge_recovery import historical
 
-        ctx = _b11_retained_snapshot(self)
+        ctx = _b11_failed_integration(self)
         root, workflow = ctx["root"], ctx["workflow"]
-        integrated = _submit(root, workflow, _b_revision(ctx), f"{workflow}:s3-integrate",
-                             "reconcile-snapshot", ctx["payload"])
-        self.assertEqual(integrated["result"]["disposition"], "integrated")
-        reason = _host_request(root, "put-evidence", {
-            "workflow_id": workflow, "name_hint": "s3-non-delivery-reason.md",
-            "content_text": "Return is missing; record non-delivery.\n"})["result"]
-        _b11_accepted(self, ctx, "s3-non-delivery", "non-delivery",
-                      {"attempt_id": ctx["attempt_id"], "reason_ref": reason})
         receipt = _b11_view_key(self, ctx, "debt")[0]["receipt_ref"]
         revision = _b_revision(ctx)
         payload = _b_cancel_payload(ctx)
@@ -1936,15 +1928,6 @@ def _b11_decision(ctx, text):
     return _b_decision(ctx["root"], ctx["workflow"], text)
 
 
-def _b11_accepted(case, ctx, name, action, payload, *, revision=None):
-    try:
-        return _submit(ctx["root"], ctx["workflow"], revision or _b_revision(ctx),
-                       f"{ctx['workflow']}:p2-v011-{name}", action, payload)
-    except (operations.OperationError, CheckError) as error:
-        case.fail(f"Phase 2 behavior missing: '{action}' refused with "
-                  f"{getattr(error, 'code', None)}: {error}")
-
-
 def _b11_refused(case, ctx, name, action, payload):
     before = repository_snapshot(ctx["root"], ctx["state_ref"])
     with case.assertRaises((operations.OperationError, CheckError)) as caught:
@@ -1980,6 +1963,45 @@ def _b11_retained_snapshot(case):
                      "precondition: no integration marker exists before reconcile")
     ctx["payload"] = {"attempt_id": attempt_id, "oid": frozen["oid"],
                       "expected_old_oid": frozen["base_oid"], "decision": "integrate"}
+    return ctx
+
+
+def _b11_failed_integration(case):
+    """Integrated implementer attempt whose own return reports a failed compile: one open integration debt."""
+    from test_check_result_contract import GATE, build_evidence, build_result
+    from test_runtime_state_publication import pointer_file
+
+    ctx = _terminal_attempt_fixture(case)
+    root, workflow, attempt_id = ctx["root"], ctx["workflow"], ctx["attempt_id"]
+    changed = [ctx["allowed_path"]]
+    _native(root, workflow, attempt_id, ctx["event"])
+    frozen = json.loads(_writer_snapshot_state(root, attempt_id).read_text(encoding="utf-8"))["snapshot"]
+    integrated = _submit(root, workflow, _b_revision(ctx), f"{workflow}:p2-v011-integrate", "reconcile-snapshot",
+                         {"attempt_id": attempt_id, "oid": frozen["oid"],
+                          "expected_old_oid": frozen["base_oid"], "decision": "integrate"})
+    case.assertEqual(integrated["result"]["disposition"], "integrated",
+                     "precondition: the receipt exists before the failed return")
+    dispatch = json.loads((root / ctx["boundary"]["dispatch"]["ref"]).read_bytes())
+    did = dispatch["dispatch_id"]
+    payload = build_result(
+        root, workflow_id=workflow, dispatch_id=did, agent="implementer", executor_agent="implementer",
+        current_state="IMPLEMENTATION", variant=dispatch.get("variant", "implementer.change"),
+        proposed_event="compile_failed", changed_paths=changed)
+    payload["context_preflight"]["role_instruction"] = ".agents/agent_instructions/implementer.md"
+    config = dispatch.get("agent_config") or {}
+    for key, source in (("runtime", "runtime"), ("resolved_model", "model"), ("repository_root", "repository_root")):
+        payload["context_preflight"][key] = config.get(source, payload["context_preflight"][key])
+    payload["result"]["compile_validation"]["result"] = "failed"
+    payload["result"]["impact_handoff"]["changed_files"] = changed
+    prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
+    returned = pointer_file(root, prefix + "p2-failed-return.json", payload)
+    ordinary = pointer_file(root, prefix + "p2-failed-ordinary.json", build_evidence(
+        dispatch_id=did, method="baseline_comparison", mutation_observed=False,
+        baseline_ref=ctx["boundary"]["baseline"]["ref"], actual_changed_paths=changed, gate_paths_read=[GATE]))
+    finalized = _submit(root, workflow, _b_revision(ctx), f"{workflow}:p2-v011-finalize", "finalize-return",
+                        {"boundary": ctx["active"], "return": returned, "ordinary_evidence": ordinary})
+    case.assertEqual(finalized["status"], "committed", "precondition: the failed return is recorded")
+    ctx["frozen"] = frozen
     return ctx
 
 
@@ -2133,24 +2155,11 @@ class SessionlessGitCrashWindowTests(unittest.TestCase):
     def test_p2_v011_revert_crash_windows_report_pending_without_settlement(self):
         for window in ("before_cas", "after_cas"):
             with self.subTest(window=window):
-                ctx = _b11_retained_snapshot(self)
+                # Debt (and a closed frontier, which a revert needs) comes from the integrated failed return.
+                ctx = _b11_failed_integration(self)
                 root, workflow, frozen = ctx["root"], ctx["workflow"], ctx["frozen"]
-                view = operations.inspect(root, workflow, host=ctx["host"])
-                integrated = _submit(root, workflow, view["revision"], f"{workflow}:p2-v011-integrate",
-                                     "reconcile-snapshot", ctx["payload"])
-                self.assertEqual(integrated["result"]["disposition"], "integrated",
-                                 "precondition: the receipt exists before the revert")
-                self.assertEqual(_git(root, "rev-parse", frozen["target_ref"]), frozen["oid"])
-                # An integrated attempt still waiting for delivery is a waiting return, not debt; debt (and a
-                # closed frontier, which a revert needs) exists only after non-delivery.
-                reason = _host_request(root, "put-evidence", {
-                    "workflow_id": workflow, "name_hint": "p2-v011-non-delivery-reason.md",
-                    "content_text": "Return is missing; keep the integrated delta and record non-delivery.\n"})["result"]
-                non_delivered = _b11_accepted(self, ctx, "non-delivery", "non-delivery",
-                                              {"attempt_id": ctx["attempt_id"], "reason_ref": reason})
-                self.assertEqual(non_delivered["status"], "committed")
                 self.assertEqual(_git(root, "rev-parse", frozen["target_ref"]), frozen["oid"],
-                                 "non-delivery must not touch the integrated effect")
+                                 "the failed return must not touch the integrated effect")
                 receipt = _b11_view_key(self, ctx, "debt")[0]["receipt_ref"]
                 refs_integrated = _b_delivery_refs(root, ctx["state_ref"])["refs"]
                 fired = []

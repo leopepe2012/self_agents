@@ -40,6 +40,8 @@ Mốc `95404a8`. Tên ngắn trỏ `.agents/tests/test_knowledge_<tên>.py`, tr�
 | B | candidate_integration:3056–3161, 5339–5481, 7888–7944; recovery:1149,1665 | DELETE `test_publisher_s2_original_index*`, `test_w01b_bound_indexed_prepared*`, fixture `indexed`, nhánh prepared/hold, journal mutation và imports kể cả `getattr`. UPDATE `run_stages`, `publisher_s2_final_checks`, review, caller `commit`/`review-commit`, acceptance và index. KEEP raw sai dispatch/compile, conflict, thay dữ liệu trước replace, normalized, failure, report, history hash và `core_lifecycle_captures`/`g1_shared_armed_capture`. |
 | C | recovery:862–1150,1566–2183; round2:1140; crash_recovery:1889 | UPDATE callback muộn, `test_p2_v006_non_delivery_of_integrated*`, `debted()` và mọi fixture lấy debt từ non-delivery sang **failure thật đã tích hợp** cho successor, revert, remediation và invalidation. KEEP quyền, receipt bất biến, empty delta, grant, hết lượt, consent, `p2_v018` vế non-delivery. |
 | C | core:200; candidate_integration:275–278,4449,6456; `test_runtime_state_publication.py:638,689` | UPDATE chỉ từ chối khác việc, baseline cũ hay claim trùng. Chuyển nhánh gọi lại cùng việc sang claim mới; giữ số lượt, thứ tự, caller helper `run_stages` và coverage veto. KEEP competing claims, không miễn stale. |
+| C | `test_tester_stage.py` | UPDATE `test_s3_replace*`: thay lượt tester còn giữ claim sau `delivered` hoặc `handle_lost`. `core-prepare` chỉ xem trước, claim giữ token và unit, đưa cycle về `waiting`, xoá verdict, `returned_at`, report đã giao, `delivery_dependencies` và kết quả đã niêm phong của riêng unit PRE đó. Từ chối đóng bằng đúng byte report lúc thay, nhận report mới hợp lệ. |
+| C | `test_contract_validators.py` | DELETE `test_state_model_projections_and_bytes_match_the_pinned_originals`: ca này ghim hash của các state model cũ mà CHG-002 đã chủ ý thay đổi. `validate_workflow_contracts.py` vẫn kiểm tra các model. |
 | D | core:145–198; recovery:141–216,481,1324,2144–2183; crash_recovery:960,1048–1257 | DELETE `OutstandingStopAssessmentTests`, partial, lease, no-start, cleanup pending, `RetainedMarkerRepairTests` và helper riêng. UPDATE ca refusal giữ cấm giả test pass; crash quanh snapshot bỏ action `interrupted` và `late_events`. KEEP terminal thật và reconcile snapshot đúng OID. |
 | D | candidate_integration:111,1953–2067,2973–2996,4449–4755,6456,8138; default_activation:155 | DELETE `test_w01b_*` còn lại, recovered-no-start, interruption-only, cờ stop, partial, scan, repair, status và phase `core-recovery-status`. UPDATE nhánh trộn để giữ veto thật, blocked/resume, review, accepted cancellation; không xoá lớp fixture dùng chung. |
 | D | operator_recovery:12–cuối; `test_runtime_state_publication.py:1560`; `test_knowledge_core_task_guard.mjs:638–823` | KEEP `WindowsProcessRowsTests`, identity, liveness và provider thật. UPDATE Linux/Mac bỏ riêng scan. DELETE Windows descendant scan, ba ca từ 458, helper consent/interrupt riêng, `record-decision`, durable stop và adapter interrupted. Không bỏ toàn file. |
@@ -48,6 +50,8 @@ Mốc `95404a8`. Tên ngắn trỏ `.agents/tests/test_knowledge_<tên>.py`, tr�
 | A–D | `unittest_shard.py:16–35`, `validate_workflow_contracts.py:115–140,537,567`, `test_contract_validators.py:2333–2554` | KEEP trọng số default không đổi ID, candidate table rỗng và trọng số mặc định; không cân lại shard. UPDATE validator guard, bỏ phân biệt idle và thêm standalone. KEEP danh sách enrollment prune/accept/selector và default shard. Bỏ mục chỉ khi suite thật biến mất. |
 
 ## Lệnh từ gốc checkout
+
+Từ lát C, TESTING chạy toàn bộ từng tệp test đã sửa trong lát vì các ca chọn lọc ở lát A đã bỏ sót hồi quy trong `round2` và lỗi ghim hash nêu trên.
 
 Chạy riêng từng lệnh, `-v` phải có đúng ca, không skip. Không gọi shell để import bridge. Dùng tiến trình host thật qua test hiện có. Capture chỉ dùng lại trong cùng lát và cùng nguồn; đổi lát bỏ biến `CORE_LIFECYCLE_CAPTURES_DIR` hoặc chọn thư mục tạm mới. Lệnh dài giao main chạy foreground. Không chạy cả suite Node trên Windows ở mỗi lát.
 
@@ -79,6 +83,7 @@ python -m unittest discover -s .agents/tests -p test_runtime_state_publication.p
 
 ```bash
 python -m unittest discover -s .agents/tests -p test_knowledge_recovery.py -k test_s3_replace -k test_p2_v007_integration_receipt -k test_p2_v006_exhausted_budget -v
+python -m unittest discover -s .agents/tests -p test_tester_stage.py -k test_s3_replace -v
 python -m unittest discover -s .agents/tests -p test_runtime_state_publication.py -k competing_claims -v
 ```
 

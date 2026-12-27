@@ -840,285 +840,6 @@ class SessionlessAttemptLifecycleTests(unittest.TestCase):
         self.assertEqual(installed.read_bytes(), b"worker executable mode\n")
         self.assertTrue(installed.stat().st_mode & 0o100, "executable bit must survive the handback")
 
-    def test_p1_v007_interrupted_retires_only_its_attempt_and_replacement_keeps_late_callback_original(self):
-        import copy
-        import json
-        import tempfile
-        import uuid
-        from test_runtime_state_publication import (
-            OperationsHost, armed_operations_fixture, claim_open_attempt, drive_omp_hook,
-            pointer_file, require_operations_module)
-        operations = require_operations_module(self)
-        root, workflow, state_ref = armed_operations_fixture(self)
-        host = OperationsHost(root)
-        opened = claim_open_attempt(self, operations, root, workflow, state_ref, host=host)
-        original_id = opened["attempt_id"]
-        original_boundary = opened["boundary"]
-        original_response = opened["response"]
-
-        sessions = tempfile.TemporaryDirectory()
-        self.addCleanup(sessions.cleanup)
-        session_root = Path(sessions.name)
-        main_session = session_root / "main.jsonl"
-        original_child_session = session_root / "original-child.jsonl"
-        main_session.write_text("{}\n", encoding="utf-8")
-        original_child_session.write_text("{}\n", encoding="utf-8")
-        pointer_file(
-            root, lifecycle.lifecycle_ref(workflow, opened["payload"]["boundary"], "admitted"),
-            {"contract": "knowledge-core-native-admission/v1", "workflow_id": workflow,
-             "boundary": opened["payload"]["boundary"], "claim": opened["payload"]["claim"],
-             "dispatch_id": original_boundary["dispatch_id"], "role": original_boundary["role"],
-             "state": original_boundary["state"], "attempt_id": original_boundary["attempt_id"],
-             "tool_call_id": "p1-original-call", "index": 0})
-        started = drive_omp_hook(root, main_session, lifecycle={
-            "parentToolCallId": "p1-original-call", "index": 0,
-            "agent": original_boundary["role"], "id": "p1-original-child",
-            "sessionFile": str(original_child_session), "status": "started",
-        })
-        self.assertTrue(started["handled"], started)
-        started_view = operations.inspect(root, workflow, host=host)
-        original_attempt = next(item for item in started_view["attempts"]
-                                if item["attempt_id"] == original_id)
-        self.assertEqual(original_attempt["child_id"], "p1-original-child")
-        self.assertIsNone(original_attempt["terminal"])
-
-        view = operations.inspect(root, workflow, host=host)
-        exited = staticmethod(lambda: [{"ProcessId": 77, "ParentProcessId": 1, "CreationDate": "9000"}])
-        with patch.object(operations._BridgeHost, "rows", exited):
-            interrupted = host_submit(
-                root, workflow, view["revision"], f"{workflow}:interrupt-original",
-                "interrupted", {"attempt_id": original_id, "consent": None}, host=host)
-        self.assertEqual(interrupted["status"], "committed")
-        self.assertEqual(interrupted["action"], "interrupted")
-        result = interrupted["result"]
-        self.assertEqual(result["outcome"], "interrupted")
-        self.assertEqual(result["attempt_id"], original_id)
-        self.assertFalse(result["outstanding"])
-        self.assertFalse(result["delivered"])
-        self.assertIsNone(result["consent"])
-        self.assertTrue(result["replacement_allowed"])
-        self.assertEqual(result["probe"]["scan"], {"status": "not_detected", "matches": []})
-        after_interrupt = operations.inspect(root, workflow, host=host)
-        old_view = next(item for item in after_interrupt["attempts"]
-                        if item["attempt_id"] == original_id)
-        self.assertEqual(old_view["status"], "interrupted")
-        self.assertFalse(old_view["outstanding"])
-        self.assertIsNone(old_view["terminal"])
-        self.assertEqual(old_view["late_events"], [])
-        self.assertNotIn(original_id, after_interrupt["outstanding_attempt_ids"])
-
-        state = json.loads((root / state_ref).read_text(encoding="utf-8"))
-        original_dispatch = json.loads(
-            (root / original_boundary["dispatch"]["ref"]).read_text(encoding="utf-8"))
-        replacement_dispatch_value = copy.deepcopy(original_dispatch)
-        replacement_dispatch_id = "p1-replacement-dispatch"
-        self.assertNotEqual(replacement_dispatch_id, original_dispatch["dispatch_id"])
-        replacement_dispatch_value["dispatch_id"] = replacement_dispatch_id
-        evidence_prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
-        replacement_dispatch = pointer_file(
-            root, evidence_prefix + f"p1-dispatch-{uuid.uuid4().hex}.json",
-            replacement_dispatch_value)
-        allowed_paths = original_boundary["allowed_paths"]
-        prepared = core.prepare(root, state, {"dispatch": replacement_dispatch,
-                                             "allowed_paths": allowed_paths})
-        baseline = pointer_file(root, evidence_prefix + f"p1-baseline-{uuid.uuid4().hex}.json",
-                                prepared["baseline"])
-        preflight = pointer_file(root, evidence_prefix + f"p1-preflight-{uuid.uuid4().hex}.json",
-                                 prepared["preflight"])
-        replacement_boundary_value = {
-            **prepared["boundary"], "baseline": baseline, "preflight": preflight,
-        }
-        replacement_boundary = pointer_file(
-            root, evidence_prefix + f"p1-boundary-{uuid.uuid4().hex}.json",
-            replacement_boundary_value)
-        arm_request = {"dispatch": replacement_dispatch, "allowed_paths": allowed_paths,
-                       "boundary": replacement_boundary, "baseline": baseline,
-                       "preflight": preflight}
-        arm_view = operations.inspect(root, workflow, host=host)
-        armed = host_submit(root, workflow, arm_view["revision"],
-                                  f"{workflow}:arm-replacement", "arm", arm_request, host=host)
-        self.assertEqual(armed["status"], "committed")
-        after_arm = operations.inspect(root, workflow, host=host)
-        replacement_claim = pointer_file(
-            root, evidence_prefix + f"p1-claim-replacement-{uuid.uuid4().hex}.json",
-            {"contract": "knowledge-core-dispatch-claim/v1", "workflow_id": workflow,
-             "boundary": replacement_boundary, "dispatch_id": replacement_dispatch_id,
-             "intent_digest": replacement_boundary_value["intent_digest"]})
-        replacement_payload = {"boundary": replacement_boundary, "claim": replacement_claim}
-        claimed = host_submit(root, workflow, after_arm["revision"],
-                                    f"{workflow}:claim-replacement", "claim",
-                                    replacement_payload, host=host)
-        self.assertEqual(claimed["status"], "committed")
-        self.assertEqual(claimed["result"]["outcome"], "claimed")
-        replacement_id = claimed["result"]["attempt_id"]
-        self.assertNotEqual(replacement_id, original_id)
-        self.assertEqual(claimed["result"]["dispatch_id"], replacement_dispatch_id)
-        new_workspace = claimed["result"]["workspace"]
-        old_workspace = original_response["result"]["workspace"]
-        self.assertIsInstance(new_workspace, str)
-        if old_workspace is not None:
-            self.assertNotEqual(new_workspace, old_workspace)
-        after_claim = operations.inspect(root, workflow, host=host)
-        self.assertEqual(after_claim["outstanding_attempt_ids"], [replacement_id])
-        old_after_claim = next(item for item in after_claim["attempts"]
-                               if item["attempt_id"] == original_id)
-        self.assertEqual(old_after_claim["status"], "interrupted")
-
-        replacement_child_session = session_root / "replacement-child.jsonl"
-        replacement_child_session.write_text("{}\n", encoding="utf-8")
-        pointer_file(
-            root, lifecycle.lifecycle_ref(workflow, replacement_boundary, "admitted"),
-            {"contract": "knowledge-core-native-admission/v1", "workflow_id": workflow,
-             "boundary": replacement_boundary, "claim": replacement_claim,
-             "dispatch_id": replacement_dispatch_id, "role": replacement_boundary_value["role"],
-             "state": replacement_boundary_value["state"],
-             "attempt_id": replacement_boundary_value["attempt_id"],
-             "tool_call_id": "p1-replacement-call", "index": 0})
-        replacement_started = drive_omp_hook(root, main_session, lifecycle={
-            "parentToolCallId": "p1-replacement-call", "index": 0,
-            "agent": replacement_boundary_value["role"], "id": "p1-replacement-child",
-            "sessionFile": str(replacement_child_session), "status": "started",
-        })
-        self.assertTrue(replacement_started["handled"], replacement_started)
-        before_late = operations.inspect(root, workflow, host=host)
-        successor_before = next(item for item in before_late["attempts"]
-                                if item["attempt_id"] == replacement_id)
-        self.assertEqual(successor_before["child_id"], "p1-replacement-child")
-
-        late = drive_omp_hook(root, main_session, lifecycle={
-            "parentToolCallId": "p1-original-call", "index": 0,
-            "agent": original_boundary["role"], "id": "p1-original-child",
-            "sessionFile": str(original_child_session), "status": "completed",
-        })
-        self.assertTrue(late["handled"], late)
-        after_late = operations.inspect(root, workflow, host=host)
-        old_late = next(item for item in after_late["attempts"]
-                        if item["attempt_id"] == original_id)
-        self.assertEqual(old_late["status"], "interrupted")
-        self.assertFalse(old_late["outstanding"])
-        self.assertIsNone(old_late["terminal"])
-        self.assertEqual(len(old_late["late_events"]), 1)
-        callback_pointer = old_late["late_events"][0]
-        self.assertEqual(set(callback_pointer), {"ref", "sha256"})
-        callback_raw = (root / callback_pointer["ref"]).read_bytes()
-        self.assertEqual(digest_bytes(callback_raw), callback_pointer["sha256"])
-        successor_after = next(item for item in after_late["attempts"]
-                               if item["attempt_id"] == replacement_id)
-        self.assertEqual({key: value for key, value in successor_after.items() if key != "probe"},
-                         {key: value for key, value in successor_before.items() if key != "probe"},
-                         "late old callback must not alter successor projection")
-        self.assertEqual(successor_after["late_events"], successor_before["late_events"])
-        self.assertEqual(after_late["outstanding_attempt_ids"], [replacement_id])
-
-        replay = drive_omp_hook(root, main_session, lifecycle={
-            "parentToolCallId": "p1-original-call", "index": 0,
-            "agent": original_boundary["role"], "id": "p1-original-child",
-            "sessionFile": str(original_child_session), "status": "completed",
-        })
-        self.assertTrue(replay["handled"], replay)
-        after_replay = operations.inspect(root, workflow, host=host)
-        old_replay = next(item for item in after_replay["attempts"]
-                          if item["attempt_id"] == original_id)
-        self.assertEqual(old_replay["late_events"], [callback_pointer])
-
-        # Capture the workspace identity before the terminal callback freezes the
-        # writer branch, and write only in the replacement workspace before terminal.
-        import subprocess
-
-        def git(path, *args):
-            result = subprocess.run(["git", *args], cwd=path, capture_output=True,
-                                    text=True, encoding="utf-8", check=True)
-            return result.stdout.strip()
-
-        changed_path = allowed_paths[0]
-        workspace_path = Path(new_workspace)
-        base_oid = git(workspace_path, "rev-parse", "HEAD")
-        workspace_record = {
-            "attempt_id": replacement_id, "path": str(new_workspace),
-            "branch_ref": git(workspace_path, "symbolic-ref", "-q", "HEAD"),
-            "target_ref": git(root, "symbolic-ref", "-q", "HEAD"),
-            "base_oid": base_oid,
-        }
-        workspace_change = workspace_path / changed_path
-        workspace_change.parent.mkdir(parents=True, exist_ok=True)
-        workspace_change.write_bytes(b"replacement implementation\n")
-
-        # Complete the replacement through the candidate lifecycle delivery path.
-        finished = drive_omp_hook(root, main_session, lifecycle={
-            "parentToolCallId": "p1-replacement-call", "index": 0,
-            "agent": replacement_boundary_value["role"], "id": "p1-replacement-child",
-            "sessionFile": str(replacement_child_session), "status": "completed",
-        })
-        self.assertTrue(finished["handled"], finished)
-        import knowledge_snapshot
-        snapshot = knowledge_snapshot.freeze(root, workspace_record)["snapshot"]
-        self.assertEqual(snapshot["attempt_id"], replacement_id)
-        reconcile_view = operations.inspect(root, workflow, host=host)
-        reconciled = host_submit(
-            root, workflow, reconcile_view["revision"], f"{workflow}:reconcile-replacement",
-            "reconcile-snapshot",
-            {"attempt_id": replacement_id, "oid": snapshot["oid"],
-             "expected_old_oid": base_oid, "decision": "integrate"}, host=host)
-        self.assertEqual(reconciled["status"], "committed")
-        self.assertEqual(reconciled["result"]["disposition"], "integrated")
-        self.assertEqual(reconciled["result"]["oid"], snapshot["oid"])
-        self.assertEqual((root / changed_path).read_bytes(), b"replacement implementation\n")
-
-        from test_check_result_contract import build_evidence, build_result, GATE
-        self.assertTrue((root / GATE).is_file(), "capture root must contain the reported gate")
-        dispatch_value = replacement_dispatch_value
-        config = dispatch_value.get("agent_config") or {}
-        payload = build_result(
-            root, workflow_id=workflow, dispatch_id=replacement_dispatch_id,
-            agent="implementer", executor_agent="implementer",
-            current_state="IMPLEMENTATION",
-            variant=dispatch_value.get("variant", "implementer.change"),
-            proposed_event="implementation_ready", changed_paths=[changed_path])
-        payload["context_preflight"]["role_instruction"] = ".agents/agent_instructions/implementer.md"
-        if config:
-            payload["context_preflight"].update(
-                runtime=config.get("runtime", payload["context_preflight"]["runtime"]),
-                resolved_model=config.get("model", payload["context_preflight"]["resolved_model"]),
-                repository_root=config.get("repository_root", payload["context_preflight"]["repository_root"]))
-        payload["result"]["compile_validation"]["result"] = "passed"
-        payload["result"]["impact_handoff"]["changed_files"] = [changed_path]
-        delivery_return = pointer_file(
-            root, evidence_prefix + f"p1-delivery-return-{uuid.uuid4().hex}.json", payload)
-        ordinary = pointer_file(
-            root, evidence_prefix + f"p1-delivery-ordinary-{uuid.uuid4().hex}.json",
-            build_evidence(dispatch_id=replacement_dispatch_id, method="baseline_comparison",
-                           mutation_observed=False,
-                           baseline_ref=replacement_boundary_value["baseline"]["ref"],
-                           actual_changed_paths=[changed_path], gate_paths_read=[GATE]))
-        commit_view = operations.inspect(root, workflow, host=host)
-        committed = host_submit(
-            root, workflow, commit_view["revision"], f"{workflow}:commit-replacement",
-            "finalize-return", {"boundary": replacement_boundary, "return": delivery_return,
-                                "ordinary_evidence": ordinary}, host=host)
-        self.assertEqual(committed["status"], "committed")
-        state_now = json.loads((root / state_ref).read_text(encoding="utf-8"))
-        self.assertIsNone(state_now["execution"]["project_knowledge"].get("outstanding_boundary"))
-        self.assertIsNone(state_now["execution"]["project_knowledge"].get("dispatch_claim"))
-        from knowledge_transition import build_decision, transition_edge
-        _, guard = transition_edge(root, state_now, "implementation_ready", "TESTING")
-        decision_value = build_decision(
-            root, state_now, "implementation_ready", "TESTING",
-            {"rationale": "fixture replacement delivered", "evidence": [delivery_return]})
-        decision_ptr = pointer_file(
-            root, evidence_prefix + f"p1-implementation-ready-{uuid.uuid4().hex}.json",
-            decision_value)
-        transition_view = operations.inspect(root, workflow, host=host)
-        transitioned = host_submit(
-            root, workflow, transition_view["revision"], f"{workflow}:implementation-ready",
-            "transition-publish",
-            {"event": "implementation_ready", "target": "TESTING", "decision": decision_ptr},
-            host=host)
-        self.assertEqual(transitioned["status"], "committed")
-        self.assertEqual(transitioned["action"], "transition-publish")
-        final_state = json.loads((root / state_ref).read_text(encoding="utf-8"))
-        self.assertEqual(final_state["current_state"], "TESTING")
-
-
 # CR-010 legacy-owner and sessionless inventory policy vectors.
 from inventory_cr010_vectors import LegacyOwnerHistoricalTests  # noqa: E402
 
@@ -1313,9 +1034,9 @@ class DefaultV6AdmissionRefusalTests(core_admission.DefaultV6AdmissionFixture):
 
 
 class SessionlessIntegratedDebtTests(unittest.TestCase):
-    """Phase 2 PRE (VP-006/VP-007, REQ-003/REQ-004): non-delivery retires only the exact attempt, an
-    integrated effect keeps its Git bytes and becomes integration debt, empty deltas settle without a
-    commit, and remediation is user-approved. Drives the real host dispatcher on a PRE tester capture."""
+    """Phase 2 PRE (VP-006/VP-007, REQ-003/REQ-004): non-delivery or a replacement claim retires only the
+    exact attempt, an integrated effect keeps its Git bytes, only a real integrated failure is debt,
+    empty deltas settle without a commit, and remediation is user-approved. Drives the real host dispatcher."""
 
     @staticmethod
     def git_run(path, *args):
@@ -1323,24 +1044,35 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
                               encoding="utf-8", check=True).stdout.strip()
 
     def fixture(self, *, change, integrate, capture="armed_pre_implement_testing", **drive_options):
+        return self.drive(self.base(capture), change=change, integrate=integrate, **drive_options)
+
+    def base(self, capture="armed_implementation"):
         from test_runtime_state_publication import (
             OperationsHost, armed_operations_fixture, require_operations_module)
         operations = require_operations_module(self)
         root, workflow, state_ref = armed_operations_fixture(self, capture)
-        base = {"operations": operations, "root": root, "workflow": workflow, "state_ref": state_ref,
+        return {"operations": operations, "root": root, "workflow": workflow, "state_ref": state_ref,
                 "host": OperationsHost(root), "git": self.git_run, "revisions": {}, "round": 0}
-        return self.drive(base, change=change, integrate=integrate, **drive_options)
+
+    def claim_armed(self, base):
+        """Claim the currently armed boundary; nothing is admitted or started."""
+        from test_runtime_state_publication import claim_open_attempt
+        opened = claim_open_attempt(self, base["operations"], base["root"], base["workflow"],
+                                    base["state_ref"], host=base["host"])
+        return {**base, "attempt_id": opened["attempt_id"], "boundary": opened["boundary"],
+                "payload": opened["payload"], "workspace": opened["response"]["result"]["workspace"],
+                "reservation": opened["reservation"]}
 
     def drive(self, base, *, change, integrate, content=b"p2 integrated pre tester bytes\n"):
         """Run one native attempt of the currently armed boundary to a frozen terminal snapshot."""
-        from test_runtime_state_publication import claim_open_attempt, drive_omp_hook, pointer_file
-        import knowledge_snapshot
-        operations, root, workflow, state_ref, host = (
-            base[key] for key in ("operations", "root", "workflow", "state_ref", "host"))
-        git = base["git"]
-        round_no = base["round"] + 1
-        opened = claim_open_attempt(self, operations, root, workflow, state_ref, host=host)
-        attempt_id, boundary = opened["attempt_id"], opened["boundary"]
+        return self.finish_attempt(self.start_attempt(self.claim_armed(base)),
+                                   change=change, integrate=integrate, content=content)
+
+    def start_attempt(self, claimed):
+        """Admit and natively start an already claimed attempt."""
+        from test_runtime_state_publication import drive_omp_hook, pointer_file
+        root, workflow, boundary, git = (claimed[key] for key in ("root", "workflow", "boundary", "git"))
+        round_no = claimed["round"] + 1
         sessions = tempfile.TemporaryDirectory()
         self.addCleanup(sessions.cleanup)
         main_session = Path(sessions.name) / "main.jsonl"
@@ -1349,9 +1081,9 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
             path.write_text("{}\n", encoding="utf-8")
         call_id = f"p2-call-{round_no}"
         pointer_file(
-            root, lifecycle.lifecycle_ref(workflow, opened["payload"]["boundary"], "admitted"),
+            root, lifecycle.lifecycle_ref(workflow, claimed["payload"]["boundary"], "admitted"),
             {"contract": "knowledge-core-native-admission/v1", "workflow_id": workflow,
-             "boundary": opened["payload"]["boundary"], "claim": opened["payload"]["claim"],
+             "boundary": claimed["payload"]["boundary"], "claim": claimed["payload"]["claim"],
              "dispatch_id": boundary["dispatch_id"], "role": boundary["role"],
              "state": boundary["state"], "attempt_id": boundary["attempt_id"],
              "tool_call_id": call_id, "index": 0})
@@ -1360,28 +1092,364 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         started = drive_omp_hook(root, main_session, lifecycle={**lifecycle_event, "status": "started"})
         self.assertTrue(started["handled"], started)
 
-        workspace = opened["response"]["result"]["workspace"]
-        self.assertIsInstance(workspace, str, "PRE tester fixture must open a writer workspace")
-        changed_path = boundary["allowed_paths"][0]
+        workspace = claimed["workspace"]
+        self.assertIsInstance(workspace, str, "fixture must open a writer workspace")
         base_oid = git(workspace, "rev-parse", "HEAD")
-        record = {"attempt_id": attempt_id, "path": workspace,
+        record = {"attempt_id": claimed["attempt_id"], "path": workspace,
                   "branch_ref": git(workspace, "symbolic-ref", "-q", "HEAD"),
                   "target_ref": git(root, "symbolic-ref", "-q", "HEAD"), "base_oid": base_oid}
+        return {**claimed, "round": round_no, "base_oid": base_oid, "record": record,
+                "changed_path": boundary["allowed_paths"][0], "main_session": main_session,
+                "lifecycle_event": lifecycle_event}
+
+    def finish_attempt(self, started, *, change, integrate, content):
+        """Natively complete a started attempt to a frozen snapshot, optionally integrated."""
+        from test_runtime_state_publication import drive_omp_hook
+        import knowledge_snapshot
+        root = started["root"]
         if change:
-            target = Path(workspace) / changed_path
+            target = Path(started["workspace"]) / started["changed_path"]
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
-        finished = drive_omp_hook(root, main_session, lifecycle={**lifecycle_event, "status": "completed"})
+        finished = drive_omp_hook(root, started["main_session"],
+                                  lifecycle={**started["lifecycle_event"], "status": "completed"})
         self.assertTrue(finished["handled"], finished)
-        snapshot = knowledge_snapshot.freeze(root, record)["snapshot"]
-        ctx = {**base, "round": round_no, "attempt_id": attempt_id, "boundary": boundary,
-               "snapshot": snapshot, "base_oid": base_oid, "changed_path": changed_path}
+        snapshot = knowledge_snapshot.freeze(root, started["record"])["snapshot"]
+        ctx = {**started, "snapshot": snapshot}
         if integrate:
-            response = self.submit(ctx, f"integrate-{round_no}", "reconcile-snapshot", {
-                "attempt_id": attempt_id, "oid": snapshot["oid"],
-                "expected_old_oid": base_oid, "decision": "integrate"})
+            response = self.submit(ctx, f"integrate-{ctx['round']}", "reconcile-snapshot", {
+                "attempt_id": ctx["attempt_id"], "oid": snapshot["oid"],
+                "expected_old_oid": ctx["base_oid"], "decision": "integrate"})
             self.assertEqual(response["result"]["disposition"], "integrated")
         return ctx
+
+    def replacement(self, ctx, paths=None):
+        """core-prepare under a new dispatch ID plus the stored claim record; nothing is submitted."""
+        from test_runtime_state_publication import pointer_file
+        try:
+            request = self.arm_request(ctx, list(ctx["boundary"]["allowed_paths"]) if paths is None else paths)
+        except CheckError as error:
+            self.fail(f"replacement behavior missing: core-prepare refused with {error.code}: {error}")
+        boundary = json.loads((ctx["root"] / request["boundary"]["ref"]).read_text(encoding="utf-8"))
+        claim = pointer_file(
+            ctx["root"], f".agents/orchestration/runtime/{ctx['workflow']}-evidence/"
+            f"s3-claim-{boundary['dispatch_id']}.json",
+            {"contract": core.CLAIM, "workflow_id": ctx["workflow"], "boundary": request["boundary"],
+             "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]})
+        return {"boundary": request["boundary"], "claim": claim}
+
+    def claim_replacement(self, ctx, name, payload):
+        """Submit `claim` directly over the held claim: no arm, non-delivery or terminal first."""
+        response = self.submit(ctx, name, "claim", payload)
+        self.assertEqual(response["result"]["outcome"], "claimed")
+        boundary = json.loads((ctx["root"] / payload["boundary"]["ref"]).read_text(encoding="utf-8"))
+        return {**ctx, "attempt_id": response["result"]["attempt_id"], "boundary": boundary,
+                "payload": payload, "workspace": response["result"]["workspace"]}
+
+    def resolution(self, ctx, dispatch_id):
+        entries = [json.loads((ctx["root"] / ptr["ref"]).read_text(encoding="utf-8"))
+                   for ptr in self.knowledge(ctx)["boundary_history"]]
+        matching = [entry for entry in entries if entry["dispatch_id"] == dispatch_id]
+        self.assertEqual(len(matching), 1, "the closed attempt needs exactly one resolution")
+        return matching[0]
+
+    def assert_not_delivered(self, ctx):
+        """The closed attempt of `ctx`: its resolution carries no return, acceptance or receipt."""
+        resolution = self.resolution(ctx, ctx["boundary"]["dispatch_id"])
+        self.assertEqual(
+            {key: resolution[key] for key in ("outcome", "return", "acceptance", "receipt")},
+            {"outcome": "not_delivered", "return": None, "acceptance": None, "receipt": None})
+        self.assertEqual(self.view(ctx)[1]["delivery"], "not_delivered")
+
+    def assert_replaced(self, old, new, *, git_status):
+        view, entry = self.view(old)
+        self.assertEqual(entry["status"], git_status)
+        self.assert_not_delivered(old)
+        self.assertEqual(self.debt_blockers(view), [], "a missing return is not debt")
+        self.assertEqual(view["outstanding_attempt_ids"], [new["attempt_id"]])
+        self.assertEqual(self.knowledge(old)["dispatch_claim"], new["payload"]["claim"])
+        self.assertEqual(new["boundary"]["attempt"], old["boundary"]["attempt"] + 1,
+                         "the replaced claimed attempt stays charged")
+        self.assertNotEqual(new["boundary"]["baseline"], old["boundary"]["baseline"])
+        self.assertNotEqual(new["workspace"], old["workspace"])
+        self.assertTrue(Path(old["workspace"]).is_dir(), "a replaced workspace is not deleted")
+        head = old["git"](old["root"], "rev-parse", "HEAD")
+        self.assertEqual(old["git"](new["workspace"], "rev-parse", "HEAD"), head,
+                         "the replacement starts from the current HEAD")
+
+    def test_s3_replace_before_integration(self):
+        first = self.start_attempt(self.claim_armed(self.base()))
+        root, changed = first["root"], first["changed_path"]
+        head = first["git"](root, "rev-parse", "HEAD")
+        original = SessionlessAttemptLifecycleTests._path_bytes(root / changed)
+        delta = Path(first["workspace"]) / changed
+        delta.parent.mkdir(parents=True, exist_ok=True)
+        delta.write_bytes(b"s3 unfinished delta\n")
+
+        # Missing terminal: another work is refused, the same work replaces the claim in one CAS.
+        # Same slot, phase and role; only the scope differs.
+        self.refused(first, "other-work", "claim", self.replacement(first, []), recorded=True)
+        self.assertIn("claim", self.view(first)[0]["allowed_actions"])
+        sequence = self.knowledge(first)["publication_seq"]
+        payload = self.replacement(first)
+        second = self.claim_replacement(first, "replace-unterminated", payload)
+        self.assertEqual(self.knowledge(first)["publication_seq"], sequence + 1, "one CAS, not two")
+        self.assert_replaced(first, second, git_status="rejected")
+        self.assertEqual(delta.read_bytes(), b"s3 unfinished delta\n")
+        self.assertNotEqual(SessionlessAttemptLifecycleTests._path_bytes(Path(second["workspace"]) / changed),
+                            b"s3 unfinished delta\n", "the old delta is not imported")
+        self.assertEqual(first["git"](root, "rev-parse", "HEAD"), head)
+        self.assertEqual(SessionlessAttemptLifecycleTests._path_bytes(root / changed), original)
+
+        # Terminal with a bad return: refused, then replaced the same way.
+        second = self.finish_attempt(self.start_attempt(second), change=True, integrate=False,
+                                     content=b"s3 badly returned delta\n")
+        self.refused(second, "bad-return", "finalize-return",
+                     self.return_request(second, dispatch_id="s3-foreign-dispatch"), recorded=True)
+        third = self.claim_replacement(second, "replace-bad-return", self.replacement(second))
+        self.assert_replaced(second, third, git_status="rejected")
+        self.assertEqual(first["git"](root, "rev-parse", "HEAD"), head)
+        self.assertEqual(SessionlessAttemptLifecycleTests._path_bytes(root / changed), original)
+
+    def test_s3_replace_after_integration(self):
+        old = self.fixture(change=True, integrate=True, capture="armed_implementation")
+        root, changed = old["root"], old["changed_path"]
+        head = old["git"](root, "rev-parse", "HEAD")
+        self.assertEqual(head, old["snapshot"]["oid"])
+        content = (root / changed).read_bytes()
+        receipt = self.receipt(old)
+        self.refused(old, "bad-return", "finalize-return",
+                     self.return_request(old, dispatch_id="s3-foreign-dispatch"), recorded=True)
+
+        new = self.claim_replacement(old, "replace-integrated", self.replacement(old))
+        self.assert_replaced(old, new, git_status="integrated")
+        self.assertEqual(old["git"](root, "rev-parse", "HEAD"), head)
+        self.assertEqual((root / changed).read_bytes(), content)
+        self.assertEqual(self.receipt(old), receipt, "the integration receipt is kept")
+        marker = self.decision(new, "forward-progress probe")
+        ready = {"event": "implementation_ready", "target": "TESTING", "decision": marker}
+        self.refused(new, "integrated-is-not-a-pass", "transition-publish", ready, recorded=True)
+        self.refused(new, "integrated-closes-nothing", "complete", {"completion": marker}, recorded=True)
+
+        new = self.finish_attempt(self.start_attempt(new), change=True, integrate=True,
+                                  content=b"s3 replacement bytes\n")
+        request, _ = self.accept_delivery(new)
+        view, entry = self.view(new)
+        self.assertEqual(entry["delivery"], "accepted")
+        self.assertEqual(self.debt_blockers(view), [])
+        self.publish_testing(new, request["return"])
+
+    def test_s3_replace_ignores_late_callback(self):
+        from test_runtime_state_publication import drive_omp_hook
+        unadmitted = self.claim_armed(self.base())
+        root, workflow, state_ref = (unadmitted[key] for key in ("root", "workflow", "state_ref"))
+        started = self.claim_replacement(unadmitted, "replace-unadmitted", self.replacement(unadmitted))
+        before = (root / state_ref).read_bytes()
+        with self.assertRaises((CheckError, started["operations"].OperationError)):
+            host_callback(root, workflow, unadmitted["attempt_id"], {
+                "tool_call_id": "s3-never-admitted", "index": 0, "role": unadmitted["boundary"]["role"],
+                "status": "admitted"}, reservation=unadmitted["reservation"])
+        self.assertEqual((root / state_ref).read_bytes(), before, "a replaced reservation cannot launch")
+
+        started = self.start_attempt(started)
+        writer = {"workflow_id": workflow, "attempt_id": started["attempt_id"],
+                  "parent_id": started["lifecycle_event"]["id"],
+                  "child_id": started["lifecycle_event"]["id"] + ".worker",
+                  "parent_tool_call_id": "s3-nested", "allowed_paths": [started["changed_path"]],
+                  "status": "reserve"}
+        worker_workspace = Path(host_writer(root, writer)["workspace"])
+        evidence = root / f".agents/orchestration/runtime/{workflow}-evidence"
+        parent_marker = evidence / "core-parent-live.json"
+        writer_marker = evidence / "core-delegated-writer-live.json"
+        self.assertTrue(parent_marker.is_file() and writer_marker.is_file(), "fixture precondition")
+
+        current = self.claim_replacement(started, "replace-started", self.replacement(started))
+        self.assertFalse(parent_marker.exists(), "the replaced parent marker is removed")
+        self.assertFalse(writer_marker.exists(), "the replaced delegated marker is removed")
+        self.assertTrue(worker_workspace.is_dir() and Path(started["workspace"]).is_dir())
+        current = self.start_attempt(current)
+
+        def written():
+            return ((root / state_ref).read_bytes(),
+                    {path.name: path.read_bytes() for path in evidence.rglob("*") if path.is_file()},
+                    current["git"](root, "for-each-ref"))
+
+        before = written()
+        session = str(Path(started["lifecycle_event"]["sessionFile"]))
+        for label, old, call, child in (
+                ("unadmitted", unadmitted, "s3-never-admitted", "s3-ghost"),
+                ("started", started, started["lifecycle_event"]["parentToolCallId"],
+                 started["lifecycle_event"]["id"])):
+            for status in ("started", "completed"):
+                with self.subTest(attempt=label, status=status):
+                    self.assertEqual(host_callback(root, workflow, old["attempt_id"], {
+                        "tool_call_id": call, "index": 0, "role": old["boundary"]["role"],
+                        "status": status, "child_id": child, "session_file": session}), {"late": True})
+        self.assertEqual(host_writer(root, {**writer, "status": "completed"}), {"late": True})
+        # A replaced attempt may not reserve under the replacement's live child: late or refused.
+        live = current["lifecycle_event"]["id"]
+        try:
+            self.assertEqual(host_writer(root, {**writer, "parent_id": live, "child_id": live + ".stale",
+                                                "parent_tool_call_id": "s3-stale"}), {"late": True})
+        except (CheckError, current["operations"].OperationError):
+            pass
+        native = drive_omp_hook(root, started["main_session"],
+                                lifecycle={**started["lifecycle_event"], "status": "completed"})
+        self.assertTrue(native["handled"], native)
+        self.assertEqual(written(), before, "late events of a replaced attempt write nothing")
+
+        current = self.finish_attempt(current, change=True, integrate=True,
+                                      content=b"replacement implementation\n")
+        request, _ = self.accept_delivery(current)
+        self.publish_testing(current, request["return"])
+
+    def crash_after_replacement(self):
+        """A committed replacement whose marker release never ran: both old marker files are back."""
+        started = self.start_attempt(self.claim_armed(self.base()))
+        root, workflow = started["root"], started["workflow"]
+        host_writer(root, {
+            "workflow_id": workflow, "attempt_id": started["attempt_id"],
+            "parent_id": started["lifecycle_event"]["id"],
+            "child_id": started["lifecycle_event"]["id"] + ".worker",
+            "parent_tool_call_id": "s3-nested", "allowed_paths": [started["changed_path"]],
+            "status": "reserve"})
+        evidence = root / f".agents/orchestration/runtime/{workflow}-evidence"
+        markers = {path: path.read_bytes() for path in
+                   (evidence / "core-parent-live.json", evidence / "core-delegated-writer-live.json")}
+        payload = self.replacement(started)
+        current = self.claim_replacement(started, "replace-crashed", payload)
+        for path, raw in markers.items():
+            path.write_bytes(raw)
+        return started, current, payload, markers
+
+    def test_s3_replace_after_crash_successor_runs_to_acceptance(self):
+        started, current, payload, markers = self.crash_after_replacement()
+        root, workflow, state_ref = (current[key] for key in ("root", "workflow", "state_ref"))
+        replayed = self.replay(current, "replace-crashed", "claim", payload)
+        self.assertEqual(replayed["result"]["attempt_id"], current["attempt_id"])
+
+        def written():
+            return (root / state_ref).read_bytes(), {path: self.marker_bytes(path) for path in markers}
+
+        before = written()
+        self.view(current)
+        self.assertEqual(host_callback(root, workflow, started["attempt_id"], {
+            "tool_call_id": started["lifecycle_event"]["parentToolCallId"], "index": 0,
+            "role": started["boundary"]["role"], "status": "completed",
+            "child_id": started["lifecycle_event"]["id"],
+            "session_file": started["lifecycle_event"]["sessionFile"]}), {"late": True})
+        self.assertEqual(written(), before, "read-only calls and late callbacks write nothing")
+
+        current = self.start_attempt(current)
+        with self.assertRaises(CheckError, msg="the live successor marker still blocks"):
+            core.worktree.require_parent_idle(root, workflow)
+        parent, delegated = markers
+        live_parent = self.marker_bytes(parent)
+        current = self.finish_attempt(current, change=True, integrate=False,
+                                      content=b"replacement implementation\n")
+
+        # Second crash: the terminal is committed but the successor's parent marker was never released.
+        self.assertFalse(parent.exists(), "fixture precondition: the terminal released the marker")
+        parent.write_bytes(live_parent)
+        from test_runtime_state_publication import pointer_file
+        delegated_ref = delegated.relative_to(root).as_posix()
+        child = current["lifecycle_event"]["id"]
+        live_writer = {**json.loads(markers[delegated]), "attempt_id": current["attempt_id"],
+                       "claim": current["payload"]["claim"], "parent_id": child,
+                       "child_id": child + ".worker", "workspace": current["workspace"]}
+        pointer_file(root, delegated_ref, live_writer)
+        state = json.loads((root / state_ref).read_text(encoding="utf-8"))
+        with self.assertRaisesRegex(CheckError, "Delegated writer still retained",
+                                    msg="the live attempt's delegated writer blocks recover-parent"):
+            recovery.retained_parent(root, state, {})
+        delegated.write_bytes(markers[delegated])
+        try:
+            proposal = recovery.retained_parent(root, state, {})
+        except CheckError as error:
+            self.fail(f"a replaced attempt's delegated marker blocks recover-parent: {error}")
+        diagnostic = pointer_file(
+            root, f".agents/orchestration/runtime/{workflow}-evidence/s3-parent-diagnostic.json",
+            proposal["diagnostic"])
+        recovered = self.submit(current, "recover-parent", "recover-parent", {"diagnostic": diagnostic})
+        self.assertEqual(recovered["result"]["outcome"], "parent_marker_recovered")
+        self.assertFalse(parent.exists())
+        self.assertEqual(self.marker_bytes(delegated), markers[delegated], "only the parent marker is removed")
+
+        response = self.submit(current, "integrate-successor", "reconcile-snapshot", {
+            "attempt_id": current["attempt_id"], "oid": current["snapshot"]["oid"],
+            "expected_old_oid": current["base_oid"], "decision": "integrate"})
+        self.assertEqual(response["result"]["disposition"], "integrated")
+        request, _ = self.accept_delivery(current)
+        self.publish_testing(current, request["return"])
+        # The successor never delegates: only the parent slot it acquired must be rid of its stale marker.
+        self.assertNotEqual(self.marker_bytes(parent), markers[parent], "the stale marker is removed or replaced")
+        self.assertEqual(self.marker_bytes(delegated), markers[delegated], "the remnant stayed throughout")
+        self.assertNotIn(delegated.name, self.view(current)[0]["blockers"], "a stale marker blocks nothing")
+
+    def test_s3_replace_again_over_stale_markers(self):
+        _, current, _, markers = self.crash_after_replacement()
+        payload = self.replacement(current)
+        self.assertEqual({path: self.marker_bytes(path) for path in markers}, markers,
+                         "read-only prepare writes nothing")
+        third = self.claim_replacement(current, "replace-again", payload)
+        self.assert_replaced(current, third, git_status="rejected")
+        self.assertEqual([path.name for path in markers if path.exists()], [],
+                         "the locked writer removes the stale markers")
+
+    def test_s3_replace_crash_then_cancel_keeps_markers(self):
+        started, current, _, markers = self.crash_after_replacement()
+        response = self.submit(current, "cancel-crashed", "cancel",
+                               self.cancel_payload(self.decision(current, "cancel this workflow")))
+        state = json.loads((current["root"] / current["state_ref"]).read_text(encoding="utf-8"))
+        self.assertEqual(state["current_state"], "CANCELLED")
+        parent = started["lifecycle_event"]["id"]
+        listed = {(child["attempt_id"], child["child_id"])
+                  for child in response["result"]["unterminated_children"]}
+        self.assertLessEqual({(started["attempt_id"], parent), (started["attempt_id"], parent + ".worker")},
+                             listed, "the old child and its delegated writer may still run")
+        self.assertEqual({path: self.marker_bytes(path) for path in markers}, markers,
+                         "cancel keeps the retained markers")
+
+    @staticmethod
+    def marker_bytes(path):
+        return SessionlessAttemptLifecycleTests._path_bytes(path)
+
+    def test_s3_replace_with_granted_attempt_verifies_history(self):
+        from knowledge_recovery import historical
+        ctx = self.fixture(change=False, integrate=False, capture="armed_implementation")
+        paths = list(ctx["boundary"]["allowed_paths"])
+        self.non_deliver(ctx)
+        self.submit(ctx, "grant", "grant-attempt",
+                    self.grant_payload(ctx, self.decision(ctx, "grant one more attempt for this work")))
+        self.submit(ctx, "rearm", "arm", self.arm_request(ctx, paths))
+        held = self.claim_armed(ctx)
+        for number in range(3, 7):  # slot_attempts is 5; the sixth attempt exists only through the grant
+            held = self.claim_replacement(held, f"replace-{number}", self.replacement(held))
+        self.assertEqual(held["boundary"]["attempt"], 6)
+        held = self.finish_attempt(self.start_attempt(held), change=False, integrate=False, content=b"")
+        self.non_deliver(held, "non-delivery-granted")
+        self.submit(held, "cancel", "cancel",
+                    self.cancel_payload(self.decision(held, "cancel this workflow")))
+        state = json.loads((held["root"] / held["state_ref"]).read_text(encoding="utf-8"))
+        self.assertEqual(state["current_state"], "CANCELLED")
+        try:
+            historical(held["root"], state)
+        except CheckError as error:
+            self.fail(f"history refuses the granted replacement: {error.code}: {error}")
+
+    def publish_testing(self, ctx, delivery_return):
+        from knowledge_transition import build_decision
+        from test_runtime_state_publication import pointer_file
+        root = ctx["root"]
+        state = json.loads((root / ctx["state_ref"]).read_text(encoding="utf-8"))
+        decision = pointer_file(
+            root, f".agents/orchestration/runtime/{ctx['workflow']}-evidence/s3-ready.json",
+            build_decision(root, state, "implementation_ready", "TESTING",
+                           {"rationale": "fixture replacement delivered", "evidence": [delivery_return]}))
+        self.submit(ctx, "ready", "transition-publish",
+                    {"event": "implementation_ready", "target": "TESTING", "decision": decision})
+        state = json.loads((root / ctx["state_ref"]).read_text(encoding="utf-8"))
+        self.assertEqual(state["current_state"], "TESTING")
 
     # --- Pinned Phase 2 B command surface (design 4.2-5.3, plan CHG-007..010). Adjust names here only. ---
     def decision(self, ctx, text):
@@ -1413,18 +1481,30 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertIsInstance(entry.get("receipt"), dict, "an integrated attempt must expose its receipt")
         return entry["receipt"]
 
-    def refused(self, ctx, name, action, payload):
-        """The host must refuse with no state effect; an unsupported action is Phase 2 missing, not a refusal."""
+    def refused(self, ctx, name, action, payload, *, recorded=False):
+        """The host must refuse with no state effect; an unsupported action is Phase 2 missing, not a refusal.
+        `recorded`: the host stores this refusal as an operation (claim, finalize-return)."""
         operations, root, workflow, state_ref = (ctx[key] for key in
                                                  ("operations", "root", "workflow", "state_ref"))
-        before = (root / state_ref).read_bytes()
+
+        def effects():
+            if not recorded:
+                return (root / state_ref).read_bytes()
+            state = json.loads((root / state_ref).read_text(encoding="utf-8"))
+            knowledge = state["execution"]["project_knowledge"]
+            return ({key: knowledge.get(key) for key in (
+                        "dispatch_claim", "outstanding_boundary", "attempts", "boundary_history", "publications")},
+                    state["metadata"]["raw_context"].get("agent_outputs"), state["execution"].get("review_cycle"),
+                    ctx["git"](root, "rev-parse", "HEAD"))
+
+        before = effects()
         view = operations.inspect(root, workflow, host=ctx["host"])
         with self.assertRaises(operations.OperationError) as caught:
             host_submit(root, workflow, view["revision"], f"{workflow}:p2-{name}", action,
                         payload, host=ctx["host"])
         if "supported action" in str(caught.exception):
             self.fail(f"Phase 2 behavior missing: {action!r} is not a host action: {caught.exception}")
-        self.assertEqual((root / state_ref).read_bytes(), before, f"{name}: refusal must not mutate state")
+        self.assertEqual(effects(), before, f"{name}: refusal must not mutate state")
         return caught.exception
 
     def non_deliver(self, ctx, name="non-delivery"):
@@ -1456,10 +1536,10 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
             request.update({"debt_refs": debt_refs, "consent": consent})
         return request
 
-    def debted(self, *, change=True, **drive_options):
-        """Integrated PRE attempt retired as non-delivered: one open integrated_debt."""
-        ctx = self.fixture(change=change, integrate=True, **drive_options)
-        self.non_deliver(ctx)
+    def debted(self, **drive_options):
+        """Integrated implementer attempt finalized with a genuine failed return: one open integrated_debt."""
+        ctx = self.fixture(change=True, integrate=True, capture="armed_implementation", **drive_options)
+        self.fail_delivery(ctx)
         view = ctx["operations"].inspect(ctx["root"], ctx["workflow"], host=ctx["host"])
         self.assertEqual(len(self.debt_blockers(view)), 1, view["blockers"])
         return ctx
@@ -1513,7 +1593,7 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertFalse(response["result"]["delivered"])
         after_view, entry = self.view(ctx)
         self.assertEqual(entry["git"], "rejected")
-        self.assertEqual(entry["delivery"], "not_delivered")
+        self.assert_not_delivered(ctx)
         self.assertEqual(after_view["outstanding_attempt_ids"], [])
         self.assertEqual(ctx["git"](root, "rev-parse", "HEAD"), ctx["base_oid"],
                          "non-delivery must neither integrate nor touch Git")
@@ -1526,7 +1606,7 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertEqual(len([item for item in self.view(ctx)[0]["attempts"]
                               if item["attempt_id"] == ctx["attempt_id"]]), 1)
 
-    def test_p2_v006_non_delivery_of_integrated_attempt_keeps_effect_and_blocks_progress_with_debt(self):
+    def test_p2_v006_non_delivery_of_integrated_attempt_keeps_effect_without_debt_or_progress_block(self):
         ctx = self.fixture(change=True, integrate=True)
         root = ctx["root"]
         integrated_head = ctx["git"](root, "rev-parse", "HEAD")
@@ -1541,14 +1621,12 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertEqual((root / ctx["changed_path"]).read_bytes(), b"p2 integrated pre tester bytes\n")
         view, entry = self.view(ctx)
         self.assertEqual(entry["git"], "integrated")
-        self.assertEqual(entry["delivery"], "not_delivered")
+        self.assert_not_delivered(ctx)
         self.assertEqual(view["outstanding_attempt_ids"], [])
-        self.assertEqual(len(self.debt_blockers(view)), 1, view["blockers"])
-        for blocked in ("transition-publish", "arm", "complete"):
-            self.assertNotIn(blocked, view["allowed_actions"],
-                             f"open integrated_debt must block {blocked}")
+        self.assertEqual(self.debt_blockers(view), [], "a missing return is not debt")
+        for allowed in ("transition-publish", "arm"):
+            self.assertIn(allowed, view["allowed_actions"])
         self.assertEqual(self.replay(ctx, "non-delivery", "non-delivery", payload), response)
-        self.assertEqual(len(self.debt_blockers(self.view(ctx)[0])), 1, "replay must not duplicate debt")
 
     def test_p2_v006_pending_integrated_attempt_is_not_debt_and_stays_finalizable(self):
         ctx = self.fixture(change=True, integrate=True)
@@ -1595,13 +1673,19 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertNotEqual(receipt["tree_before"], receipt["tree_after"])
         self.submit(ctx, "non-delivery", "non-delivery",
                     {"attempt_id": ctx["attempt_id"], "reason_ref": self.reason(ctx)})
-        self.assertEqual(self.view(ctx)[1]["receipt"], receipt, "settlement facts must not rewrite the receipt")
+        view, entry = self.view(ctx)
+        self.assertEqual(entry["receipt"], receipt, "settlement facts must not rewrite the receipt")
+        self.assertEqual(self.debt_blockers(view), [])
 
     def test_p2_v006_non_delivery_then_replacement_pre_is_admitted_with_original_role_phase_and_scope(self):
-        ctx = self.fixture(change=True, integrate=False)
+        ctx = self.fixture(change=True, integrate=True)
+        head = ctx["git"](ctx["root"], "rev-parse", "HEAD")
         self.non_deliver(ctx)
+        self.assert_not_delivered(ctx)
+        self.assertEqual(self.debt_blockers(self.view(ctx)[0]), [])
         paths = list(ctx["boundary"]["allowed_paths"])
         response = self.submit(ctx, "replacement", "arm", self.arm_request(ctx, paths))
+        self.assertEqual(ctx["git"](ctx["root"], "rev-parse", "HEAD"), head)
         self.assertEqual(response["status"], "committed")
         boundary = self.active_boundary(ctx)
         self.assertEqual(boundary["role"], ctx["boundary"]["role"])
@@ -1727,7 +1811,7 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         view, entry = self.view(ctx)
         self.assertEqual(self.debt_blockers(view), [])
         self.assertEqual(entry["settlement"]["kind"], "kept_as_is")
-        self.assertEqual(entry["delivery"], "not_delivered", "acceptance is not a delivery")
+        self.assertEqual(entry["delivery"], "failed", "acceptance is not a delivery")
         self.assertEqual(ctx["git"](root, "rev-parse", "HEAD"), head, "accept-as-is runs no Git")
         self.assertNotIn("complete", view["allowed_actions"], "gates are not bypassed by acceptance")
         self.assertEqual(self.replay(ctx, "accept", "successor", payload), response)
@@ -1753,11 +1837,24 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
 
     def accept_delivery(self, ctx):
         """Commit the integrated implementer attempt through its ordinary return so its receipt is settled `delivered`."""
+        request = self.return_request(ctx)
+        response = self.submit(ctx, "commit-delivery", "finalize-return", request)
+        self.assertEqual(response["status"], "committed")
+        return request, response
+
+    def fail_delivery(self, ctx):
+        """A genuine failed return (compile failed) finalized after integration: the real source of debt."""
+        response = self.submit(ctx, f"fail-delivery-{ctx['round']}", "finalize-return",
+                               self.return_request(ctx, success=False))
+        self.assertEqual(response["status"], "committed")
+        self.assertIs(response["result"]["ordinary_success"], False)
+
+    def return_request(self, ctx, *, success=True, **changes):
+        """Stored implementer return and evidence for the outstanding boundary; `changes` corrupt the return."""
         import uuid
         from test_check_result_contract import GATE, build_evidence, build_result
         from test_runtime_state_publication import pointer_file
-        operations, root, workflow, state_ref, host = (
-            ctx[key] for key in ("operations", "root", "workflow", "state_ref", "host"))
+        root, workflow, state_ref = ctx["root"], ctx["workflow"], ctx["state_ref"]
         dispatch_value = json.loads((root / ctx["boundary"]["dispatch"]["ref"]).read_text(encoding="utf-8"))
         dispatch_id, changed_path = dispatch_value["dispatch_id"], ctx["changed_path"]
         prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
@@ -1765,7 +1862,8 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         payload = build_result(
             root, workflow_id=workflow, dispatch_id=dispatch_id, agent="implementer",
             executor_agent="implementer", current_state="IMPLEMENTATION", variant=variant,
-            proposed_event="implementation_ready", changed_paths=[changed_path])
+            proposed_event="implementation_ready" if success else "compile_failed",
+            changed_paths=[changed_path])
         payload["context_preflight"]["role_instruction"] = ".agents/agent_instructions/implementer.md"
         config = dispatch_value.get("agent_config") or {}
         if config:
@@ -1773,19 +1871,17 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
                 runtime=config.get("runtime", payload["context_preflight"]["runtime"]),
                 resolved_model=config.get("model", payload["context_preflight"]["resolved_model"]),
                 repository_root=config.get("repository_root", payload["context_preflight"]["repository_root"]))
-        payload["result"]["compile_validation"]["result"] = "passed"
+        payload["result"]["compile_validation"]["result"] = "passed" if success else "failed"
         payload["result"]["impact_handoff"]["changed_files"] = [changed_path]
+        payload.update(changes)
         delivery_return = pointer_file(root, prefix + f"p2-delivery-return-{uuid.uuid4().hex}.json", payload)
         ordinary = pointer_file(root, prefix + f"p2-delivery-ordinary-{uuid.uuid4().hex}.json", build_evidence(
             dispatch_id=dispatch_id, method="baseline_comparison", mutation_observed=False,
             baseline_ref=ctx["boundary"]["baseline"]["ref"], actual_changed_paths=[changed_path],
             gate_paths_read=[GATE]))
         state = json.loads((root / state_ref).read_text(encoding="utf-8"))
-        request = {"boundary": state["execution"]["project_knowledge"]["outstanding_boundary"],
-                   "return": delivery_return, "ordinary_evidence": ordinary}
-        response = self.submit(ctx, "commit-delivery", "finalize-return", request)
-        self.assertEqual(response["status"], "committed")
-        return request, response
+        return {"boundary": state["execution"]["project_knowledge"]["outstanding_boundary"],
+                "return": delivery_return, "ordinary_evidence": ordinary}
 
     def test_p2_v007_invalidating_an_ordinarily_accepted_delivery_reopens_debt_and_blocks_progress(self):
         # CR-002: debt must follow the effective receipt settlement, not the retirement stamp that
@@ -1888,11 +1984,11 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         ctx = self.debted()
         first = self.receipt(ctx)
         paths = [ctx["changed_path"]]
-        consent = self.decision(ctx, "approve first tester remediation")
+        consent = self.decision(ctx, "approve first remediation")
         self.submit(ctx, "remediation-1", "arm", self.arm_request(
             ctx, paths, debt_refs=[first["receipt_id"]], consent=consent))
         second_ctx = self.drive(ctx, change=True, integrate=True, content=b"p2 failed remediation bytes\n")
-        self.non_deliver(second_ctx, "non-delivery-remediation")
+        self.fail_delivery(second_ctx)
         second = self.receipt(second_ctx)
         self.assertNotEqual(second["receipt_id"], first["receipt_id"])
         view = self.view(second_ctx)[0]

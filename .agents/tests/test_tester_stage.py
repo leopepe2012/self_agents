@@ -1530,12 +1530,32 @@ class PreUnitVectorTests(CoreStageFixture):
             self.git("add", "-A")
             self.git("-c", "commit.gpgsign=false", "commit", "-m", "fixture baseline before PRE units")
 
-    def deliver(self, token):
+    def write_report(self, token, manifest_ref, note=""):
+        """The canonical PRE report of the open cycle; `note` is prose that changes only its bytes."""
+        plan = json.loads(self.plan_path().read_text(encoding="utf-8"))
+        observations = "".join(
+            f"    - artifact_id: A{index}\n"
+            f"      requirement_or_case_ids: [{', '.join(item['requirement_or_case_ids'])}]\n"
+            "      observation: passed\n" for index, item in enumerate(plan["obligations"], 1))
+        report_ref = f".agents/orchestration/runtime/{self.workflow}-evidence/pre-test-report.md"
+        (self.root / report_ref).write_bytes((
+            "```yaml\npre_test_report:\n  status: ready\n  cycle_token: " + token
+            + "\n  pre_test_execution_plan_ref: " + self.state["artifacts"]["pre_test_execution_plan"]
+            + "\n  manifest_ref: " + manifest_ref
+            + "\n  source_snapshot_ref: " + plan["source_snapshot_ref"]
+            + ("\n  observations:\n" + observations.rstrip("\n") if observations else "\n  observations: []")
+            + "\n  blockers: []\n```\n" + note).encode("utf-8"))
+        return report_ref
+
+    def deliver(self, token, *, replace=False, edit=None):
         """Publish a ready PRE report for the open cycle through the real arm, claim, native-event and
         integrate path, so close reaches the delivery seal. The execution plan must already be in its final
-        shape: open pins it and the armed boundary pins it again."""
+        shape: open pins it and the armed boundary pins it again. `replace` claims directly over the held
+        claim (no arm) and writes no report; `edit` is test bytes the tester integrates."""
         from knowledge_bootstrap import canonical_bytes
         from knowledge_core import prepare, CLAIM
+        from knowledge_operations import OperationError
+        from check_knowledge_targets import CheckError
         from test_check_knowledge_targets import sha256
         from test_check_result_contract import build_dispatch, build_result, build_evidence, GATE
         from test_runtime_state_publication import host_request, submit_request
@@ -1552,28 +1572,23 @@ class PreUnitVectorTests(CoreStageFixture):
             (self.root / ref).write_bytes(raw)
             return {"ref": ref, "sha256": sha256(raw)}
 
-        entries = [{"artifact_id": f"A{index}", "requirement_or_case_ids": list(item["requirement_or_case_ids"])}
-                   for index, item in enumerate(plan["obligations"], 1)]
-        manifest_value = {"workflow_id": self.workflow, "verification_plan_ref": state["artifacts"]["verification_plan"],
-                          "source_snapshot_ref": plan["source_snapshot_ref"], "entries": entries}
-        if not entries:
-            manifest_value["zero_obligation_rationale"] = plan["zero_obligation_rationale"]
-        manifest = save(f"{folder}{did}-manifest.json", manifest_value)
-        observations = "".join(
-            f"    - artifact_id: {entry['artifact_id']}\n"
-            f"      requirement_or_case_ids: [{', '.join(entry['requirement_or_case_ids'])}]\n"
-            "      observation: passed\n" for entry in entries)
         report_ref = folder + "pre-test-report.md"
-        (self.root / report_ref).write_bytes((
-            "```yaml\npre_test_report:\n  status: ready\n  cycle_token: " + token
-            + "\n  pre_test_execution_plan_ref: " + state["artifacts"]["pre_test_execution_plan"]
-            + "\n  manifest_ref: " + manifest["ref"]
-            + "\n  source_snapshot_ref: " + plan["source_snapshot_ref"]
-            + ("\n  observations:\n" + observations.rstrip("\n") if entries else "\n  observations: []")
-            + "\n  blockers: []\n```\n").encode("utf-8"))
-        state["artifacts"]["pre_test_report"] = report_ref
-        state["artifacts"]["base_spec_test_manifest"] = manifest["ref"]
-        self.path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        if not replace:
+            entries = [{"artifact_id": f"A{index}",
+                        "requirement_or_case_ids": list(item["requirement_or_case_ids"])}
+                       for index, item in enumerate(plan["obligations"], 1)]
+            manifest_value = {"workflow_id": self.workflow,
+                              "verification_plan_ref": state["artifacts"]["verification_plan"],
+                              "source_snapshot_ref": plan["source_snapshot_ref"], "entries": entries}
+            if not entries:
+                manifest_value["zero_obligation_rationale"] = plan["zero_obligation_rationale"]
+            manifest = save(f"{folder}{did}-manifest.json", manifest_value)
+            self.state = state
+            self.write_report(token, manifest["ref"])
+            state["artifacts"]["pre_test_report"] = report_ref
+            state["artifacts"]["base_spec_test_manifest"] = manifest["ref"]
+            self.path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        manifest_ref = state["artifacts"]["base_spec_test_manifest"]
 
         dispatch = build_dispatch(workflow_id=self.workflow, dispatch_id=did, current_state="PRE_IMPLEMENT_TESTING",
             agent="tester", variant="tester.pre", allowed_events=["baseline_ready", "pre_testing_blocked"],
@@ -1581,21 +1596,35 @@ class PreUnitVectorTests(CoreStageFixture):
         dispatch["agent_config"]["repository_root"] = str(self.root)
         request = {"dispatch": save(f"{folder}{did}-dispatch.json", dispatch),
                    "allowed_paths": ["tests/test_refund.py"]}
-        proposal = prepare(self.root, state, request)
+        try:
+            proposal = prepare(self.root, state, request)
+        except CheckError as error:
+            if not replace:
+                raise
+            self.fail(f"replacement behavior missing: core-prepare refused with {error.code}: {error}")
         request["baseline"] = save(f"{folder}{did}-baseline.json", proposal["baseline"])
         request["preflight"] = save(f"{folder}{did}-preflight.json", proposal["preflight"])
         boundary = dict(proposal["boundary"], baseline=request["baseline"], preflight=request["preflight"])
         request["boundary"] = save(f"{folder}{did}-boundary.json", boundary)
-        armed = submit_request(self.root, self.workflow, sha256(self.path.read_bytes()),
-                               f"{self.workflow}:pre-unit-arm-{number}", "arm", request)
-        self.assertEqual(armed["status"], "committed")
+        if replace:
+            revision = sha256(self.path.read_bytes())
+        else:
+            armed = submit_request(self.root, self.workflow, sha256(self.path.read_bytes()),
+                                   f"{self.workflow}:pre-unit-arm-{number}", "arm", request)
+            self.assertEqual(armed["status"], "committed")
+            revision = armed["revision"]
         claim = save(f"{folder}{did}-claim.json",
             {"contract": CLAIM, "workflow_id": self.workflow, "boundary": request["boundary"],
              "dispatch_id": did, "intent_digest": state["execution"]["project_knowledge"]["intent"]["sha256"]})
-        served = host_request(self.root, "submit", {
-            "workflow_id": self.workflow, "expected_revision": armed["revision"],
-            "operation_id": f"{self.workflow}:pre-unit-claim-{number}", "action": "claim",
-            "payload": {"boundary": request["boundary"], "claim": claim}})
+        try:
+            served = host_request(self.root, "submit", {
+                "workflow_id": self.workflow, "expected_revision": revision,
+                "operation_id": f"{self.workflow}:pre-unit-claim-{number}", "action": "claim",
+                "payload": {"boundary": request["boundary"], "claim": claim}})
+        except (CheckError, OperationError) as error:
+            if not replace:
+                raise
+            self.fail(f"replacement behavior missing: claim refused with {error.code}: {error}")
         claimed = served["result"]
         self.assertEqual(claimed["status"], "committed")
         attempt_id = claimed["result"]["attempt_id"]
@@ -1610,6 +1639,10 @@ class PreUnitVectorTests(CoreStageFixture):
         host_request(self.root, "native-event", {
             "workflow_id": self.workflow, "attempt_id": attempt_id,
             "event": {**native, "status": "started", "child_id": did, "session_file": str(session.resolve())}})
+        if edit is not None:
+            target = Path(claimed["result"]["workspace"]) / self.DELIVERY_SCOPE
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(edit)
         frozen = host_request(self.root, "native-event", {
             "workflow_id": self.workflow, "attempt_id": attempt_id,
             "event": {**native, "status": "completed", "child_id": did,
@@ -1628,7 +1661,7 @@ class PreUnitVectorTests(CoreStageFixture):
             proposed_event="baseline_ready", changed_paths=[])
         payload["context_preflight"]["role_instruction"] = ".agents/agent_instructions/tester.md"
         payload["result"] = {"pre_test_report": {"status": "ready", "cycle_token": token,
-            "report_ref": report_ref, "manifest_ref": manifest["ref"]}}
+            "report_ref": report_ref, "manifest_ref": manifest_ref}}
         returned = save(f"{folder}{did}-return.json", payload)
         ordinary = save(f"{folder}{did}-ordinary.json", build_evidence(
             dispatch_id=did, baseline_ref=request["baseline"]["ref"], actual_changed_paths=[],
@@ -1660,6 +1693,80 @@ class PreUnitVectorTests(CoreStageFixture):
         self.assertTrue(output["delivered"])
         self.finalize_unit()
         return output
+
+    def assert_cycle_waiting(self, token):
+        execution = json.loads(self.path.read_text(encoding="utf-8"))["execution"]
+        returned = execution["dispatch_return"]
+        self.assertEqual((returned["cycle_token"], returned["status"]), (token, "waiting"))
+        self.assertNotEqual(returned.get("last_verdict"), "delivered")
+        self.assertNotIn("delivered_report", returned)
+        self.assertNotIn("delivery_dependencies", returned)
+        self.assertIsNone(execution["stage_clock"].get("returned_at"))
+
+    def test_s3_replace_tester_after_close_needs_its_own_report(self):
+        from check_knowledge_targets import CheckError
+        from knowledge_bootstrap import canonical_bytes
+        from knowledge_operations import OperationError
+        from test_check_knowledge_targets import sha256
+        from test_runtime_state_publication import host_request
+
+        token = self.open_unit()["cycle_token"]
+        self.deliver(token)
+        result, output = self.run_stage("close")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(output["delivered"])
+        payload = dict(self.pending_finalize["payload"])
+        returned = json.loads((self.root / payload["return"]["ref"]).read_text(encoding="utf-8"))
+        returned["dispatch_id"] = "s3-foreign-dispatch"
+        bad_ref = payload["return"]["ref"].replace("-return.json", "-bad-return.json")
+        (self.root / bad_ref).write_bytes(canonical_bytes(returned))
+        payload["return"] = {"ref": bad_ref, "sha256": sha256(canonical_bytes(returned))}
+        with self.assertRaises((CheckError, OperationError)):
+            served = host_request(self.root, "submit", {
+                "workflow_id": self.workflow, "expected_revision": sha256(self.path.read_bytes()),
+                "operation_id": f"{self.workflow}:s3-bad-return", "action": "finalize-return",
+                "payload": payload})
+            self.assertEqual(served["result"]["status"], "committed", "the bad return was not refused")
+
+        report = self.evidence / "pre-test-report.md"
+        old_report = report.read_bytes()
+        self.deliver(token, replace=True)
+        self.assert_cycle_waiting(token)
+        self.assertEqual(report.read_bytes(), old_report)
+        # Replacement restarts the stage clock at the real time; an earlier --now is refused as a clock error.
+        self.now = json.loads(self.path.read_text(encoding="utf-8"))["execution"]["stage_clock"]["dispatched_at"]
+        result, output = self.run_stage("close")
+        self.assertEqual(result.returncode, 1, "the replaced attempt's report closed the replacement")
+        self.assertFalse(output["delivered"])
+        self.assertIn("Replacement tester must produce its own report", json.dumps(output["errors"]))
+
+        manifest_ref = json.loads(self.path.read_text(encoding="utf-8"))["artifacts"]["base_spec_test_manifest"]
+        self.write_report(token, manifest_ref, "\nReplacement tester run.\n")
+        result, output = self.run_stage("close")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(output["delivered"])
+        self.finalize_unit()
+
+    def test_s3_replace_tester_after_handle_lost(self):
+        token = self.open_unit()["cycle_token"]
+        self.deliver(token)
+        state = json.loads(self.path.read_text(encoding="utf-8"))
+        state["execution"]["dispatch_return"]["status"] = "handle_lost"
+        self.path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        self.deliver(token, replace=True)
+        self.assert_cycle_waiting(token)
+
+    def test_s3_replace_named_pre_unit_without_inputs_after_integration(self):
+        self.install_units([self.unit("U1", ["PRE-O-001"], inputs=None, scope=[self.DELIVERY_SCOPE])])
+        token = self.open_unit()["cycle_token"]
+        target = self.root / self.DELIVERY_SCOPE
+        # The marker is appended (or the file created), so integration always moves the unit's fingerprint.
+        edit = (target.read_bytes() if target.exists() else b"") + b"# s3 integrated unit edit\n"
+        self.deliver(token, edit=edit)
+        self.assertEqual((self.root / self.DELIVERY_SCOPE).read_bytes(), edit)
+        self.deliver(token, replace=True)
+        self.assertEqual((self.root / self.DELIVERY_SCOPE).read_bytes(), edit, "the integrated edit stays")
+        self.assert_cycle_waiting(token)
 
     def decision(self, text="Skip the optional PRE unit; its vector is not needed for this baseline."):
         return host_call(self.root, "put-evidence", {

@@ -7,20 +7,42 @@ import stat
 from pathlib import Path
 
 from check_knowledge_targets import (
-    CheckError, optional_regular_path, valid_workflow_id, digest_bytes,
-    evidence_bytes, read_optional_bytes,
+    CheckError, valid_workflow_id, digest_bytes,
+    evidence_bytes, read_optional_bytes, strict_json,
 )
 
 REF = ".agents/orchestration/runtime/.knowledge-core-worktree-lease.json"
 OCCUPANT = ".agents/orchestration/runtime/.knowledge-core-worktree-occupant.json"
 
 
-def retain_exact(root, ref, raw):
+def read_marker(root, ref):
+    """Unreadable or malformed markers remain present but cannot prove retirement."""
+    raw = None
+    try:
+        raw = read_optional_bytes(root, ref)
+        if raw is None:
+            return None
+        marker = strict_json(raw, ref, "core_worktree_lease_invalid")
+    except (CheckError, OSError):
+        return raw, None
+    return raw, marker if isinstance(marker, dict) else None
+
+
+def retain_exact(root, ref, raw, *, state=None):
     existing = read_optional_bytes(root, ref)
     if existing is not None:
-        if existing != raw:
+        if existing == raw:
+            return
+        marker = None
+        if state is not None:
+            try:
+                marker = strict_json(existing, ref, "evidence_conflict")
+            except CheckError:
+                pass
+        if state is None or not stale_marker(root, state, marker):
             raise CheckError("evidence_conflict", "Retained evidence differs: " + ref)
-        return
+        # The retirement CAS already committed; callers hold the state lock.
+        (root / ref).unlink()
     from knowledge_bootstrap import _temporary, _sync_dir
     target = root / ref
     temporary = _temporary(target.parent, raw)
@@ -105,9 +127,37 @@ def _parent_record(state, attempt_id, active, claim, started, call_id):
             "session_sha256": started["session_sha256"], "call_id": call_id}
 
 
-def require_parent_idle(root, workflow):
+def stale_marker(root, state, marker):
+    """A committed result-free retirement invalidates only that attempt's exact live marker."""
+    from knowledge_core import pointer
+    if (not isinstance(marker, dict) or marker.get("workflow_id") != state["workflow_id"]
+            or marker.get("contract") not in ("knowledge-core-parent/v1", "knowledge-core-delegated-writer/v1")):
+        return False
+    aid = marker.get("attempt_id")
+    attempts = state.get("execution", {}).get("project_knowledge", {}).get("attempts", {})
+    if not isinstance(aid, str) or aid not in attempts:
+        return False
+    attempt = pointer(root, state["workflow_id"], attempts[aid])
+    return (attempt.get("attempt_id") == aid and attempt.get("delivery") == "not_delivered"
+            and attempt.get("status") != "interrupted" and marker.get("claim") == attempt.get("claim")
+            and (marker["contract"] != "knowledge-core-parent/v1"
+                 or marker.get("boundary") == attempt.get("boundary")))
+
+
+def require_parent_idle(root, workflow, *, state=None, retiring=()):
     valid_workflow_id(workflow)
     for name in ("core-parent-live.json","core-delegated-writer-live.json"):
         ref = f".agents/orchestration/runtime/{workflow}-evidence/{name}"
-        if optional_regular_path(root, ref) is not None:
-            refuse("Actual core parent/delegated writer lifecycle still live or unresolved")
+        observed = read_marker(root, ref)
+        if observed is None:
+            continue
+        raw, marker = observed
+        if marker is not None:
+            if any(item["ref"] == ref and item["sha256"] == digest_bytes(raw) for item in retiring):
+                continue
+            if state is None:
+                state_ref = f".agents/orchestration/runtime/{workflow}.json"
+                state = strict_json(evidence_bytes(root, state_ref), state_ref, "core_worktree_lease_invalid")
+            if stale_marker(root, state, marker):
+                continue
+        refuse("Actual core parent/delegated writer lifecycle still live or unresolved")
