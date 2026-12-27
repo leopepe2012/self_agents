@@ -1,4 +1,4 @@
-"""Exact-approved append-only PRE reservations, independent of retry budgets."""
+"""Exact-approved append-only PRE reservations."""
 from copy import deepcopy
 import json
 import re
@@ -335,7 +335,7 @@ def check_unit_frontier(schedule, boundary, records, *, migration=None, s=False)
 
     On S only, an earlier implementation unit stays eligible after the writer: it may
     carry no debt then (`post_writer_assessment` / `post_writer_stop`). Checkpoints keep their deadline.
-    Retry limits and predecessor checks remain in the existing slot guard.
+    Predecessor checks remain in the existing slot guard.
     Writer retries never have deferral authority. Records must be committed.
     """
     kind, identity = dispatch_authority(schedule, boundary)
@@ -480,7 +480,7 @@ def failed_observation(exc, phase):
 
 def post_writer_assessment(schedule, boundary, records, observation, *, boundary_ref=None, preflight_ref=None,
                            preflight_pending=()):
-    """S G-1 stop for an earlier unit after the accepted writer: read-only, never BLOCKED, a grant or an unlock.
+    """S G-1 stop for an earlier unit after the accepted writer: read-only, never BLOCKED or an unlock.
 
     `observation` is {phase, status: clean|pending|failed|unavailable, pending, findings, error}. Returns None
     when the unit is not applicable or nothing is outstanding; an unavailable observation is never clean.
@@ -507,11 +507,11 @@ def post_writer_assessment(schedule, boundary, records, observation, *, boundary
                          "preflight_status": ("pending" if preflight_pending else
                                               observation["status"] if observation["phase"] == "preflight" else "clean"),
                          "observation": observation},
-            "safe_options": ["grant", "redirect", "replan", "cancel"],
+            "safe_options": ["redirect", "replan", "cancel"],
             "diagnostic": (f"Unit {boundary.get('execution_unit_id')} leaves knowledge debt after the accepted writer ({named}). "
-                           "Stop and ask: offer an applicable grant, redirect, replan or cancellation; none waives evidence, "
+                           "Stop and ask: offer redirect, replan or cancellation; none waives evidence, "
                            "reopens the accepted writer slot or authorizes a second writer. Owner recovery reconciles the boundary."),
-            "blocked": False, "automatic_grant": False, "accepted_slot_unlocked": False}
+            "blocked": False, "accepted_slot_unlocked": False}
 
 
 def post_writer_stop(schedule, boundary, records, observation, *, s, **refs):

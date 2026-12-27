@@ -632,7 +632,11 @@ class DefaultV6AdmissionRefusalTests(core_admission.DefaultV6AdmissionFixture):
         self.assertEqual(self.state()["testing"]["cycle"], before["testing"]["cycle"])
         self.assertIsNone(self.knowledge().get("outstanding_boundary"))
         resume = self.decision("resume_testing", "TESTING", [ref])
-        self.assertEqual(self.stage_publish(resume)["current_state"], "TESTING")
+        resumed = self.stage_publish(resume)
+        self.assertEqual(resumed["current_state"], "TESTING")
+        self.assertEqual(self.state()["testing"]["cycle"], before["testing"]["cycle"],
+                         "resuming from BLOCKED must not open a new TESTING cycle")
+        self.assertNotIn("warnings", resumed)
         self.assertEqual(self.knowledge()["boundary_history"], self.knowledge(before)["boundary_history"])
         self.assert_code("pending_schedule_missing", self.prepare, "T3")
 
@@ -804,7 +808,7 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
                                     base["state_ref"], host=base["host"])
         return {**base, "attempt_id": opened["attempt_id"], "boundary": opened["boundary"],
                 "payload": opened["payload"], "workspace": opened["response"]["result"]["workspace"],
-                "reservation": opened["reservation"]}
+                "reservation": opened["reservation"], "result": opened["response"]["result"]}
 
     def drive(self, base, *, change, integrate, content=b"p2 integrated pre tester bytes\n"):
         """Run one native attempt of the currently armed boundary to a frozen terminal snapshot."""
@@ -887,7 +891,7 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertEqual(response["result"]["outcome"], "claimed")
         boundary = json.loads((ctx["root"] / payload["boundary"]["ref"]).read_text(encoding="utf-8"))
         return {**ctx, "attempt_id": response["result"]["attempt_id"], "boundary": boundary,
-                "payload": payload, "workspace": response["result"]["workspace"]}
+                "payload": payload, "workspace": response["result"]["workspace"], "result": response["result"]}
 
     def resolution(self, ctx, dispatch_id):
         entries = [json.loads((ctx["root"] / ptr["ref"]).read_text(encoding="utf-8"))
@@ -1160,20 +1164,39 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
     def marker_bytes(path):
         return SessionlessAttemptLifecycleTests._path_bytes(path)
 
-    def test_s3_replace_with_granted_attempt_verifies_history(self):
+    def test_s5_replace_over_limit_verifies_history(self):
         from knowledge_recovery import historical
-        ctx = self.fixture(change=False, integrate=False, capture="armed_implementation")
-        paths = list(ctx["boundary"]["allowed_paths"])
-        self.non_deliver(ctx)
-        self.submit(ctx, "grant", "grant-attempt",
-                    self.grant_payload(ctx, self.decision(ctx, "grant one more attempt for this work")))
-        self.submit(ctx, "rearm", "arm", self.arm_request(ctx, paths))
-        held = self.claim_armed(ctx)
-        for number in range(3, 7):  # slot_attempts is 5; the sixth attempt exists only through the grant
+        over = ["Attempt 6 exceeds slot_attempts=5."]
+        held = self.claim_armed(self.base())
+        self.assertNotIn("warnings", held["result"])
+        for number in range(2, 6):  # slot_attempts is 5
             held = self.claim_replacement(held, f"replace-{number}", self.replacement(held))
+            self.assertNotIn("warnings", held["result"])
+        self.assertEqual(held["boundary"]["attempt"], 5)
+        self.assertNotIn("warnings", self.view(held)[0])
+        payload = self.replacement(held)
+        publications = len(self.knowledge(held)["publications"])
+        held = self.claim_replacement(held, "replace-6", payload)
         self.assertEqual(held["boundary"]["attempt"], 6)
+        self.assertEqual(held["result"].get("warnings"), over)
+        self.assertEqual(len(self.knowledge(held)["publications"]), publications + 1)
+
+        state_path, workflow = held["root"] / held["state_ref"], held["workflow"]
+        before = state_path.read_bytes()
+        operation_id = f"{workflow}:p2-replace-6"
+        self.assertEqual(self.view(held)[0].get("warnings"), over)
+        recorded = held["operations"].operation(held["root"], operation_id, host=held["host"])
+        self.assertEqual(recorded["result"], held["result"])
+        replayed = _host_request(held["root"], "submit", {
+            "workflow_id": workflow, "expected_revision": held["revisions"]["replace-6"],
+            "operation_id": operation_id, "action": "claim", "payload": payload})
+        self.assertEqual(replayed["result"]["result"], held["result"])
+        self.assertIsNone(replayed.get("reservation"), "a replay grants no launch")
+        self.assertEqual(state_path.read_bytes(), before, "reading back writes nothing")
+
         held = self.finish_attempt(self.start_attempt(held), change=False, integrate=False, content=b"")
-        self.non_deliver(held, "non-delivery-granted")
+        self.non_deliver(held, "non-delivery-over")
+        self.assert_not_delivered(held)
         self.submit(held, "cancel", "cancel",
                     self.cancel_payload(self.decision(held, "cancel this workflow")))
         state = json.loads((held["root"] / held["state_ref"]).read_text(encoding="utf-8"))
@@ -1181,7 +1204,7 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         try:
             historical(held["root"], state)
         except CheckError as error:
-            self.fail(f"history refuses the granted replacement: {error.code}: {error}")
+            self.fail(f"history refuses the over-limit replacement: {error.code}: {error}")
 
     def veto(self, ctx, reservation=None):
         return host_callback(ctx["root"], ctx["workflow"], ctx["attempt_id"], {
@@ -1305,6 +1328,7 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         paths = list(held["boundary"]["allowed_paths"])
         for number in range(2, 6):  # slot_attempts is 5
             held = self.claim_replacement(held, f"replace-{number}", self.replacement(held))
+            self.assertNotIn("warnings", held["result"])
         self.assertEqual(held["boundary"]["attempt"], 5)
         held = self.start_attempt(held)
         root, workflow = held["root"], held["workflow"]
@@ -1342,17 +1366,18 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertTrue(native["handled"], native)
         self.assertEqual(written(), before, "late callbacks write nothing")
 
-        exhausted = self.refused(held, "arm-exhausted", "arm", self.arm_request(held, paths))
-        self.assertIn("slot_attempts_exhausted", f"{getattr(exhausted, 'code', '')} {exhausted}")
-        self.submit(held, "grant", "grant-attempt",
-                    self.grant_payload(held, self.decision(held, "grant one more attempt for this work")))
-        self.submit(held, "rearm-granted", "arm", self.arm_request(held, paths))
-        granted = self.claim_armed(held)
-        self.assertEqual(granted["boundary"]["attempt"], 6)
-        self.non_deliver(granted, "non-delivery-granted")
-        again = self.refused(held, "arm-exhausted-again", "arm", self.arm_request(held, paths))
-        self.assertIn("slot_attempts_exhausted", f"{getattr(again, 'code', '')} {again}",
-                      "one grant adds exactly one attempt")
+        over = ["Attempt 6 exceeds slot_attempts=5."]
+        self.assertNotIn("warnings", self.view(held)[0])
+        armed = self.submit(held, "rearm-over", "arm", self.arm_request(held, paths))
+        self.assertEqual(armed["result"].get("warnings"), over)
+        self.assertEqual(self.view(held)[0].get("warnings"), over, "inspect warns before the claim")
+        sixth = self.claim_armed(held)
+        self.assertEqual(sixth["boundary"]["attempt"], 6)
+        self.assertEqual(sixth["result"].get("warnings"), over)
+        self.assertEqual(self.view(sixth)[0].get("warnings"), over)
+        self.non_deliver(sixth, "non-delivery-over")
+        self.assertNotIn("warnings", self.view(sixth)[0])
+        self.assert_not_delivered(sixth)
 
     def publish_testing(self, ctx, delivery_return):
         from knowledge_transition import build_decision
@@ -1374,14 +1399,6 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         return _host_request(ctx["root"], "put-evidence", {
             "workflow_id": ctx["workflow"], "name_hint": "p2-user-decision.md",
             "content_text": f"User decision: {text}\n"})["result"]
-
-    def work_id(self, ctx):
-        entry = self.view(ctx)[1]
-        self.assertIn("work_id", entry, "every attempt must carry its approval-issued work_id")
-        return entry["work_id"]
-
-    def grant_payload(self, ctx, decision):
-        return {"work_id": self.work_id(ctx), "user_decision_ref": decision}
 
     @staticmethod
     def successor_payload(kind, target, reason, decision):
@@ -1612,31 +1629,6 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertEqual(len(view["outstanding_attempt_ids"]), 1, "exactly one replacement is open")
         self.assertNotIn(ctx["attempt_id"], view["outstanding_attempt_ids"])
 
-    def test_p2_v006_exhausted_budget_needs_user_granted_attempt_once_and_replay_adds_nothing(self):
-        ctx = self.fixture(change=True, integrate=False)
-        paths = list(ctx["boundary"]["allowed_paths"])
-        for round_no in range(1, 5):  # slot_attempts is 5; four more attempts follow the first
-            self.non_deliver(ctx, f"non-delivery-{round_no}")
-            self.submit(ctx, f"replacement-{round_no}", "arm", self.arm_request(ctx, paths))
-            ctx = self.drive(ctx, change=True, integrate=False,
-                             content=f"p2 attempt {round_no}\n".encode())
-        self.non_deliver(ctx, "non-delivery-last")
-        exhausted = self.refused(ctx, "arm-exhausted", "arm", self.arm_request(ctx, paths))
-        self.assertIn("slot_attempts_exhausted", f"{getattr(exhausted, 'code', '')} {exhausted}")
-        no_decision = {"work_id": self.work_id(ctx)}
-        self.refused(ctx, "grant-no-decision", "grant-attempt", no_decision)
-        decision = self.decision(ctx, "grant one more attempt for the retired PRE work")
-        payload = self.grant_payload(ctx, decision)
-        granted = self.submit(ctx, "grant", "grant-attempt", payload)
-        self.assertEqual(granted["status"], "committed")
-        self.assertEqual(self.replay(ctx, "grant", "grant-attempt", payload), granted)
-        self.submit(ctx, "replacement-granted", "arm", self.arm_request(ctx, paths))
-        ctx = self.drive(ctx, change=True, integrate=False, content=b"p2 granted attempt\n")
-        self.non_deliver(ctx, "non-delivery-granted")
-        again = self.refused(ctx, "arm-exhausted-again", "arm", self.arm_request(ctx, paths))
-        self.assertIn("slot_attempts_exhausted", f"{getattr(again, 'code', '')} {again}",
-                      "one grant and its replay must add exactly one attempt")
-
     def test_p2_v006_cancel_requires_user_decision_and_reaches_cancelled_without_delivery(self):
         ctx = self.fixture(change=True, integrate=False)
         root, state_ref = ctx["root"], ctx["state_ref"]
@@ -1653,14 +1645,12 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertEqual(ctx["git"](root, "rev-parse", "HEAD"), head)
         self.assertEqual(self.replay(ctx, "cancel", "cancel", payload), response)
 
-    def test_p2_v006_budget_successor_and_cancel_refuse_forged_user_decisions(self):
+    def test_p2_v006_successor_and_cancel_refuse_forged_user_decisions(self):
         ctx = self.debted()
         receipt = self.receipt(ctx)
         forged = (True, "approved", {"ref": ".agents/orchestration/runtime/missing.json",
                                      "sha256": "0" * 64})
         for index, decision in enumerate(forged):
-            self.refused(ctx, f"forged-grant-{index}", "grant-attempt",
-                         self.grant_payload(ctx, decision))
             self.refused(ctx, f"forged-successor-{index}", "successor",
                          self.successor_payload("accept-as-is", receipt["receipt_id"], "forged", decision))
             self.refused(ctx, f"forged-cancel-{index}", "cancel", self.cancel_payload(decision))
@@ -1968,26 +1958,13 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertEqual(after["claim"], before["claim"], f"{label}: no claim may be created")
         self.assertEqual(after["boundary"], before["boundary"], f"{label}: no boundary may be armed")
 
-    def p2_exhausted(self):
-        """A PRE work whose five attempts all failed and were retired as non-delivered."""
-        ctx = self.fixture(change=True, integrate=False)
-        paths = list(ctx["boundary"]["allowed_paths"])
-        for round_no in range(1, 5):
-            self.non_deliver(ctx, f"p018-non-delivery-{round_no}")
-            self.submit(ctx, f"p018-replacement-{round_no}", "arm", self.arm_request(ctx, paths))
-            ctx = self.drive(ctx, change=True, integrate=False,
-                             content=f"p2 v018 attempt {round_no}\n".encode())
-        self.non_deliver(ctx, "p018-non-delivery-last")
-        return ctx, paths
-
-    def test_p2_v018_grant_successor_and_cancel_reject_missing_consent_with_unchanged_counters(self):
+    def test_p2_v018_successor_and_cancel_reject_missing_consent_with_unchanged_counters(self):
         ctx = self.debted()
         receipt = self.receipt(ctx)
         before = self.p2_counters(ctx)
         self.assertEqual(before["outstanding"], [])
         self.assertEqual(before["delivered"], [])
-        missing = (("grant-attempt", {"work_id": self.work_id(ctx)}),
-                   ("successor", {"kind": "accept-as-is", "target": receipt["receipt_id"],
+        missing = (("successor", {"kind": "accept-as-is", "target": receipt["receipt_id"],
                                   "reason": "keep the delta"}),
                    ("cancel", {}))
         for action, payload in missing:
@@ -2006,38 +1983,6 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.p2_assert_no_launch_or_accept(ctx, before, "consented cancel")
         state = json.loads((ctx["root"] / ctx["state_ref"]).read_text(encoding="utf-8"))
         self.assertEqual(state["current_state"], "CANCELLED")
-
-    def test_p2_v018_exhausted_work_needs_consented_grant_that_adds_one_attempt_and_launches_nothing(self):
-        ctx, paths = self.p2_exhausted()
-        before = self.p2_counters(ctx)
-        self.assertEqual(before["outstanding"], [])
-        exhausted = self.refused(ctx, "p018-arm-exhausted", "arm", self.arm_request(ctx, paths))
-        self.assertIn("slot_attempts_exhausted", f"{getattr(exhausted, 'code', '')} {exhausted}")
-        self.refused(ctx, "p018-grant-no-decision", "grant-attempt", {"work_id": self.work_id(ctx)})
-        self.p2_assert_no_launch_or_accept(ctx, before, "grant without consent")
-        payload = self.grant_payload(ctx, self.decision(ctx, "grant one more attempt for the retired work"))
-        granted = self.submit(ctx, "p018-grant", "grant-attempt", payload)
-        self.assertEqual(granted["status"], "committed")
-        self.p2_assert_no_launch_or_accept(ctx, before, "consented grant")
-        self.assertEqual(self.replay(ctx, "p018-grant", "grant-attempt", payload), granted)
-        self.p2_assert_no_launch_or_accept(ctx, before, "grant replay")
-        self.assertNotIn("complete", self.view(ctx)[0]["allowed_actions"],
-                         "a grant must not bypass PRE, TESTING, review or checkpoint")
-        self.submit(ctx, "p018-arm-granted", "arm", self.arm_request(ctx, paths))
-        ctx = self.drive(ctx, change=True, integrate=False, content=b"p2 v018 granted attempt\n")
-        self.non_deliver(ctx, "p018-non-delivery-granted")
-        again = self.refused(ctx, "p018-arm-after-grant", "arm", self.arm_request(ctx, paths))
-        self.assertIn("slot_attempts_exhausted", f"{getattr(again, 'code', '')} {again}",
-                      "one consented grant adds exactly one attempt")
-        self.assertEqual(self.p2_counters(ctx)["delivered"], [])
-
-    def test_p2_v018_grant_is_refused_while_an_attempt_of_the_work_is_not_retired(self):
-        ctx = self.fixture(change=True, integrate=False)
-        before = self.p2_counters(ctx)
-        self.assertEqual(before["outstanding"], [ctx["attempt_id"]], "the terminal attempt is not yet retired")
-        payload = self.grant_payload(ctx, self.decision(ctx, "grant while the attempt is still unretired"))
-        self.refused(ctx, "p018-grant-unretired", "grant-attempt", payload)
-        self.p2_assert_no_launch_or_accept(ctx, before, "grant with an unretired attempt")
 
     def test_p2_v018_non_delivery_needs_no_consent_but_launches_and_accepts_nothing(self):
         ctx = self.fixture(change=True, integrate=False)

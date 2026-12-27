@@ -179,7 +179,7 @@ class CoreBoundaryTests(unittest.TestCase):
         failed = [(first, {"outcome": "failed"})]
         for historical in (False, True):
             with self.subTest(historical=historical):
-                core.check_retry_predecessor({}, second, failed, historical=historical)
+                core.check_retry_predecessor(second, failed, historical=historical)
                 for name, boundary, prior in (
                         ("boolean ordinal", {**second, "attempt": True}, failed),
                         ("ordinal without a predecessor", second, []),
@@ -187,7 +187,7 @@ class CoreBoundaryTests(unittest.TestCase):
                         ("predecessor under another role", {**second, "role": "implementer"}, failed),
                         ("predecessor in another state", {**second, "state": "REMEDIATION"}, failed)):
                     with self.assertRaises(CheckError, msg=name) as caught:
-                        core.check_retry_predecessor({}, boundary, prior, historical=historical)
+                        core.check_retry_predecessor(boundary, prior, historical=historical)
                     self.assertEqual(caught.exception.code, "retry_predecessor_invalid", name)
 
     def test_vp002_dispatch_schedule_order_and_writer_role_do_not_depend_on_a_profile(self):
@@ -461,12 +461,12 @@ class Incident20261208CharacterizationTests(unittest.TestCase):
                  "state": "IMPLEMENTATION", "role": "implementer",
                  "intent_digest": intent, "slot_id": core.logical_slot(state, intent)}
         second = {**first, "dispatch_id": "impl-02", "attempt": 2}
-        core.check_retry_predecessor({}, first, [])
+        core.check_retry_predecessor(first, [])
         with self.assertRaises(CheckError) as failure:
-            core.check_retry_predecessor({}, second, [(first, {"outcome": "accepted"})])
+            core.check_retry_predecessor(second, [(first, {"outcome": "accepted"})])
         self.assertEqual(failure.exception.code, "retry_predecessor_invalid")
         # A genuine retry must remain possible, and only after failure.
-        core.check_retry_predecessor({}, second, [(first, {"outcome": "failed"})])
+        core.check_retry_predecessor(second, [(first, {"outcome": "failed"})])
 
     def test_w00_operational_blocker_is_compared_to_agent_event(self):
         import knowledge_transition as transition
@@ -1003,36 +1003,25 @@ execution_units:
                  "intent_digest": intent, "execution_unit_id": "TASK-001", "slot_id": a, "attempt": 1}
         second = {**first, "dispatch_id": "impl-02", "execution_unit_id": "TASK-002", "slot_id": b}
         records = [(first, {"outcome": "accepted"})]
-        core.check_retry_predecessor({}, second, [(x,y) for x,y in records if x["slot_id"]==b])
+        core.check_retry_predecessor(second, [(x,y) for x,y in records if x["slot_id"]==b])
         retry = {**first, "dispatch_id": "impl-03", "attempt": 2}
         for historical in (False, True):
             with self.assertRaises(CheckError):
-                core.check_retry_predecessor({}, retry, records, historical=historical)
+                core.check_retry_predecessor(retry, records, historical=historical)
             failed = [(first, {"outcome": "failed"})]
-            core.check_retry_predecessor({}, retry, failed, historical=historical)
+            core.check_retry_predecessor(retry, failed, historical=historical)
             with self.assertRaises(CheckError):
-                core.check_retry_predecessor({}, {**retry, "execution_unit_id": "TASK-002"},
+                core.check_retry_predecessor({**retry, "execution_unit_id": "TASK-002"},
                                              failed, historical=historical)
             with self.assertRaises(CheckError):
-                core.check_retry_predecessor({}, {**retry, "intent_digest": "b" * 64},
+                core.check_retry_predecessor({**retry, "intent_digest": "b" * 64},
                                              failed, historical=historical)
-        # VP-004: five attempts per work on any unit, the sixth is refused with the single public code.
         def refusal(boundary, prior, historical):
             try:
-                core.check_retry_predecessor({}, boundary, prior, historical=historical)
+                core.check_retry_predecessor(boundary, prior, historical=historical)
             except CheckError as caught:
                 return caught.code
             return None
-        def numbered(n):
-            return {**first, "dispatch_id": f"impl-b{n:02d}", "attempt": n}
-        spent = [(numbered(n), {"outcome": "failed"}) for n in range(1, 6)]
-        for historical in (False, True):
-            for n in range(1, 6):
-                self.assertIsNone(refusal(numbered(n), spent[:n - 1], historical),
-                                  f"attempt {n} of one work must be admitted (budget is five, historical={historical})")
-            self.assertEqual(refusal(numbered(6), spent, historical), "slot_attempts_exhausted")
-            self.assertEqual(refusal({**numbered(6), "intent_digest": "b" * 64}, spent, historical),
-                             "slot_attempts_exhausted", "an intent revision must keep the consumed spend")
         # VP-005: after a failure-route re-entry only the failed work reopens, with the next ordinal.
         reopened = core.logical_slot(reentered, intent, execution_unit_id="TASK-001", role="implementer")
         prior = [(x, y) for x, y in [(first, {"outcome": "failed"})] if x["slot_id"] == reopened]
@@ -1187,31 +1176,6 @@ execution_units:
         self.assertEqual(staging_slot(legacy,early),"try-1")
         self.assertFalse(deferral_allowed(legacy,early))
         self.assertTrue(deferral_allowed(legacy,retry))
-
-    def test_w06_sixth_attempt_needs_a_user_grant(self):
-        from check_knowledge_targets import canonical_digest
-        def record(attempt):
-            did="TASK-002-"+str(attempt)
-            b={"state":"IMPLEMENTATION","role":"implementer","execution_unit_id":"TASK-002",
-               "intent_digest":"a"*64,"slot_id":"slot-TASK-002","attempt":attempt,"dispatch_id":did,
-               "execution_unit_projection_digest":"b"*64,
-               "execution_unit_scope_digest":canonical_digest(["src/b.py"]),"allowed_paths":["src/b.py"]}
-            e={"dispatch_id":did,"outcome":"failed","receipt":{"ref":did+"-receipt"},
-               "return":{"ref":did+"-return"},"boundary":{"ref":did+"-boundary"}}
-            return b,e
-        # REQ-002 / VP-018 (PRE-O-020): every work has a budget of five attempts and no grant is implied.
-        spent=[record(n) for n in range(1,6)]
-        def refusal(attempt,prior,historical):
-            try:
-                core.check_retry_predecessor({},record(attempt)[0],prior,historical=historical)
-            except CheckError as caught:
-                return caught.code
-            return None
-        for historical in (False,True):
-            self.assertIsNone(refusal(5,spent[:4],historical),
-                              f"attempt five must be admitted after four failures (historical={historical})")
-            self.assertEqual(refusal(6,spent,historical),"slot_attempts_exhausted",
-                             f"the sixth attempt needs a user grant (historical={historical})")
 
     def test_w06_migrated_repair_eligibility_is_not_generic_cross_intent_authority(self):
         from knowledge_execution_units import repair_intent_eligible, UNIT_REVISION_CONTRACT

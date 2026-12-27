@@ -193,7 +193,7 @@ Before any implementation allocation, an unprofiled debt-free plan may replace i
 
 ### POST production-failure re-entry
 
-On a genuine TESTING `production_failure` back to IMPLEMENTATION, only disjoint non-staged units may carry a committed completion under the same exact intent and projection, if its original slot and retained receipt verify and files and the whole dependency-receipt closure are fresh. Units named in the [failure scope](./RUNTIME_RECOVERY_CORRECTION.md#direct-failure-scope) never carry and need a replacement. Any attempt in the new entry shadows the old completion, so old success never hides a failed attempt. A newer dependency receipt invalidates downstream completion and requires new eligible delivery. Attempt spend and grants stay cumulative across entries. Exit needs a successful return in the current entry.
+On a genuine TESTING `production_failure` back to IMPLEMENTATION, only disjoint non-staged units may carry a committed completion under the same exact intent and projection, if its original slot and retained receipt verify and files and the whole dependency-receipt closure are fresh. Units named in the [failure scope](./RUNTIME_RECOVERY_CORRECTION.md#direct-failure-scope) never carry and need a replacement. Any attempt in the new entry shadows the old completion, so old success never hides a failed attempt. A newer dependency receipt invalidates downstream completion and requires new eligible delivery. Spent attempts stay cumulative across entries. [Ceilings warn](./RUNTIME_CONTRACT.md#ceiling-warnings), not refuse work. Exit needs a successful return in the current entry.
 
 ### Successor rewind re-entry
 

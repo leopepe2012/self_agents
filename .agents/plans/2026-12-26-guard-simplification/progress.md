@@ -6,11 +6,11 @@
 
 ## Trạng thái hiện tại
 
-- Phase: **Bước 2 (S3) đã đóng.** Bước 3 (S5) đang ở PLANNING, chờ user duyệt plan. Bước 2: lát A (`fbdcfcc`), lát B (`adaa91c`) và lát C (`replace missing returns on the next claim`) đã review và commit. Lát D, lát cuối, đã review và commit (`remove manual recovery and stop fences`). PR #5 (`main3`) CI xanh 11/11 job trên `fc9500a`. TASK-012 đã đóng: năm bộ Windows đầy đủ chạy xanh tại máy trên `fc9500a`, thay lượt `workflow_dispatch` (user đồng ý). `origin/main` = `fc9500a`.
+- Phase: **Bước 2 (S3) đã đóng.** Bước 3 (S5, nới cả ba trần): code đã review và commit (`warn on excess attempts and review cycles`), TASK-004 còn MỞ, chờ lượt trọn bộ trên bản cuối. Bước 2: lát A (`fbdcfcc`), lát B (`adaa91c`) và lát C (`replace missing returns on the next claim`) đã review và commit. Lát D, lát cuối, đã review và commit (`remove manual recovery and stop fences`). PR #5 (`main3`) CI xanh 11/11 job trên `fc9500a`. TASK-012 đã đóng: năm bộ Windows đầy đủ chạy xanh tại máy trên `fc9500a`, thay lượt `workflow_dispatch` (user đồng ý). `origin/main` = `fc9500a`.
 - Checkout: worktree của Bước 1 đã gỡ. Branch `feat/guard-simplification` còn, cùng commit với `main`. Làm Bước 2 trên branch này ở checkout chính.
-- Approval: sáu quyết định "nới" (form Ask), cách A, `design.md`, plan Bước 1 và plan Bước 2 (user, 2026-12-26).
-- Plan: Bước 1 `.agents/plans/2026-12-26-guard-simplification-s1/`; Bước 2 `.agents/plans/2026-12-26-guard-simplification-s2/`; Bước 3 `.agents/plans/2026-12-26-guard-simplification-s3/` (chờ duyệt).
-- Bước tiếp: user duyệt plan Bước 3 và quyết trần thứ ba `testing.max_cycles` (nới cùng hay giữ). Nếu nới, `planner` sửa plan trước; sau đó TASK-001 (`tester`, PRE) theo `tasks.md` của Bước 3. Để lại: CR-003 có sẵn từ trước (`inspect` không gợi ý `arm` khi có nợ chưa gắn). Không thăm dò host bằng `inspect` với ID giả. `ovnfs` không chạy được trên máy này. PR: https://github.com/leopepe2012/self_agents/pull/5 (remote `main3`, không phải `origin`), head `fc9500a`. Lượt `workflow_dispatch` phải do user bấm: tài khoản `chiendao1808` bị GitHub tắt Actions.
+- Approval: sáu quyết định "nới" (form Ask), cách A, `design.md`, plan Bước 1 và plan Bước 2 (user, 2026-12-26); plan Bước 3 với phương án A, gồm cả trần `testing.max_cycles` (user, 2026-12-27).
+- Plan: Bước 1 `.agents/plans/2026-12-26-guard-simplification-s1/`; Bước 2 `.agents/plans/2026-12-26-guard-simplification-s2/`; Bước 3 `.agents/plans/2026-12-26-guard-simplification-s3/`.
+- Bước tiếp: user khởi động lại OMP và push branch lên `main3` để PR #5 chạy CI. Main kiểm CI đúng SHA (số ca từng bộ, candidate_integration 101), host mới, inventory, nhóm C của `verification-plan.md` Bước 3 và năm bộ Windows tại máy; đủ thì đóng TASK-004 và Bước 3. Sau đó lập plan Bước 4 (S6, staging). Để lại: CR-003 có sẵn từ trước (`inspect` không gợi ý `arm` khi có nợ chưa gắn). Không thăm dò host bằng `inspect` với ID giả. `ovnfs` không chạy được trên máy này. PR: https://github.com/leopepe2012/self_agents/pull/5 (remote `main3`, không phải `origin`), head `fc9500a`. Lượt `workflow_dispatch` phải do user bấm: tài khoản `chiendao1808` bị GitHub tắt Actions.
 - Bài học cho các bước sau: `TARGETS:` cách bằng dấu phẩy; writer không dùng được `wait`, nên lệnh dài chạy foreground hoặc main nhận job; implementer không có shell và không xoá được file, nên main chạy compile, validator, test; sửa Python thì khởi động lại OMP trước TESTING.
 
 ## Lịch sử
@@ -129,15 +129,21 @@
 | 2026-12-27 | TESTING | User đã push; main kiểm `origin/main` = `fc9500a`. Trên `origin` không có lượt CI nào. Còn thiếu bộ Windows đầy đủ trên bản cuối | `fc9500a` |
 | 2026-12-27 | TESTING | User đồng ý chạy bộ Windows đầy đủ tại máy thay `workflow_dispatch`. Trên `fc9500a`, host khởi động 14:34:53, sau commit code cuối `ec7e391` (14:10:47): state_publication 24, round2 24, worktree 16, crash 37, task guard `.mjs` 88, tất cả xanh. Cùng CI của PR #5 (11/11), **đóng TASK-012 và Bước 2** | `proc://git-rev`; `proc://python-unittest`; `proc://node-test`; run 52093479666 |
 | 2026-12-27 | PLANNING | `planner` viết plan Bước 3 (một lát, bốn task, ước giảm khoảng 130 dòng script); validator plan exit 0. Phát hiện trần thứ ba `testing.max_cycles` (mặc định 3, `knowledge_transition.py`) vẫn chặn vào TESTING lần 4, nên review lần 4 không tới được. `design.md` chỉ duyệt hai trần: hỏi user | `agent://S3Plan` |
+| 2026-12-27 | PLANNING | User duyệt plan Bước 3 với phương án A: nới cả ba trần, TESTING vượt `testing.max_cycles` cũng chỉ cảnh báo. Dispatch `planner` bổ sung; không trình lại trừ khi phát sinh thay đổi khác | `agent://S3PlanTesting` |
+| 2026-12-27 | PLANNING | Plan Bước 3 thêm REQ-005, PRE-O-004 cho trần TESTING: cảnh báo nằm ở kết quả `transition-publish`, không lặp ở `inspect`; `knowledge_transition.py` thêm vào TASK-002. Validator plan exit 0 | `agent://S3PlanTesting` |
+| 2026-12-27 | PRE_IMPLEMENT_TESTING | TASK-001 xong. Đỏ đúng lý do: `test_s5_replace_over_limit…`, `test_s3_non_delivery_without_terminal` (`slot_attempts_exhausted`), `test_candidate_review_findings_and_production_remediation` (`Review cycle limit exhausted`, `Testing cycle limit exhausted`). Chín ca đã sửa khác xanh. Tên test đối chiếu HEAD: không mất ca nào ngoài bảng; candidate còn 101. Lời gọi `check_retry_predecessor` trong test đổi chữ ký sau TASK-002 | `agent://S3PreTests`; `proc://python-unittest-2`; `proc://python-unittest-3` |
+| 2026-12-27 | IMPLEMENTATION | Dispatch TASK-002 (code) và TASK-003 (tài liệu) song song, file không giao nhau | `agent://S3ImplCode`; `agent://S3ImplDocs` |
+| 2026-12-27 | IMPLEMENTATION | TASK-002, TASK-003 xong; đổi lời gọi test theo chữ ký mới. Review sớm: chấp nhận, hai mục Low (trần review hỏng, chú thích cũ) đã sửa. Xanh trên code hiện tại: compile, discovery 1.267, validator, core 53, 13 ca recovery, 7 ca candidate (gồm ca vượt cả ba trần), tester_stage 51. Script Bước 3: +81/−216 | `agent://S3ImplCode`; `agent://S3ImplDocs`; `agent://S3TestSignatures`; `agent://S3ReviewEarly`; `agent://S3FixSmoke`; `agent://S3FixLow`; `proc://python-compileall`; `proc://python-unittest-4`; `proc://python-unittest-5` |
+| 2026-12-27 | CODE_REVIEW | Review chính thức Bước 3: Accept, hai mục Low. Đã sửa cả hai: cảnh báo review chỉ xét trần là số dương; ca cảnh báo TESTING kiểm cả hai phía trên cả hai đường publish (chạy lại xanh). Commit, không kèm `.omp/config.yml` | `agent://S3ReviewFinal`; `agent://S3FixLimit`; `agent://S3FixPaths`; `proc://python-unittest-6` |
 
 ## Mở phiên mới
 
 Dán làm tin nhắn đầu tiên trong OMP mở tại checkout chính, branch `feat/guard-simplification`:
 
 ```text
-Tiếp tục shadow workflow nới và bỏ guard, Bước 2. Nguồn trạng thái:
+Tiếp tục shadow workflow nới và bỏ guard, Bước 3. Nguồn trạng thái:
 .agents/plans/2026-12-26-guard-simplification/progress.md. Đọc file đó, design.md cùng thư mục,
-rồi bốn file trong .agents/plans/2026-12-26-guard-simplification-s2/. Plan đã được duyệt.
+rồi bốn file trong .agents/plans/2026-12-26-guard-simplification-s3/. Plan đã được duyệt.
 Không create_workflow, không dùng runtime v6. Làm tiếp từ mục "Bước tiếp"; ghi một dòng Lịch sử
 sau mỗi việc. Dispatch writer bằng dòng TARGETS: đúng theo tasks.md.
 ```

@@ -15,7 +15,7 @@ This is the canonical runtime contract. The orchestrator reads and applies it wh
 
 | Area | Exceptions that require it |
 |---|---|
-| Attempts | A veto; an uncertain or abandoned claim; repeating an unclaimed arm; attempt exhaustion or a grant; any further attempt for a work that already has one, including re-entry after a failure, a finding or `BLOCKED` |
+| Attempts | A veto; an uncertain or abandoned claim; repeating an unclaimed arm; any further attempt for a work that already has one, including re-entry after a failure, a finding or `BLOCKED` |
 | Refusals | An actual admission refusal; an operational `BLOCKED` |
 | Results | A launched attempt without acceptable delivery; a lost terminal callback or recovery from a retained terminal snapshot; open integration debt |
 | Routes | Publishing any route that withdraws an existing accepted head, including `production_failure` and `findings_found` (see the [route table](./RUNTIME_RECOVERY_CORRECTION.md#effective-work)): read it before you publish the route |
@@ -74,7 +74,7 @@ Only an explicit `advisor_mode: checkpoint` at creation opts in. Bootstrap pins 
 - `workflows` lists `file`, `current_state` and `settled` in filename order. Only `COMPLETED`, `CANCELLED` and `DEFERRED` are settled. Any other nonblank state string sets `unsettled` to true, including `BLOCKED` and approval waits.
 - Unreadable or unsafe files, invalid JSON and missing or invalid states appear by filename in `warnings` instead of `workflows`. They set `complete` to false independently of `unsettled`. The [external writer guard](#omp-scoped-admission) reports each warning but still uses the readable states. A failed scan or unusable response refuses admission.
 - `create_workflow` serializes the scan and publication under the checkout's `.workflow-create` guard. A running workflow or any warning causes `operation_conflict` without creating state. The error identifies the occupying workflow or names unreadable files to move out of the runtime directory before creation.
-- Terminal [maintenance obligations](./RUNTIME_RECOVERY_CORRECTION.md#inventory-and-grants) stay with their workflow. Claims and Git publication do not check other workflows' attempts or pending effects.
+- Terminal [maintenance obligations](./RUNTIME_RECOVERY_CORRECTION.md#inventory) stay with their workflow. Claims and Git publication do not check other workflows' attempts or pending effects.
 
 ### Exit inventory report
 
@@ -448,18 +448,30 @@ A dispatch uses one attempt for one occurrence of one work.
 - **Work.** `work_id = (workflow, role, phase, unit_id|default, generation)` is immutable and issued by approval. Each implementation unit and each PRE unit is one work. A phase without units has one default work per role and phase. `generation` increases only when a new approval declares genuinely new work for the same key with `new_generation: true`. A changed intent digest alone does not increase it.
 - **Occurrence.** `occurrence_id = (work_id, ordinal)`. The ordinal increases monotonically per work. An occurrence has at most one effective head, that is, one current accepted result.
 - **Spent attempts.** Count every claimed attempt, including one replaced as `not_delivered`. An evidenced synchronous veto (`not_started`) does not count and permits an unchanged retry without a changed prompt or `reason_ref`.
-- **Budget.** Each work has five attempts (`slot_attempts`), plus one for each user grant for that `work_id`. There is no aggregate limit per root, workflow or category.
-- **No reset.** Only different work with a new approval starts with a fresh budget. Rewording, a new occurrence, cycle, dispatch ID, intent or schedule, or missing metrics never resets it.
+- **Ceilings warn.** `slot_attempts` defaults to five per work. `execution.max_review_cycles` defaults to three. Exceeding either does not refuse work or require another user decision.
+- **No reset.** Rewording, a new occurrence, cycle, dispatch ID, intent or schedule, or missing metrics never resets spent attempts.
 
 Admit an occurrence only when all of this holds:
 
-1. The spent attempts are below the budget.
-2. The work has no effective head.
-3. The nearest predecessor attempt, if any, is retired, or the same-work replacement claim retires it atomically.
-4. The workflow has no pending Git effect requiring reconciliation.
-5. No integration debt blocks the work.
+1. The work has no effective head.
+2. The nearest predecessor attempt, if any, is retired, or the same-work replacement claim retires it atomically.
+3. The workflow has no pending Git effect requiring reconciliation.
+4. No integration debt blocks the work.
 
 Prepare, claim and historical replay also check the retry predecessor and effective schedule. Claim rechecks slot, entry, approval, attempt identity, unused dispatch ID and staging reservation before any spawn. For [same-work replacement](./RUNTIME_RECOVERY_CORRECTION.md#shared-retirement), read-only prepare computes `prior` as if the held attempt had closed without delivery and refuses a different slot. Claim checks the same slot, phase, role, intent, unit, scope and tester cycle. A refused claim preserves the held claim, boundary and attempt; the host may record the refusal. If admission refuses, or the work already has an attempt, that is an [exception](#when-to-read-the-recovery-contract).
+
+#### Ceiling warnings
+
+Successful `arm`, `review-arm`, `claim` (replacement included) and `finalize-return` results include `warnings` only when a ceiling is exceeded. `inspect` puts the same warnings at top level for the held boundary, even before claim. Use the boundary's attempt and, for a reviewer, `boundary.cycle + 1`. Keep attempt before review:
+
+- `Attempt 6 exceeds slot_attempts=5.`
+- `Review cycle 4 exceeds max_review_cycles=3.`
+
+Use the actual numbers. Omit `warnings` when neither ceiling is exceeded. Never write warnings into a boundary, claim, receipt or resolution.
+
+A valid transition into a new TESTING cycle increases `testing.cycle` once, even above `testing.max_cycles`. Only that `transition-publish` result includes `Testing cycle 4 exceeds testing.max_cycles=3.` with the actual numbers when above the ceiling. Resume from BLOCKED neither increases the cycle nor repeats the warning. `inspect` does not report this transition warning. Ordinary updates cannot change either testing cycle field.
+
+Exact replay and `operation` return the recorded result and warnings without another state write. Main relays each new warning verbatim to the user with the work it concerns, then continues without waiting for a reply. Do not repeat it when re-reading the same attempt or transition. Read the original operation after reply loss. A warning proves no execution, dispatch authority, test pass or review acceptance.
 
 #### Claim and lifecycle evidence
 
@@ -495,7 +507,7 @@ The existing closures remain available when no immediate replacement is wanted:
    - Drift or refusal leaves the work open. An explicit rejection retires it without delivery.
    - Integration retires the workspace but does not accept the return. While finalization is pending, it is waiting debt and blocks forward transition or completion. Same-work replacement or optional `non-delivery` closes that wait without new debt. A real integrated failure still opens debt.
    - If the callback was lost, `inspect` shows the retained snapshot or an exact `recovery` payload. Follow [snapshot reconciliation](./RUNTIME_RECOVERY_CORRECTION.md#snapshot-reconciliation). After a crash behind the terminal CAS, collect the exact attempt's markers regardless of native lifecycle evidence; keep pin-recovery checks, live delegated-writer exclusion and foreign-marker/OID refusal. A reviewer releases its exact parent marker under the lock after retaining terminal evidence and before its `integrated/no_delta` CAS; after CAS finalize directly, and before CAS reconcile the retained terminal.
-2. `non-delivery` with the exact `attempt_id` and `reason_ref` closes without a terminal or immediate replacement. It preserves workspace and evidence without importing an unintegrated delta. It works for a silent attempt at the budget limit so a user grant can follow. Late callbacks write nothing.
+2. `non-delivery` with the exact `attempt_id` and `reason_ref` closes without a terminal or immediate replacement. It preserves workspace and evidence without importing an unintegrated delta. The next eligible attempt needs no extra permission for exceeding a ceiling. Late callbacks write nothing.
 
 A spawn with a positive veto [bound to this attempt](#claim-and-lifecycle-evidence) is nonexecution, not a third closure for launched work.
 
@@ -566,7 +578,7 @@ More than one declared unit, a stale, skipped or failed unit, and a changed decl
 
 #### Knowledge staging
 
-**Reserve before plan review and approval.** With enabled target or registry obligations, explicit opt-in bootstrap included, reserve every early mutating dispatch ID in execution order: the PRE tester, declared PREPARE_CODEBASE and other early producers. Place each likely bounded retry immediately after its first attempt. The designated writer comes last. `activation-intent` repeats the check. Do not invent a schedule for a plan without capture. Reservations do not increase any attempt budget.
+**Reserve before plan review and approval.** With enabled target or registry obligations, explicit opt-in bootstrap included, reserve every early mutating dispatch ID in execution order: the PRE tester, declared PREPARE_CODEBASE and other early producers. Place each likely retry immediately after its first attempt. The designated writer comes last. `activation-intent` repeats the check. Do not invent a schedule for a plan without capture. Reservations do not reset attempt accounting.
 
 - Only the named earlier IDs may carry pending knowledge. A successful slot never renews. A writer retry, and an unreserved retry after the writer, requires explicit reapproval.
 - With any bound schedule, every profile refuses an unscheduled pending PRE with `pending_schedule_missing` before baseline capture or allocation, at prepare and arm, and again at claim. At the same points pending PREPARE_CODEBASE and PRE each need an exact earlier reserved non-writer ID.
@@ -597,7 +609,7 @@ Rules for every such handover:
 
 #### Staging amendment
 
-Later PRE reservations need the separately user-approved operation `amend-staging-schedule`. It never extends a retry budget and is never replaced by a rebind. Run the read-only `core-request-preflight --preflight-operation amend-staging-schedule --core-request <request>`, then `submit` the action by CAS. The request is exactly `{amendment: EvidencePointer}`. The existing request builder supports it, while the [main checkpoint commands](#main-checkpoint-commands) admit only its preflight.
+Later PRE reservations need the separately user-approved operation `amend-staging-schedule`. It never resets attempt accounting and is never replaced by a rebind. Run the read-only `core-request-preflight --preflight-operation amend-staging-schedule --core-request <request>`, then `submit` the action by CAS. The request is exactly `{amendment: EvidencePointer}`. The existing request builder supports it, while the [main checkpoint commands](#main-checkpoint-commands) admit only its preflight.
 
 - The immutable `knowledge-staging-amendment/v1` record has `contract`, `workflow_id`, `intent`, `prior_schedule_digest`, `new_schedule`, `previous_amendment` (pointer or null), `after_boundary_count`, `boundary_prefix_digest`, `entry_sequence`, `history_digest`, `intent_provenance`, `authorization` (`operation_id`, `revision`), `reason` and `approval`.
 - The approval is exactly `knowledge-staging-amendment-approval/v1`, `confirmed: true`, an actual `user-approval:` reference, and `amendment` equal to the record without its approval pointer. It records the approval; it does not authenticate the human.

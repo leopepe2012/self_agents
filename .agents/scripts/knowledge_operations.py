@@ -41,8 +41,8 @@ ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SHA = re.compile(r"[a-f0-9]{64}")
 ACTIONS = frozenset(PUBLISH_OPERATIONS) | {"bootstrap-publish", "ordinary-publish", "transition-publish",
                                          "reconcile-snapshot", "cancel"}
-_UNRECEIPTED_REFUSALS = frozenset({"grant-attempt", "non-delivery", "successor", "cancel"})
-_UNRECEIPTED_CODES = frozenset({"slot_attempts_exhausted", "integrated_debt", "corrupt_control",
+_UNRECEIPTED_REFUSALS = frozenset({"non-delivery", "successor", "cancel"})
+_UNRECEIPTED_CODES = frozenset({"integrated_debt", "corrupt_control",
                                 "successor_correction_invalid"})
 _DEBT_BLOCKED = frozenset({"arm", "review-arm", "claim", "complete"})
 _REQUEST = ContextVar("workflow_operation", default=None)
@@ -706,8 +706,9 @@ def _inspect_view(root, workflow_id, ref, state, revision, host):
         # Design §4.1: an armed boundary not yet claimed is its attempt in lifecycle `unclaimed`;
         # it is outstanding, but only claimed attempts gate the attempt-level actions below.
         unclaimed = []
+        boundary = core.pointer(root, workflow_id, parent) if parent else None
         if parent:
-            armed = core.pointer(root, workflow_id, parent).get("attempt_id")
+            armed = boundary.get("attempt_id")
             if armed is not None and armed not in k.get("attempts", {}):
                 unclaimed.append(armed)
         blockers = []
@@ -729,7 +730,6 @@ def _inspect_view(root, workflow_id, ref, state, revision, host):
                     actions -= {"arm", "review-arm"}
             if not outstanding:
                 actions.discard("reconcile-snapshot")
-            # Silent claims can be closed even when no further attempt is admissible.
             if not any(a["boundary"] == parent and (a["outstanding"] or a["status"] == "integrated")
                        for a in attempts):
                 actions.discard("non-delivery")
@@ -765,6 +765,7 @@ def _inspect_view(root, workflow_id, ref, state, revision, host):
             actions = {pending["request"]["action"], "cancel"} if state["current_state"] not in TERMINAL else set()
         return {"workflow_id": workflow_id, "revision": revision, "phase": state["current_state"],
                 "publication_seq": k.get("publication_seq", 0),
+                **(core.ceiling_warnings(state, boundary) if parent else {}),
                 **({"pending_request": pending["request"]} if pending else {}),
                 "attempts": attempts, "outstanding_attempt_ids": outstanding + unclaimed,
                 "debt": debt_view,
@@ -945,8 +946,8 @@ def _claim(root, state, request, host):
             state["execution"][key] = candidate["execution"][key]
     if boundary["role"] == "tester":
         state["execution"]["dispatch_return"]["attempt_id"] = aid
-    return ({"outcome": "claimed", **{key: attempt[key] for key in ("dispatch_id", "slot_id", "attempt_id", "workspace")}},
-            markers, links)
+    return ({"outcome": "claimed", **{key: attempt[key] for key in ("dispatch_id", "slot_id", "attempt_id", "workspace")},
+             **({"warnings": proposal["warnings"]} if "warnings" in proposal else {})}, markers, links)
 
 
 def _active(root, state, aid, *, statuses=("open",)):
@@ -995,8 +996,6 @@ def _retire(root, state, attempt, boundary, chain, *, reason=None):
     attempt["delivery"] = resolution["outcome"]
     _save_attempt(root, k, attempt)
     core.closed(root, workflow, k)
-    return (boundary["attempt"] - (resolution["outcome"] == "not_started")) < projection.attempt_budget(
-        k, boundary["slot_id"], read=lambda ref: core.pointer(root, workflow, ref))
 
 
 def _non_deliver(root, state, payload):
@@ -1007,11 +1006,10 @@ def _non_deliver(root, state, payload):
     core.pointer(root, workflow, payload["reason_ref"], json=False)
     markers = _markers(root, state, attempt, boundary, chain)
     core.worktree.require_parent_idle(root, workflow, retiring=markers)
-    allowed = _retire(root, state, attempt, boundary, chain, reason=payload["reason_ref"])
+    _retire(root, state, attempt, boundary, chain, reason=payload["reason_ref"])
     git_state = projection.git_axis(attempt)
     return ({"outcome": attempt["delivery"], "attempt_id": attempt["attempt_id"], "outstanding": False,
-             "delivered": False, "git": git_state, "delivery": attempt["delivery"],
-             "replacement_allowed": allowed}, markers)
+             "delivered": False, "git": git_state, "delivery": attempt["delivery"]}, markers)
 
 
 def _markers(root, state, attempt, boundary, chain):
@@ -1260,41 +1258,6 @@ def _attempt_facts(state, payload, attempt_id, links=()):
     (linking them), so the fold sees every lifecycle change in one atomic group."""
     pin = state["execution"]["project_knowledge"]["attempts"][attempt_id]
     return projection.request_facts(payload) + list(links) + [{"kind": "attempt", "ref": dict(pin)}]
-
-
-def _grant(root, ref, state, request):
-    """Command (1), design §4.2: one more attempt for a work whose every attempt is retired.
-
-    Bound to the work, the user's retained decision and this operation; a decision
-    grants once, and the budget rises only from this publication on.
-    """
-    payload, revision = request["payload"], request["expected_revision"]
-    target = root / ref
-    with state_lock(target, revision):
-        k, _, workflow = core.context(root, state)
-        if not projection.has_envelope(k):
-            raise CheckError("not_authorized", "Grants need the projection log of a Phase 2 workflow")
-        work, decision = payload["work_id"], payload["user_decision_ref"]
-        slot = canonical_digest(work)
-        attempts = [a for a, _, _ in _attempts(root, workflow, k) if a["slot_id"] == slot]
-        if work[0] != workflow or not attempts:
-            raise CheckError("work_unknown", "Grant only the approval-issued work_id of an attempt of this workflow")
-        if any(a["status"] == "open" for a in attempts):
-            raise CheckError("attempt_not_retired", "Retire every attempt of the work before granting another")
-        core.user_decision(root, workflow, decision)
-        if any(fact["kind"] == "user_decision" and fact["ref"] == decision
-               for group in k["publications"] for fact in group["facts"]):
-            raise CheckError("user_decision_used", "A user decision grants at most one attempt")
-        record = {"contract": "knowledge-attempt-grant/v1", "workflow_id": workflow, "work_id": work,
-                  "slot_id": slot, "user_decision_ref": decision, "operation_id": request["operation_id"]}
-        pin = store(root, workflow, projection.grant_store_kind(slot), record)
-        result = {"outcome": "granted", "work_id": work, "grant": pin,
-                  "attempt_budget": projection.attempt_budget(
-                      k, slot, read=lambda ref: core.pointer(root, workflow, ref)) + 1}
-        _commit(root, target, state, revision, result,
-                facts=[{"kind": projection.GRANT_KIND, "ref": dict(pin)},
-                       {"kind": "user_decision", "ref": dict(decision)}])
-    return result
 
 
 # Heads design §5.1 never lets a successor correct directly; a stale approval follows its basis (OC5).
@@ -1844,8 +1807,6 @@ def _publish(root, ref, state, request, host):
         debt = [item for item in debt if item["attempt_id"] not in bound]
         if debt:
             raise CheckError("integrated_debt", "Settle the integration debt of attempt " + debt[0]["attempt_id"] + " first")
-    if action == "grant-attempt":
-        return _grant(root, ref, state, request)
     if action == "successor":
         return _successor(root, ref, state, request)
     if action in ("claim", "non-delivery", "reconcile-snapshot"):
@@ -2272,7 +2233,7 @@ def _create_workflow(root, params):
             "completion_profile": PROFILE}
     knowledge = state["execution"].get("project_knowledge")
     if isinstance(knowledge, dict):
-        # Pin the budget and start the publication log before any policy exists.
+        # Pin the warning ceiling and start the publication log before any policy exists.
         knowledge.update(projection.envelope(projection.configured_slot_attempts(root)))
     ref = core.PREFIX + workflow + ".json"
     ignored_runtime_ref(root, workflow, ref)

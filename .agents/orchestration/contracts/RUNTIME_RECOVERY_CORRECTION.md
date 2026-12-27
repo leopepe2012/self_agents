@@ -1,6 +1,6 @@
 # Runtime — Recovery and correction
 
-**Loading condition:** Before replacing or closing unresolved work, repeating an unclaimed arm, handling a veto, attempt exhaustion or a grant, admission refusal, operational `BLOCKED`, retained terminal reconciliation, open integration debt, successor correction or cancellation. Also load before publishing a route that withdraws an accepted head, handling damaged evidence or ambiguous publication, investigating history, managing multiple or revised PRE units, PRE debt migration, POST repair or post-unit remediation reapproval. Ordinary execution, progress between accepted units and waiting debt before valid finalization are not exceptions.
+**Loading condition:** Before replacing or closing unresolved work, repeating an unclaimed arm, handling a veto, admission refusal, operational `BLOCKED`, retained terminal reconciliation, open integration debt, successor correction or cancellation. Also load before publishing a route that withdraws an accepted head, handling damaged evidence or ambiguous publication, investigating history, managing multiple or revised PRE units, PRE debt migration, POST repair or post-unit remediation reapproval. Ordinary execution, progress between accepted units and waiting debt before valid finalization are not exceptions.
 
 Orchestrator only. Apply with [RUNTIME](./RUNTIME_CONTRACT.md), which owns every rule of an ordinary successful delivery. Never infer cessation. A missing or bad return permits the same-work replacement below, not an automatic replay of a launch. No correction or maintenance action launches work, accepts an unevidenced delivery or skips PRE, TESTING or review.
 
@@ -43,7 +43,7 @@ A verified route withdraws only heads older than the result it cites:
 
 - An advisor-only findings route counts only with its pinned checkpoint. A new execution plan or approval alone opens nothing, and no route reopens PREPARE_CODEBASE. A replaced dependency receipt makes the dependent unit stale. Successor invalidation, stale cutoffs and rewind withdraw heads per [correction](#stale-cutoff-and-rewind).
 - A retry across intents needs every step between them: the committed `bind`, then its own `plan_revision_ready` or `approved` transition, in order and all published before the arm. A missing, undated, reordered or later publication at any step refuses. Same-intent retries need none of this.
-- Replay judges each attempt at its arm publication. It uses only preceding results, routes, grants and corrections, never later evidence or today's files. A route without its own transition publication and provenance proves nothing, so history from before the log keeps its original restrictions.
+- Replay judges each attempt at its arm publication. It uses only preceding results, routes and corrections, never later evidence or today's files. A route without its own transition publication and provenance proves nothing, so history from before the log keeps its original restrictions.
 
 ### Direct failure scope
 
@@ -59,13 +59,11 @@ With explicit execution units, `production_failure` → IMPLEMENTATION requires 
 - Only named heads leave carry and exit until replaced. Units that cannot carry still need their own replacement: the owners of a shared path, or units of a staged plan without `allow_dependency_revalidation`. Name them when the failure touches them.
 - Older decisions without scope stay readable. They reopen no explicit unit.
 
-### Attempt budget and grants
+### Attempt accounting
 
-RUNTIME owns the ordinary [accounting and admission](./RUNTIME_CONTRACT.md#attempt-accounting-and-admission): which attempts count, the budget and the admission conditions. This section covers the exceptions.
+RUNTIME owns ordinary [accounting and admission](./RUNTIME_CONTRACT.md#attempt-accounting-and-admission) and [ceiling warnings](./RUNTIME_CONTRACT.md#ceiling-warnings). Exceeding an attempt or review ceiling does not block replacement or require user permission.
 
 - Only a vetoed native chain of the exact claim yields `not_started`; every other retirement yields `not_delivered`. The host callback records the veto and closes the attempt as `rejected/not_started`, writes its boundary-history resolution and clears claim and boundary in the same CAS. It costs no attempt. If the host dies after retaining the veto but before CAS, replacement claim or `non-delivery` applies the same rule. An unchanged retry needs no changed prompt, `reason_ref`, new intent or user decision, subject to normal approval, schedule and reservation checks.
-- Exhaustion reports only `slot_attempts_exhausted`. The exits are a grant, cancellation, or a successor when a head or receipt exists.
-- A grant needs every attempt of the `work_id` retired and binds `work_id`, `user_decision_ref` and `operation_id`. Replay adds nothing, and a grant never legitimizes over-budget history.
 
 ### Shared retirement
 
@@ -80,9 +78,9 @@ Under the state lock remove only parent and delegated markers whose recorded ide
 | Path | Condition | Specific effect |
 |---|---|---|
 | Replacement `claim` | Held claim, same work, new dispatch ID | Closes the old attempt and claims the new one atomically, without delivery |
-| `non-delivery` | Exact claim with `attempt_id` and `reason_ref`; no terminal required | Optional closure without an immediate rerun, including a silent attempt at the limit so a grant becomes possible; uses the shared retirement and Git rules |
+| `non-delivery` | Exact claim with `attempt_id` and `reason_ref`; no terminal required | Optional closure without an immediate rerun; uses the shared retirement and Git rules |
 
-A replaced claimed attempt still consumes its attempt. Only a genuine `not_started` veto is exempt. Limits, grants, approvals, schedules and real integration debt remain in force. Reconcile any pending `reconcile-snapshot`, plan or revert Git CAS first; never guess its outcome.
+A replaced claimed attempt still consumes its attempt. Only a genuine `not_started` veto is exempt. Approval, schedules and real integration debt remain in force. Reconcile any pending `reconcile-snapshot`, plan or revert Git CAS first; never guess its outcome.
 
 A terminal attempt with a valid return and a reconciled snapshot is an ordinary delivery and goes through RUNTIME [finalization](./RUNTIME_CONTRACT.md#core-return-finalization).
 
@@ -101,16 +99,17 @@ After `not_started` or `not_delivered`, a legal BLOCKED transition may cite the 
 - Invalidating a settling delivery reopens the debt. An active integrated snapshot that still awaits finalization is waiting debt under RUNTIME, not open debt. Replacement or non-delivery ends that wait without creating debt.
 - Open debt (`integrated_debt`) blocks forward transition, completion, admission of later work and ordinary admission of the same `work_id`.
 - Debts of one `work_id` form a lineage. Debts of another lineage are never bypassed.
-- Remediation is a special occurrence of the same `work_id`. It inherits the budget, the role and the path kind. The role follows the receipt: PRE ⇒ tester, implementation ⇒ implementer; a mixed receipt is invalid.
+- Remediation is a special occurrence of the same `work_id`. It keeps spent attempts, the role and the path kind. The role follows the receipt: PRE ⇒ tester, implementation ⇒ implementer; a mixed receipt is invalid.
 - Its authority scope is the union of the checked paths of its `debt_ref` receipts in one lineage, not the full unit scope.
 - It dispatches only in the original work's phase (rewind first). It needs a user decision, and a fresh approval when the original is stale. It keeps lifecycle, PRE, TESTING and review.
 - Only one remediation may be open per lineage. A failed remediation leaves the debt open, and the next needs another user decision. A real integrated remediation failure joins the same lineage. Missing delivery adds no debt and does not settle existing debt.
+- Submit remediation `arm` directly with the exact `debt_refs` and fresh consent for that work, even when `inspect` offers no arm action for unbound debt. Other debt still blocks admission. Replacement keeps the binding; an unclaimed re-arm may reuse consent only for the identical debt set.
 
 ### Effective projection
 
 Physical history is immutable. Replay verifies each record's provenance at its original time, except quarantined payloads. The projection folds that history in CAS order. Each publication has a per-workflow monotonic `publication_seq`, and the facts written by one CAS form one atomic group, ordered by request position.
 
-It yields effective heads, occurrences, consumed attempts, budgets, debt, the stale set and the permitted maintenance. Managed admission, transition, PRE aggregation, completion and `inspect` read it. Evidence sealed outside a publication binds to the first publication that recognizes it. Each later reference is a use.
+It yields effective heads, occurrences, consumed attempts, debt, the stale set and the permitted maintenance. Managed admission, transition, PRE aggregation, completion and `inspect` read it. Evidence sealed outside a publication binds to the first publication that recognizes it. Each later reference is a use.
 
 ## Successor correction
 
@@ -133,7 +132,7 @@ A successor is a user-decided, append-only correction. Delivery after a successo
 
 The host reserves a pending receipt, runs the marker-guarded Git transaction (`update-ref` CAS on the checked baseline) in the host worktree, settles, and then commits the receipt. The receipt pins target ref, snapshot OID, baseline, revert OID and paths. Replay returns the recorded outcome and never reverts twice.
 
-Conflict or drift before the Git CAS refuses without effect. The user then approves remediation on the current baseline using the original budget. After a crash inspect the original operation and follow [pending publication](#pending-publication). Cancellation only reports the pending effect; it does not record a revert or its settlement.
+Conflict or drift before the Git CAS refuses without effect. The user then approves remediation on the current baseline, keeping spent attempts. After a crash inspect the original operation and follow [pending publication](#pending-publication). Cancellation only reports the pending effect; it does not record a revert or its settlement.
 
 ### Stale cutoff and rewind
 
@@ -142,8 +141,8 @@ Conflict or drift before the Git CAS refuses without effect. The user then appro
 - `target_seq` is the earliest CAS that created, sealed or accepted the target. `correction_seq` is the CAS of the successor.
 - The `target_seq` of a delivery is the finalization CAS that carries its boundary, return and resolution. A later citation never dates it. `0` means older than the log. A delivery that the log armed but never accepted refuses with `successor_target_undated`.
 - Invalidated: the target, business results bound to it (its atomic group included) and the linked delivery or receipt. A delivery is bound when one of its own publications, from arm through acceptance, sealed the target or used it stale; when it pins the withdrawn evidence; or when it is a later delivery of the corrected receipt's own work.
-- Stale: every use with `target_seq < seq < correction_seq` along the execution line, loops included. This applies to evidence, returns, approvals and aggregates only. Controls, provenance, grants, user decisions, budgets and facts in the correction's own atomic group never go stale.
-- Withdrawal covers unsuccessful returns too: a withdrawn failure or finding authorizes no transition. A fresh attempt in that phase follows under the normal retry and budget rules, and its result can exit.
+- Stale: every use with `target_seq < seq < correction_seq` along the execution line, loops included. This applies to evidence, returns, approvals and aggregates only. Controls, provenance, user decisions and facts in the correction's own atomic group never go stale.
+- Withdrawal covers unsuccessful returns too: a withdrawn failure or finding authorizes no transition. A fresh attempt in that phase follows under the normal retry rules, and its result can exit.
 - Publication order alone withdraws nothing. Independent deliveries stay fresh, whichever came first, and refuse a retry with unchanged spend. A dependent of withdrawn work cannot satisfy an exit until it is delivered on the replacement.
 
 **The correction-log check**
@@ -198,7 +197,7 @@ The OS state lock and CAS order cancellation against other state writes:
 - A callback after `CANCELLED` cannot publish state or resume work.
 - Terminal `inspect` offers no publication or child continuation actions.
 
-### Inventory and grants
+### Inventory
 
 RUNTIME defines [checkout admission](./RUNTIME_CONTRACT.md#inventory-classification-and-admission) by `current_state`. `CANCELLED` is settled even when attempts, children or Git reservations remain. These observations do not block external writers or a new workflow and do not prove that the old writer stopped.
 
@@ -285,13 +284,13 @@ For both routes first submit `ordinary-publish` with `execution.blocker` and its
 | Stage | Eligible refusal codes |
 |---|---|
 | PREPARE_CODEBASE, PRE_IMPLEMENT_TESTING, TESTING | `pending_schedule_missing` |
-| IMPLEMENTATION | `pending_writer_scope_incomplete`, and at an idle frontier a reproducible `retry_predecessor_invalid` or `slot_attempts_exhausted` |
+| IMPLEMENTATION | `pending_writer_scope_incomplete`, and at an idle frontier a reproducible `retry_predecessor_invalid` |
 
 1. After the blocker is recorded persist the refusal.
 2. Put its exact pointer in the transition decision's `admission_refusal` and `evidence`.
 3. Under the OS state lock and CAS, publication recomputes state, history and its tail, intent, dispatch records, markers and workspace digest. Records are classified by contract and exact pointers, not by filename alone. Any mismatch or uncertainty keeps the boundary. Inspect the exact attempt, replace the same work or close it without delivery; use user-consented cancellation when no continuation is legal. Publication-lock files, guard metadata and unpublished arm artifacts are not observation or refusal inputs.
 
-Exhaustion ends only as [attempt budget](#attempt-budget-and-grants) says. Historical validation checks immutable hashes, the exact history index and no dispatch reuse, without replaying current Git. Writers that do not cooperate stay outside the CAS guarantee.
+A ceiling warning is not an admission refusal or a BLOCKED reason. Historical validation checks immutable hashes, the exact history index and no dispatch reuse, without replaying current Git. Writers that do not cooperate stay outside the CAS guarantee.
 
 ### Operational blocker
 
@@ -340,7 +339,7 @@ After a lost acknowledgment settle the reply through the original operation reco
 
 From any actual main, `inspect(workflow_id)` and look up the original `operation(operation_id)`. A missing reply or event proves neither delivery nor cessation.
 
-- A veto closes itself under the exact-claim rule in [attempt accounting](#attempt-budget-and-grants).
+- A veto closes itself under the exact-claim rule in [attempt accounting](#attempt-accounting).
 - For a missing or bad return, use [same-work replacement](#shared-retirement), or submit `non-delivery` with `attempt_id` and `reason_ref` without a terminal.
 - Repeat an unclaimed arm for the same work with freshly prepared evidence; no attempt is created or charged.
 - With a usable return and exact retained terminal, reconcile the frozen snapshot and then finalize. Existing evidence alone grants no acceptance.

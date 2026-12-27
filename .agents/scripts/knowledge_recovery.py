@@ -329,7 +329,7 @@ def historical(root, state):
         last_rank=rank[digest]
         prior=by_slot.setdefault(boundary["slot_id"],[])
         from knowledge_core import check_retry_predecessor, check_dispatch_schedule, reopened_work
-        check_retry_predecessor(k, boundary, prior, historical=True, read=lambda p: pointer(root, workflow, p, historical=True),
+        check_retry_predecessor(boundary, prior, historical=True,
                                 reopened=lambda: reopened_work(root, state, boundary, seen, prior, historical=True))
         entry=boundary.get("entry_sequence")
         if type(entry) is not int or entry<last_entry:
@@ -452,7 +452,7 @@ def admission_codes_for_stage(k, stage):
     refusal. This is a stop-only route; it never authorizes another try.
     """
     if stage == "IMPLEMENTATION":
-        return frozenset(("retry_predecessor_invalid", "slot_attempts_exhausted", "pending_writer_scope_incomplete"))
+        return frozenset(("retry_predecessor_invalid", "pending_writer_scope_incomplete"))
     if stage in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","TESTING"):
         return frozenset(("pending_schedule_missing",))
     return frozenset()
@@ -549,7 +549,7 @@ def admission_refusal(root, state, request, *, excluded=()):
         raise CheckError("core_admission_uncertain", "Execution uncertain; inspect and reconcile the current attempt or prepare the same work again")
     try:
         from knowledge_core import prepare
-        prepare(root, state, request, admit=True)
+        prepare(root, state, request)
     except CheckError as exc:
         if exc.code not in allowed_codes:
             raise
