@@ -6,11 +6,11 @@
 
 ## Trạng thái hiện tại
 
-- Phase: Bước 2 (S3). Lát A (`fbdcfcc`), lát B (`adaa91c`) và lát C (`replace missing returns on the next claim`) đã review và commit. Lát D, lát cuối, đã review và commit (`remove manual recovery and stop fences`). Còn nhóm G (CI) để đóng Bước 2. Bước 1 đã vào `main` cục bộ (`95404a8`). Chưa push, CI chưa chạy.
+- Phase: Bước 2 (S3). Lát A (`fbdcfcc`), lát B (`adaa91c`) và lát C (`replace missing returns on the next claim`) đã review và commit. Lát D, lát cuối, đã review và commit (`remove manual recovery and stop fences`). TASK-012 còn MỞ: lượt trọn bộ chạy trước bản sửa CR-005, trên `ec7e391` mới chạy lại ca liên quan. Còn thiếu lượt trọn bộ trên bản cuối và nhóm G (CI). Bước 1 đã vào `main` cục bộ (`95404a8`). Chưa push, CI chưa chạy.
 - Checkout: worktree của Bước 1 đã gỡ. Branch `feat/guard-simplification` còn, cùng commit với `main`. Làm Bước 2 trên branch này ở checkout chính.
 - Approval: sáu quyết định "nới" (form Ask), cách A, `design.md`, plan Bước 1 và plan Bước 2 (user, 2026-12-26).
 - Plan: Bước 1 `.agents/plans/2026-12-26-guard-simplification-s1/`; Bước 2 `.agents/plans/2026-12-26-guard-simplification-s2/`.
-- Bước tiếp: hỏi user về push và merge vào `main`; sau khi push, lấy kết quả CI đúng SHA (nhóm G) rồi đóng Bước 2. Bước 3 trở đi chưa bắt đầu. Để lại: CR-003 có sẵn từ trước (`inspect` không gợi ý `arm` khi có nợ chưa gắn). Không thăm dò host bằng `inspect` với ID giả. `ovnfs` không chạy được trên máy này. Chưa push: user chưa trả lời riêng về việc này. CI đầy đủ, gồm `workflow_dispatch` cho bộ Windows, chạy khi user push.
+- Bước tiếp: theo dõi CI của PR vào `main` và lượt `workflow_dispatch` (bộ Windows đầy đủ) trên đúng SHA. User đồng ý dùng CI này thay lượt trọn bộ tại máy trên bản cuối. CI xanh thì đóng TASK-012 và Bước 2; merge cần user đồng ý riêng. Bước 3 trở đi chưa bắt đầu. Để lại: CR-003 có sẵn từ trước (`inspect` không gợi ý `arm` khi có nợ chưa gắn). Không thăm dò host bằng `inspect` với ID giả. `ovnfs` không chạy được trên máy này. User đã cho phép push branch lên `origin` và mở PR; đang chờ user đăng nhập lại `gh` (token hết hiệu lực).
 - Bài học cho các bước sau: `TARGETS:` cách bằng dấu phẩy; writer không dùng được `wait`, nên lệnh dài chạy foreground hoặc main nhận job; implementer không có shell và không xoá được file, nên main chạy compile, validator, test; sửa Python thì khởi động lại OMP trước TESTING.
 
 ## Lịch sử
@@ -121,6 +121,8 @@
 | 2026-12-27 | CODE_REVIEW | Review chính thức: Block. CR-005 (High): reviewer chết giữa lúc nhả marker và CAS thì `finalize-return` được nhận khi attempt còn `open`, sau đó chỉ còn cách huỷ. CR-006: tài liệu rút gọn bảo luôn reconcile, sai với reviewer đã `integrated`. CR-007: ca chết sau terminal chưa kiểm nhận đúng một lần. Main đối chiếu code, cả ba đúng; giao sửa. Sau đó chỉ chạy lại ca chạm tới `finalize-return`, không chạy lại trọn bộ | `agent://S2ReviewDFinal`; `agent://S2FixDFinal`; `agent://S2FixDOnce` |
 | 2026-12-27 | REMEDIATION | Sửa CR-005 (một điều kiện trong `_publish`), CR-006 (sáu chỗ tài liệu), CR-007 (nhận đúng một lần ở cả ba nhánh). Chạy lại phần bị chạm, đều xanh: compile, sáu validator, documentation 6, contract_validators 95, `TerminalSettlementCrashTests` 3, năm ca recovery, chín ca candidate. Lượt trọn bộ trước đó chạy trên code trước ba sửa đổi này | `agent://S2FixDFinal`; `agent://S2FixDOnce`; `proc://python-compileall`; `proc://python-unittest-4`; `proc://python-unittest-5` |
 | 2026-12-27 | CODE_REVIEW | Review đóng lát D: Accept, không còn phát hiện, không cần chạy lại ca khác. Main commit lát D, không kèm `.omp/config.yml` | `agent://S2ReviewDClose` |
+| 2026-12-27 | TESTING | Đính chính: plan đòi trọn bộ trên bản cuối và host mới, nhưng sau CR-005 chỉ chạy lại ca liên quan và chưa khởi động lại OMP. Ý kiến reviewer không thay được điều kiện này. Mở lại TASK-012, chờ user chọn cách bù | `ec7e391` |
+| 2026-12-27 | TESTING | User đồng ý cách 1: push lên `origin`, mở PR vào `main`, dùng CI trên bản cuối thay lượt trọn bộ tại máy, chạy tay thêm bộ Windows. Hai bộ CI không chạy trọn đã xanh trên `ec7e391`: emergency_status 3, operator_recovery 12 | phiên OMP hiện tại |
 
 ## Mở phiên mới
 
