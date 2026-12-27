@@ -6,11 +6,11 @@
 
 ## Trạng thái hiện tại
 
-- Phase: Bước 2 (S3). Lát A (`fbdcfcc`), lát B (`adaa91c`) và lát C (`replace missing returns on the next claim`) đã review và commit. Lát D, lát cuối, đã review và commit (`remove manual recovery and stop fences`). TASK-012 còn MỞ: lượt trọn bộ chạy trước bản sửa CR-005, trên `ec7e391` mới chạy lại ca liên quan. Còn thiếu lượt trọn bộ trên bản cuối và nhóm G (CI). Bước 1 đã vào `main` cục bộ (`95404a8`). Chưa push, CI chưa chạy.
+- Phase: **Bước 2 (S3) đã đóng.** Bước 3 (S5) đang ở PLANNING, chờ user duyệt plan. Bước 2: lát A (`fbdcfcc`), lát B (`adaa91c`) và lát C (`replace missing returns on the next claim`) đã review và commit. Lát D, lát cuối, đã review và commit (`remove manual recovery and stop fences`). PR #5 (`main3`) CI xanh 11/11 job trên `fc9500a`. TASK-012 đã đóng: năm bộ Windows đầy đủ chạy xanh tại máy trên `fc9500a`, thay lượt `workflow_dispatch` (user đồng ý). `origin/main` = `fc9500a`.
 - Checkout: worktree của Bước 1 đã gỡ. Branch `feat/guard-simplification` còn, cùng commit với `main`. Làm Bước 2 trên branch này ở checkout chính.
 - Approval: sáu quyết định "nới" (form Ask), cách A, `design.md`, plan Bước 1 và plan Bước 2 (user, 2026-12-26).
-- Plan: Bước 1 `.agents/plans/2026-12-26-guard-simplification-s1/`; Bước 2 `.agents/plans/2026-12-26-guard-simplification-s2/`.
-- Bước tiếp: theo dõi CI của PR vào `main` và lượt `workflow_dispatch` (bộ Windows đầy đủ) trên đúng SHA. User đồng ý dùng CI này thay lượt trọn bộ tại máy trên bản cuối. CI xanh thì đóng TASK-012 và Bước 2; merge cần user đồng ý riêng. Bước 3 trở đi chưa bắt đầu. Để lại: CR-003 có sẵn từ trước (`inspect` không gợi ý `arm` khi có nợ chưa gắn). Không thăm dò host bằng `inspect` với ID giả. `ovnfs` không chạy được trên máy này. User đã cho phép push branch lên `origin` và mở PR; đang chờ user đăng nhập lại `gh` (token hết hiệu lực).
+- Plan: Bước 1 `.agents/plans/2026-12-26-guard-simplification-s1/`; Bước 2 `.agents/plans/2026-12-26-guard-simplification-s2/`; Bước 3 `.agents/plans/2026-12-26-guard-simplification-s3/` (chờ duyệt).
+- Bước tiếp: user duyệt plan Bước 3 và quyết trần thứ ba `testing.max_cycles` (nới cùng hay giữ). Nếu nới, `planner` sửa plan trước; sau đó TASK-001 (`tester`, PRE) theo `tasks.md` của Bước 3. Để lại: CR-003 có sẵn từ trước (`inspect` không gợi ý `arm` khi có nợ chưa gắn). Không thăm dò host bằng `inspect` với ID giả. `ovnfs` không chạy được trên máy này. PR: https://github.com/leopepe2012/self_agents/pull/5 (remote `main3`, không phải `origin`), head `fc9500a`. Lượt `workflow_dispatch` phải do user bấm: tài khoản `chiendao1808` bị GitHub tắt Actions.
 - Bài học cho các bước sau: `TARGETS:` cách bằng dấu phẩy; writer không dùng được `wait`, nên lệnh dài chạy foreground hoặc main nhận job; implementer không có shell và không xoá được file, nên main chạy compile, validator, test; sửa Python thì khởi động lại OMP trước TESTING.
 
 ## Lịch sử
@@ -123,6 +123,12 @@
 | 2026-12-27 | CODE_REVIEW | Review đóng lát D: Accept, không còn phát hiện, không cần chạy lại ca khác. Main commit lát D, không kèm `.omp/config.yml` | `agent://S2ReviewDClose` |
 | 2026-12-27 | TESTING | Đính chính: plan đòi trọn bộ trên bản cuối và host mới, nhưng sau CR-005 chỉ chạy lại ca liên quan và chưa khởi động lại OMP. Ý kiến reviewer không thay được điều kiện này. Mở lại TASK-012, chờ user chọn cách bù | `ec7e391` |
 | 2026-12-27 | TESTING | User đồng ý cách 1: push lên `origin`, mở PR vào `main`, dùng CI trên bản cuối thay lượt trọn bộ tại máy, chạy tay thêm bộ Windows. Hai bộ CI không chạy trọn đã xanh trên `ec7e391`: emergency_status 3, operator_recovery 12 | phiên OMP hiện tại |
+| 2026-12-27 | TESTING | User push và mở PR #5 trên `leopepe2012/self_agents`, head `fc9500a`, base `95404a8`. CI chạy: run 52093479666, 11 job. Main thử `workflow_dispatch` cho bộ Windows đầy đủ: HTTP 422, tài khoản `chiendao1808` bị tắt Actions; chờ user bấm | run 52093479666 |
+| 2026-12-27 | TESTING | CI của PR #5 xanh 11/11 job trên bản merge `d5b1b1a` (`fc9500a` vào `95404a8`). Main đối chiếu số ca trong log: candidate_integration 102 (3 × 34), default_activation 18, recovery 51 (không bỏ ca nào), crash 37, round2 24, state_publication 24, core 54, tester_stage 51, contract_validators 95, activation 28, worktree 16; Windows chạy tập con 41 ca | run 52093479666 |
+| 2026-12-27 | TESTING | Theo yêu cầu của user, main fast-forward `main` cục bộ từ `95404a8` lên `fc9500a` (đúng commit CI xanh); user tự push lên `origin`. Lượt Windows đầy đủ chưa chạy nên TASK-012 vẫn mở | run 52093479666 |
+| 2026-12-27 | TESTING | User đã push; main kiểm `origin/main` = `fc9500a`. Trên `origin` không có lượt CI nào. Còn thiếu bộ Windows đầy đủ trên bản cuối | `fc9500a` |
+| 2026-12-27 | TESTING | User đồng ý chạy bộ Windows đầy đủ tại máy thay `workflow_dispatch`. Trên `fc9500a`, host khởi động 14:34:53, sau commit code cuối `ec7e391` (14:10:47): state_publication 24, round2 24, worktree 16, crash 37, task guard `.mjs` 88, tất cả xanh. Cùng CI của PR #5 (11/11), **đóng TASK-012 và Bước 2** | `proc://git-rev`; `proc://python-unittest`; `proc://node-test`; run 52093479666 |
+| 2026-12-27 | PLANNING | `planner` viết plan Bước 3 (một lát, bốn task, ước giảm khoảng 130 dòng script); validator plan exit 0. Phát hiện trần thứ ba `testing.max_cycles` (mặc định 3, `knowledge_transition.py`) vẫn chặn vào TESTING lần 4, nên review lần 4 không tới được. `design.md` chỉ duyệt hai trần: hỏi user | `agent://S3Plan` |
 
 ## Mở phiên mới
 
