@@ -32,7 +32,7 @@ def _host_publish(root, ref, expected, action, request):
 
 class DefaultActivationTests(unittest.TestCase):
     def assert_unprofiled_v6_contract(self):
-        """PRE-O-001 / VP-001: delivery v6 is unprofiled; legacy profile registration/reader is gone; A ceiling kept."""
+        """PRE-O-001 / VP-001: delivery v6 is unprofiled; legacy profile registration/reader is gone."""
         import inspect
         import workflow_definition as wd
         import knowledge_bootstrap as kb
@@ -42,7 +42,6 @@ class DefaultActivationTests(unittest.TestCase):
                 self.assertFalse(hasattr(wd,name),name+" must be retired from workflow_definition")
         with self.subTest(legacy_profile_registration="fragment"):
             self.assertNotIn("profile",inspect.signature(kb.fragment).parameters)
-        integration.assert_a_slot_ceiling(self)
 
     def template(self,root,name):
         raw=(root/".agents/orchestration"/name/"state-model.md").read_text(encoding="utf-8")

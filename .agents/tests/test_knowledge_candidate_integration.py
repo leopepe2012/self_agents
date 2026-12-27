@@ -2219,6 +2219,8 @@ class CandidateIntegrationTests(unittest.TestCase):
         # TESTING entry 1 is at its limit, entry 2 over it. Pinning slot_attempts routes both through the host.
         for name, limits in (("direct publication, review and TESTING limits",
                               {"max_review_cycles": 1, "testing_max_cycles": 1}),
+                             ("direct publication, TESTING below its limit",
+                              {"max_review_cycles": 1, "testing_max_cycles": 3}),
                              ("host publication, every limit",
                               {"max_review_cycles": 1, "testing_max_cycles": 1, "slot_attempts": 1})):
             with self.subTest(name):
