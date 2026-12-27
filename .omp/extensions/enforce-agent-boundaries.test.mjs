@@ -183,7 +183,7 @@ test("p1-v002: non-main host bridge entrypoints and knowledge_operations imports
     }
   }
   for (const tool of ["create_workflow", "put_evidence", "inspect", "submit", "operation",
-    "tester_stage", "tester-stage", "record_decision", "native_event", "delegated_writer",
+    "tester_stage", "tester-stage", "native_event", "delegated_writer",
     "knowledge_dispatch_arm"]) {
     const reason = evaluateToolCall("implementer", tool, { workflow_id: "wf-test" });
     assert.equal(typeof reason, "string", `${tool} host bridge must be denied`);
@@ -428,7 +428,7 @@ test("p2-v016: host operation tools stay closed to every writer and reader role"
   const hook = p2v016Hook();
   for (const role of ["implementer", "tester", "worker", "planner", "code_reviewer"]) {
     for (const tool of ["create_workflow", "put_evidence", "inspect", "submit", "operation", "tester_stage",
-      "record_decision", "native_event", "delegated_writer", "knowledge_dispatch_arm"]) {
+      "native_event", "delegated_writer", "knowledge_dispatch_arm"]) {
       const reason = evaluateToolCall(role, tool, { workflow_id: "wf-test" });
       assert.equal(typeof reason, "string", `${role} ${tool} must be denied`);
       assert.match(reason, /main host operation|child bridge access/);

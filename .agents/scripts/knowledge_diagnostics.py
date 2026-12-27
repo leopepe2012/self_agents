@@ -29,7 +29,7 @@ STAGE_GUIDANCE = {
     "candidate_stage_evidence_invalid": (
         "inspect_current_stage_evidence",
         "Canonical report, manifest, input dependencies and actual return must agree with the exact stage/cycle.",
-        "Inspect the named evidence and current claim. Correct only under existing artifact authority or use the supported recovery route."),
+        "Inspect the named evidence and current claim. Correct under existing artifact authority, or prepare the same work with a fresh dispatch."),
     "tester_delivery_changed": (
         "reconcile_current_tester_delivery",
         "Report and dependency bytes must match the validated delivery at the publication boundary.",
@@ -43,7 +43,7 @@ STAGE_GUIDANCE = {
 DELIVERY_GUIDANCE = {
     "missing_canonical_report": (
         "Canonical report exists for the current phase and cycle.",
-        "Inspect the current invocation; obtain its actual report under the same claim, or use existing recovery."),
+        "Inspect the current invocation; obtain its actual report under the same claim, or prepare the same work with a fresh dispatch."),
     "canonical_report_cycle_mismatch": (
         "Report cycle token equals the current cycle token.",
         "Find the report of this exact cycle. Do not relabel another cycle's report."),
@@ -61,10 +61,10 @@ DELIVERY_GUIDANCE = {
         "Inspect the registered manifest and report; do not adopt an alternate alias."),
     "missing_pre_manifest": (
         "The registered PRE baseline manifest exists and passes its evidence checks.",
-        "Restore actual manifest evidence for this claim or use existing staged recovery; never synthesize baseline readiness."),
+        "Restore actual manifest evidence for this claim or prepare the same work again; never synthesize baseline readiness."),
     "tester_delivery_invalid": (
         "The report and all required dependencies pass the existing stage validator.",
-        "Inspect the validator detail and current cycle; use existing correction or recovery only if independently eligible."),
+        "Inspect the validator detail and current cycle; correct the evidence or prepare the same work with a fresh dispatch."),
 }
 
 

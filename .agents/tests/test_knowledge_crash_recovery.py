@@ -674,96 +674,179 @@ def _terminal_attempt_fixture(case, initial_edit=b"terminal implementation\n"):
     }
 
 
-class RetainedMarkerRepairTests(unittest.TestCase):
-    def test_cr020_host_repairs_writer_and_parent_without_consuming_claim(self):
-        from check_knowledge_targets import canonical_digest
-        from knowledge_recovery import retained_parent, retained_writer
-        from test_runtime_state_publication import pointer_file
+class TerminalSettlementCrashTests(unittest.TestCase):
+    """CR-005 terminal-to-snapshot publication crash windows."""
+
+    def test_s3_terminal_crash_keeps_return(self):
+        with self.subTest(role="implementer"):
+            self._implementer_return_survives()
+        for window in ("after_cas", "before_cas"):
+            with self.subTest(role="code_reviewer", window=window):
+                self._reviewer_return_survives(window)
+
+    def _implementer_return_survives(self):
+        from test_knowledge_recovery import SessionlessIntegratedDebtTests as Returns
+        from test_runtime_state_publication import business_state_fingerprint, pointer_file
 
         ctx = _terminal_attempt_fixture(self)
         root, workflow, state_ref = ctx["root"], ctx["workflow"], ctx["state_ref"]
-        parent = root / ctx["marker_ref"]
-        self.assertTrue(parent.is_file())
-        parent_bytes = parent.read_bytes()
-        with patch.object(operations, "_release_markers", side_effect=OSError("retain marker")):
-            with self.assertRaises(OSError):
-                _native(root, workflow, ctx["attempt_id"], ctx["event"])
-        self.assertEqual(parent.read_bytes(), parent_bytes)
-        state = json.loads((root / state_ref).read_bytes())
-        self.assertEqual(state["execution"]["project_knowledge"]["dispatch_claim"], ctx["claim"])
+        attempt_id = ctx["attempt_id"]
+        marker = root / ctx["marker_ref"]
+        live = marker.read_bytes()
+        _native(root, workflow, attempt_id, ctx["event"])
+        self.assertFalse(marker.exists(), "fixture precondition: the terminal released the marker")
+        marker.write_bytes(live)  # died after the terminal CAS, before the release
 
+        view, attempt = self._attempt(root, workflow, ctx["host"], attempt_id)
+        self.assertIn("reconcile-snapshot", view["allowed_actions"])
+        payload = {"attempt_id": attempt_id, "oid": attempt["snapshot"]["oid"],
+                   "expected_old_oid": attempt["snapshot"]["base_oid"], "decision": "integrate"}
+
+        def refused(label):
+            def observed():
+                snap = repository_snapshot(root, state_ref)
+                return (business_state_fingerprint(root, state_ref), marker.read_bytes(),
+                        {key: snap[key] for key in ("refs", "index", "index_stage", "worktree")})
+
+            before = observed()
+            with self.assertRaises(CheckError):
+                _submit(root, workflow, _b_revision(ctx), f"{workflow}:s3-{label}",
+                        "reconcile-snapshot", payload)
+            self.assertEqual(observed(), before, label)
+
+        writer_ref = f".agents/orchestration/runtime/{workflow}-evidence/core-delegated-writer-live.json"
+        pointer_file(root, writer_ref, {
+            "contract": "knowledge-core-delegated-writer/v1", "workflow_id": workflow,
+            "attempt_id": attempt_id, "parent_id": "terminal-child", "child_id": "terminal-child.worker",
+            "parent_tool_call_id": "nested-call", "claim": ctx["claim"],
+            "allowed_paths": [ctx["allowed_path"]], "workspace": str(ctx["workspace"])})
+        refused("live-delegate")
+        (root / writer_ref).unlink()
+        marker.write_bytes(canonical_bytes({**json.loads(live), "foreign": True}))
+        refused("foreign-marker")
+        marker.write_bytes(live)
+
+        try:
+            response = _submit(root, workflow, _b_revision(ctx), f"{workflow}:s3-reconcile",
+                               "reconcile-snapshot", payload)
+        except CheckError as error:
+            self.fail(f"the retained own marker blocks reconcile: {error.code}: {error}")
+        self.assertEqual(response["result"]["disposition"], "integrated")
+        self.assertFalse(marker.exists())
+        request = Returns.return_request(self, {**ctx, "changed_path": ctx["allowed_path"]})
+        self._finalize_exactly_once(ctx, ctx["host"], attempt_id, ctx["boundary"]["dispatch_id"],
+                                    f"{workflow}:s3-finalize", request)
+
+    def _business_snapshot(self, root, state_ref):
+        """Everything a refusal must keep; only its own operation receipt may move."""
+        snap = repository_snapshot(root, state_ref)
+        state = json.loads(snap.pop("state"))
+        state.pop("operation_head", None)
+        return state, snap
+
+    def _finalize_exactly_once(self, ctx, host, attempt_id, dispatch_id, operation_id, request):
+        root, state_ref = ctx["root"], ctx["state_ref"]
+        workflow = operation_id.partition(":")[0]
+        revision = _b_revision(ctx)
+        response = _submit(root, workflow, revision, operation_id, "finalize-return", request)
+        self.assertEqual(response["status"], "committed")
+        self.assertEqual(self._attempt(root, workflow, host, attempt_id)[1]["delivery"], "accepted")
+
+        committed = repository_snapshot(root, state_ref)
+        self.assertEqual(
+            _submit(root, workflow, revision, operation_id, "finalize-return", request), response)
+        self.assertEqual(repository_snapshot(root, state_ref), committed, "replay")
+
+        before = self._business_snapshot(root, state_ref)
+        with self.assertRaises(CheckError):
+            _submit(root, workflow, _b_revision(ctx), f"{operation_id}-again", "finalize-return", request)
+        self.assertEqual(self._business_snapshot(root, state_ref), before, "second finalize")
+
+        knowledge = before[0]["execution"]["project_knowledge"]
+        self.assertEqual(
+            [entry["outcome"] for boundary, entry in operations.core.closed(root, workflow, knowledge)
+             if boundary["dispatch_id"] == dispatch_id], ["accepted"])
+
+    def _reviewer_return_survives(self, window):
+        from test_check_result_contract import GATE, build_evidence, build_result
+        from test_runtime_state_publication import (
+            OperationsHost, armed_operations_fixture, claim_open_attempt, pointer_file)
+
+        root, workflow, state_ref = armed_operations_fixture(self, "armed_code_review")
+        host = OperationsHost(root)
+        opened = claim_open_attempt(self, operations, root, workflow, state_ref, host=host)
+        attempt_id, boundary = opened["attempt_id"], opened["boundary"]
+        ctx = {"root": root, "state_ref": state_ref}
+        sessions = tempfile.TemporaryDirectory()
+        self.addCleanup(sessions.cleanup)
+        session = Path(sessions.name) / "reviewer.jsonl"
+        session.write_text("{}\n", encoding="utf-8")
+        event = {"tool_call_id": "review-call", "index": 0, "role": boundary["role"]}
+        child = {**event, "child_id": "review-child", "session_file": str(session.resolve())}
+        _native(root, workflow, attempt_id, {**event, "status": "admitted"},
+                reservation=opened["reservation"])
+        _native(root, workflow, attempt_id, {**child, "status": "started"})
         folder = f".agents/orchestration/runtime/{workflow}-evidence/"
-        writer_ref = folder + "core-delegated-writer-live.json"
-        writer = {"contract": "knowledge-core-delegated-writer/v1", "workflow_id": workflow,
-                  "attempt_id": ctx["attempt_id"], "parent_id": "terminal-child",
-                  "child_id": "terminal-child.worker", "parent_tool_call_id": "nested-call",
-                  "claim": ctx["claim"], "allowed_paths": [ctx["allowed_path"]],
-                  "workspace": str(ctx["workspace"])}
-        marker = pointer_file(root, writer_ref, writer)
-        identity = canonical_digest({"attempt_id": ctx["attempt_id"], "child_id": writer["child_id"]})
-        saved = pointer_file(root, folder + "core-writer-" + identity + ".json", writer)
-        terminal_ref = folder + "core-writer-terminal-" + marker["sha256"] + ".json"
-        terminal = {"contract": "knowledge-core-writer-terminal/v1", "workflow_id": workflow,
-                    "marker": saved, "reservation": writer, "status": "aborted",
-                    "handback": {"workspace": writer["workspace"], "reasons": [{"path": ctx["allowed_path"],
-                                  "code": "aborted"}], "disposition": "rejected"}}
-        terminal_ptr = pointer_file(root, terminal_ref, terminal)
+        marker = root / (folder + "core-parent-live.json")
+        self.assertTrue(marker.is_file(), "fixture precondition: the reviewer holds the parent slot")
+        commit = operations._commit
 
-        def submit(action, diagnostic, label):
-            revision = digest_bytes((root / state_ref).read_bytes())
-            return _submit(root, workflow, revision, f"{workflow}:cr020-{label}",
-                           action, {"diagnostic": diagnostic})
+        def die(*args, **kwargs):
+            if window == "after_cas":
+                commit(*args, **kwargs)
+            raise CrashInjected(window)
 
-        bad = pointer_file(root, folder + "cr020-mismatched.json", {"wrong": True})
-        for action in ("recover-writer", "recover-parent"):
-            before = json.loads((root / state_ref).read_bytes())
-            before.pop("operation_head", None)
-            with self.assertRaises(operations.OperationError):
-                submit(action, bad, action + "-mismatch")
-            after = json.loads((root / state_ref).read_bytes())
-            after.pop("operation_head", None)
-            self.assertEqual(after, before)
-            self.assertEqual(parent.read_bytes(), parent_bytes)
-            self.assertEqual((root / writer_ref).read_bytes(), canonical_bytes(writer))
+        def review_cycle():
+            return json.loads((root / state_ref).read_text(encoding="utf-8"))["execution"]["review_cycle"]
 
-        (root / terminal_ref).unlink()
-        with self.assertRaises(operations.OperationError):
-            submit("recover-writer", bad, "writer-missing-terminal")
-        self.assertEqual((root / writer_ref).read_bytes(), canonical_bytes(writer))
-        (root / terminal_ref).write_bytes(canonical_bytes(terminal))
-        self.assertEqual(digest_bytes((root / terminal_ref).read_bytes()), terminal_ptr["sha256"])
+        cycle_before = review_cycle()
+        with patch.object(operations, "_commit", die), self.assertRaises(CrashInjected):
+            _native(root, workflow, attempt_id, {**child, "status": "completed"})
 
-        state = json.loads((root / state_ref).read_bytes())
-        writer_diag = pointer_file(root, folder + "cr020-writer-diagnostic.json",
-                                   retained_writer(root, state, {})["diagnostic"])
-        recovered = submit("recover-writer", writer_diag, "writer")
-        self.assertEqual(recovered["status"], "committed")
-        self.assertEqual(recovered["result"]["outcome"], "writer_marker_recovered")
-        self.assertFalse((root / writer_ref).exists())
-        self.assertEqual(parent.read_bytes(), parent_bytes)
-        state = json.loads((root / state_ref).read_bytes())
-        self.assertEqual(state["execution"]["project_knowledge"]["dispatch_claim"], ctx["claim"])
-        with self.assertRaises(operations.OperationError):
-            submit("recover-parent", bad, "parent-mismatched-after-writer")
-        self.assertEqual(parent.read_bytes(), parent_bytes)
-        parent.unlink()
-        with self.assertRaises(operations.OperationError):
-            submit("recover-parent", bad, "parent-missing-marker")
-        parent.write_bytes(parent_bytes)
-        state = json.loads((root / state_ref).read_bytes())
-        parent_diag = pointer_file(root, folder + "cr020-parent-diagnostic.json",
-                                   retained_parent(root, state, {})["diagnostic"])
-        recovered = submit("recover-parent", parent_diag, "parent")
-        self.assertEqual(recovered["status"], "committed")
-        self.assertEqual(recovered["result"]["outcome"], "parent_marker_recovered")
-        self.assertFalse(parent.exists())
-        state = json.loads((root / state_ref).read_bytes())
-        self.assertEqual(state["execution"]["project_knowledge"]["dispatch_claim"], ctx["claim"])
-        self.assertEqual(state["execution"]["project_knowledge"]["outstanding_boundary"], ctx["active"])
+        dispatch = json.loads((root / boundary["dispatch"]["ref"]).read_text(encoding="utf-8"))
+        payload = build_result(
+            root, workflow_id=workflow, dispatch_id=boundary["dispatch_id"], agent="code_reviewer",
+            executor_agent="code_reviewer", variant="reviewer.review", current_state="CODE_REVIEW",
+            proposed_event="review_accepted", changed_paths=[])
+        preflight = payload["context_preflight"]
+        preflight["role_instruction"] = ".agents/agent_instructions/code_reviewer.md"
+        config = dispatch.get("agent_config") or {}
+        if config:
+            preflight.update(runtime=config.get("runtime", preflight["runtime"]),
+                             resolved_model=config.get("model", preflight["resolved_model"]),
+                             repository_root=config.get("repository_root", preflight["repository_root"]))
+        payload["result"] = {"review_summary": {"assessment": "no blocking findings"},
+                             "review_findings": [], "documentation_comment_findings": []}
+        report = pointer_file(root, folder + "s3-review-report.json", payload["result"])
+        candidate = json.loads((root / state_ref).read_text(encoding="utf-8"))
+        candidate["artifacts"]["review_report"] = report["ref"]
+        _submit(root, workflow, _b_revision(ctx), f"{workflow}:s3-review-artifact", "ordinary-publish",
+                {"candidate": pointer_file(root, folder + "s3-review-candidate.json", candidate)})
+        request = {
+            "boundary": opened["payload"]["boundary"], "review_report": report,
+            "return": pointer_file(root, folder + "s3-review-return.json", payload),
+            "ordinary_evidence": pointer_file(root, folder + "s3-review-ordinary.json", build_evidence(
+                dispatch_id=boundary["dispatch_id"], method="tool_history", baseline_ref=None,
+                mutation_observed=False, actual_changed_paths=[], gate_paths_read=[GATE]))}
+        if window == "before_cas":
+            before = self._business_snapshot(root, state_ref)
+            with self.assertRaises(CheckError) as refused:
+                _submit(root, workflow, _b_revision(ctx), f"{workflow}:s3-review-early",
+                        "finalize-return", request)
+            self.assertEqual(refused.exception.code, "slot_busy")
+            self.assertEqual(self._business_snapshot(root, state_ref), before, "finalize while open")
 
-
-class TerminalSettlementCrashTests(unittest.TestCase):
-    """CR-005 terminal-to-snapshot publication crash windows."""
+            from knowledge_lifecycle import lifecycle_ref
+            terminal = root / lifecycle_ref(workflow, opened["payload"]["boundary"], "terminal")
+            token = "terminal:" + digest_bytes(terminal.read_bytes())
+            response = _submit(root, workflow, _b_revision(ctx), f"{workflow}:s3-review-reconcile",
+                               "reconcile-snapshot", {"attempt_id": attempt_id, "oid": token,
+                                                      "expected_old_oid": token, "decision": "integrate"})
+            self.assertEqual(response["result"]["disposition"], "no_delta")
+        self.assertFalse(marker.exists(), "the marker does not outlive the reviewer's integrated attempt")
+        self._finalize_exactly_once(ctx, host, attempt_id, boundary["dispatch_id"],
+                                    f"{workflow}:s3-review-finalize", request)
+        self.assertEqual(review_cycle(), cycle_before + 1)
 
     def test_crash_after_terminal_retention_before_freeze_rejects_only(self):
         from knowledge_lifecycle import inspect_lifecycle
@@ -801,7 +884,6 @@ class TerminalSettlementCrashTests(unittest.TestCase):
         self.assertEqual(attempt["recovery"], expected_recovery)
         self.assertIsNone(attempt.get("native_lifecycle"))
         self.assertIn("reconcile-snapshot", view["allowed_actions"])
-        self.assertNotIn("interrupted", view["allowed_actions"])
 
         # Later writer edits must never become terminal work or create a snapshot.
         ctx["workspace_file"].write_bytes(b"later writer edit after terminal retention\n")
@@ -867,7 +949,6 @@ class TerminalSettlementCrashTests(unittest.TestCase):
         self.assertEqual(saved_attempt["status"], "rejected")
         self.assertIsNone(saved_attempt.get("snapshot"))
         self.assertEqual(saved_attempt["native_lifecycle"]["terminal"], terminal_pin)
-        self.assertEqual(saved_attempt["late_events"], [])
         self.assertNotIn("snapshot", json.loads(
             _writer_snapshot_state(root, attempt_id).read_text(encoding="utf-8")))
         with self.assertRaises(CheckError) as retired:
@@ -875,8 +956,6 @@ class TerminalSettlementCrashTests(unittest.TestCase):
         self.assertEqual(retired.exception.code, "workspace_retired")
 
     def test_crash_after_snapshot_persistence_before_attempt_cas_reuses_pinned_oid(self):
-        from test_runtime_state_publication import business_state_fingerprint
-
         ctx = _terminal_attempt_fixture(self)
         root, workflow, host = ctx["root"], ctx["workflow"], ctx["host"]
         attempt_id, state_ref = ctx["attempt_id"], ctx["state_ref"]
@@ -911,33 +990,6 @@ class TerminalSettlementCrashTests(unittest.TestCase):
         self.assertEqual(attempt["settlement"], "snapshot_retained")
         self.assertNotIn("recovery", attempt)
         self.assertIn("reconcile-snapshot", view["allowed_actions"])
-        self.assertNotIn("interrupted", view["allowed_actions"])
-
-        # Interruption is not a substitute for a terminal execution settlement.
-        before_interrupt = repository_snapshot(root, state_ref)
-        business_before = business_state_fingerprint(root, state_ref)
-        with self.assertRaises(operations.OperationError) as not_interruptible:
-            _submit(
-                root, workflow, view["revision"],
-                f"{workflow}:interrupt-terminal-{uuid.uuid4().hex[:8]}",
-                "interrupted", {"attempt_id": attempt_id, "consent": None})
-        self.assertEqual(not_interruptible.exception.code, "attempt_not_interruptible")
-        after_refusal = repository_snapshot(root, state_ref)
-        for key in ("refs", "index", "index_stage", "worktree"):
-            self.assertEqual(after_refusal[key], before_interrupt[key], key)
-        self.assertEqual(_lifecycle_files(root, workflow), lifecycle_before)
-        self.assertEqual(business_state_fingerprint(root, state_ref), business_before)
-        refused_view = operations.inspect(root, workflow, host=host)
-        with self.assertRaises(operations.OperationError) as refused_submit:
-            _submit(
-                root, workflow, refused_view["revision"],
-                f"{workflow}:interrupt-terminal-retry-{uuid.uuid4().hex[:8]}",
-                "interrupted", {"attempt_id": attempt_id, "consent": None})
-        self.assertEqual(refused_submit.exception.code, "attempt_not_interruptible")
-        self.assertEqual(business_state_fingerprint(root, state_ref), business_before)
-        after_refusal = repository_snapshot(root, state_ref)
-        for key in ("refs", "index", "index_stage", "worktree"):
-            self.assertEqual(after_refusal[key], before_interrupt[key], key)
 
         # Later workspace edits (even a new writer commit) cannot replace the pinned OID.
         ctx["workspace_file"].write_bytes(b"later edit after snapshot persistence\n")
@@ -971,7 +1023,6 @@ class TerminalSettlementCrashTests(unittest.TestCase):
         self.assertEqual(saved_attempt["status"], "integrated")
         self.assertEqual(saved_attempt["snapshot"], frozen)
         self.assertEqual(saved_attempt["native_lifecycle"]["terminal"], terminal_pin)
-        self.assertEqual(saved_attempt["late_events"], [])
         with self.assertRaises(CheckError) as retired:
             snapshot.freeze(root, ctx["workspace_record"])
         self.assertEqual(retired.exception.code, "workspace_retired")

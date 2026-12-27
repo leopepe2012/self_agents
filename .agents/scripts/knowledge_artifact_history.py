@@ -52,8 +52,7 @@ def verify_rejected_resolution(root,workflow,boundary,resolution,*,historical=Fa
         return pointer(root,workflow,ref,json=json,historical=historical)
     if (not rejected_return(resolution) or resolution.get("outcome")!="failed"
             or any(resolution.get(key) is not None for key in
-                   ("receipt","return","acceptance","completed_review_cycle","review_report","result_candidate",
-                    "partial_recovery","partial_mutation","interruption"))
+                   ("receipt","return","acceptance","completed_review_cycle","review_report","result_candidate"))
             or not resolution.get("claim") or (resolution.get("native_lifecycle") or {}).get("status") not in ("completed","failed","aborted")):
         refuse_rejection("Rejected resolution cannot contain ordinary accepted evidence")
     d=read(resolution["diagnostic"])

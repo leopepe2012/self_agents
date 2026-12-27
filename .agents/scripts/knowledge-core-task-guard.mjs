@@ -81,7 +81,6 @@ function active(root,id,attemptId) {
      claim.workflow_id!==id || claim.dispatch_id!==a.dispatch_id || parent.intent_digest!==k.intent.sha256 ||
      parent.entry_sequence!==state.history.length || !equal(parent.approval_snapshot,state.approval) ||
      !['approved','granted'].includes(state.approval.status) || state.approval.knowledge_approval_ref!==a.approval_ref ||
-     k.partial_recovery || fs.existsSync(path.join(root,evidenceRoot(id)+'core-stop-fence-'+digest(id)+'.json')) ||
      ['vetoed','terminal'].some(phase=>fs.existsSync(path.join(root,lifecycleRef(a,phase))))) throw Error('phase, role or approval changed');
   if((boundary.contract==='knowledge-core-boundary/v1')!==Boolean(a.workspace) ||
      !equal(a.allowed_paths,boundary.allowed_paths??[]) || claim.intent_digest!==boundary.intent_digest ||
@@ -216,7 +215,7 @@ export async function releaseCoreWriter(cwd,event) {
 }
 
 const hostTools=new Set(['create_workflow','put_evidence','inspect','submit','operation','tester_stage',
-  'record_decision','native_event','delegated_writer','knowledge_dispatch_arm']);
+  'native_event','delegated_writer','knowledge_dispatch_arm']);
 const mutationModule=/\b(?:knowledge_(?:operations|runtime|activation|bootstrap|transition|core|worktree|snapshot|recovery|return_correction|return_rejection|artifact_history|staging_schedule)|tester_stage|runtime_state_publication)\b/i;
 const MCP_READ_VERBS=new Set(['callers','callees','check','compare','explore','fetch','files','find','get','impact','inspect',
   'list','lookup','node','query','read','retrieve','search','status','view']);

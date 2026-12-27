@@ -162,9 +162,8 @@ def _grant_work(group, fact, read):
 def spent(records):
     """Attempts of one work that consumed its budget (design §4.2).
 
-    An attempt whose lifecycle reached open, terminal or interrupted is charged once.
-    A proven `not_started` (native veto or unclaimed no-start) keeps its ordinal and
-    costs nothing, so live admission and historical replay derive the same ordinal.
+    A claimed attempt is charged once unless its exact native chain was vetoed.
+    A proven `not_started` costs nothing and keeps its ordinal in admission and replay.
     """
     return sum(1 for _, resolution in records if resolution["outcome"] != "not_started")
 
@@ -435,7 +434,7 @@ def lifecycle(attempt):
     status = attempt["status"]
     if status == "rejected" and (attempt.get("disposition") or {}).get("disposition") == "not_started":
         return "vetoed"
-    if status in ("open", "interrupted"):
+    if status == "open":
         return status
     if status in ("integrated", "rejected"):
         return "terminal"
@@ -454,9 +453,9 @@ def git_axis(attempt):
     return "retained" if attempt.get("snapshot") else None
 
 
-# Resolution outcome -> delivery axis; interruption remains readable until its removal.
+# Resolution outcome -> delivery axis.
 _DELIVERY = {"accepted": "accepted", "failed": "failed", "not_started": "not_started",
-             "interrupted": "not_delivered", "not_delivered": "not_delivered"}
+             "not_delivered": "not_delivered"}
 
 
 def delivery_axis(attempt, outcome=None):

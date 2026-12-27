@@ -18,7 +18,7 @@ SAFETY = {
     "authority": "none",
     "transition_authorized": False,
     "guidance": (
-        "Inspect and reconcile; try full core-recovery-status if available. "
+        "Inspect and reconcile; try full inspect if available. "
         "Involve an operator to establish cessation or isolate. "
         "No dispatch, retry, release, transition or binding bypass."
     ),

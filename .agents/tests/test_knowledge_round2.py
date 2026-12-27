@@ -635,7 +635,7 @@ class HostDispatcherAuthorityTests(unittest.TestCase):
         after = repo_bytes(root)
         with self.assertRaises(operations.OperationError) as refused:
             operations._host_evidence(root, {"workflow_id": workflow, "name_hint": "after.json",
-                                              "content": {"note": "after"}}, host, decision=False)
+                                              "content": {"note": "after"}}, host)
         self.assertEqual(refused.exception.code, "not_authorized", str(refused.exception))
         self.assertEqual(repo_bytes(root), after)
         revision = digest_bytes((root / state_ref).read_bytes())

@@ -121,14 +121,15 @@ Require real S0. Use independent disposable projects, never the successful origi
 process. Record operator permission, workflow, revision, slot, dispatch, claim, attempt, host identity,
 baseline and expected outcome first. Use installed controls, not synthetic receipts. Follow the
 [default v6 core lifecycle](../../orchestration/contracts/RUNTIME_CONTRACT.md#default-v6-core-lifecycle)
-and [recovery procedure](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#interrupted-work-and-retained-evidence).
+and [unresolved-work handling](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#unresolved-work).
 The [historical F03 recovery evidence](../../orchestration/contracts/RUNTIME_CONTRACT.md#f03-signed-and-local-cooperative-owner-recovery)
 does not certify these sessionless probes.
 
 **C-05a — native evidence.** Inspect a real claim and retain the lifecycle prefix and result index.
-Distinguish synchronous veto (`no-start`), terminal (ordinary reconciliation) and missing callback
-(uncertain, no delivery or automatic retry). Observe unknown-chain refusal. Never interrupt an indexed
-return. Mark unobservable cases NOT RUN.
+Distinguish an exact-claim synchronous veto (self-closing `not_started`, no charge), terminal
+(ordinary reconciliation) and missing callback (uncertain, no delivery). Check veto-file/CAS crash
+recovery through replacement claim or `non-delivery`, with the same exact-claim retirement rule.
+Observe unknown-chain refusal. Mark unobservable cases NOT RUN.
 
 **C-05b — terminal snapshots.** Observe separate writer and target roots. With the host alive reconcile
 a frozen terminal OID by `reconcile-snapshot`; check later workspace edits are absent from the target.
@@ -137,19 +138,25 @@ and whole-delta scope rejection. Confirm explicit rejection retires without deli
 handback changes only reserved, unchanged parent paths without moving the parent branch. Retain bytes and
 OIDs before/after. Do not reset or restore over user work.
 
-**C-05c — competing work.** From another main inspect the workflow and request an overlapping writer
-while the original attempt remains open. Verify refusal and unchanged claim and files. Probe live-host
-interruption denial. For naturally retained markers verify exact terminal evidence and matching
-`recover-parent` or `recover-writer` cleanup only; no invented marker or forced removal.
+**C-05c — same-work admission.** From another main inspect the workflow and request different work
+while the original claim remains open. Verify refusal and unchanged claim and files. For the same work,
+prepare fresh evidence with a new dispatch ID and claim it directly, without another arm or terminal.
+Check exact old-marker retirement, retained workspace and integrated Git bytes, no missing-return debt,
+and late callbacks writing nothing. With an unclaimed boundary instead, prepare and repeat `arm` or
+`review-arm` for the same work without an attempt or charge. Different work and stale revisions refuse.
+A remediation re-arm repeats exactly its `debt_refs` and consent, or needs a new user decision.
 
-**C-05d — host loss.** Only the operator stops the disposable host before terminal. Capture Windows
-CIM rows with PID, parent PID and creation time. Compare `inspect` with real descendants, including a
-bounded grandchild whose intermediary exited. Unknown blocks. Empty means not detected, never proven
-stopped. Check matches block by default; observe refusal without UI, explicit list-specific confirmation
-and recheck after list changes. Never auto-kill. Submit `interrupted` at the exact revision and verify
-retained worktree and evidence, no integration, no retry credit and lookup/replay without duplicate
-launch. Where eligible observe one explicit replacement, late callback isolation, ordinary delivery
-and next transition. Record slot charges and exhaustion refusal. Keep missing observations visible.
+**C-05d — host loss and terminal reconciliation.** Only the operator stops the disposable host.
+Main must inspect the old workspace and `git diff`; old children or independent jobs may still write.
+A silent attempt can be replaced by a same-work claim or closed by `non-delivery` with `attempt_id` and
+`reason_ref`, without a terminal. Include closure at the limit followed by a genuine user grant.
+After a crash behind terminal CAS use `reconcile-snapshot` for the exact retained snapshot and markers,
+then finalize. Keep pin-recovery checks and refusal of live delegated writers, foreign markers and
+wrong OIDs. A reviewer releases its exact parent marker after retaining terminal evidence and before
+`integrated/no_delta` CAS: finalize directly after CAS, reconcile the retained terminal before CAS.
+Check `recovery_resolution` on legal BLOCKED edges after `not_started` and `not_delivered`, review included.
+For everything else use user-consented `cancel`, preserving workspace, delta, evidence and pending Git.
+Record attempt charges, exhaustion, grants, operation replay and unobserved branches separately.
 
 **C-06a — historical audit and version separation.** Inventory a terminal v6 workflow after ordinary
 verification. In a private no-Git copy preserve exact scripts, contracts, templates, referenced paths,
@@ -160,13 +167,13 @@ validation and nonterminal refusal for stale definition 5 versus 6. Require vali
 first; setup failure is not refusal coverage. Do not overwrite conflicts, migrate evidence, run OMP in
 audit roots or use v6 core-history for v5. Missing records stay NOT RUN.
 
-**C-06b — publication interruption and stale CAS.** Observe a controlled publication interruption where
-safe, including bootstrap and a lost acknowledgment after target ref CAS. Retain state, policy, journal,
-operation ID, Git ref, index, files and lifecycle evidence. Check `operation` first. Reconcile only the
-pinned pending snapshot; never repeat launch or hide an incomplete checkout. Use `core-recover-lock`
-and `recover-lock` only with the exact structured evidence and free guard; orphan-arm repair requires
-unclaimed work and unchanged baseline/readiness. Submit a fresh stale request after a legitimate update;
-check refusal and preservation of newer state. Do not construct locks or race an uncontrolled writer.
+**C-06b — publication crash and stale CAS.** Observe a controlled publication crash where safe,
+including bootstrap and a lost acknowledgment after target ref CAS. Retain state, policy, operation ID,
+Git ref, index, files and lifecycle evidence. Check `operation` first. Reconcile only the pinned pending
+snapshot; never repeat launch or hide an incomplete checkout. The OS state lock releases on process
+death; leave inert legacy lock files untouched. Unpublished arm evidence grants no authority; prepare
+again, and repeat a published unclaimed arm only for the same work. Submit a stale request after a
+legitimate update; check refusal and preservation of newer state. Do not race an uncontrolled writer.
 
 **C-06c — retention.** Inventory the quiescent terminal project before and after:
 
@@ -227,7 +234,7 @@ observed operator waits without subtraction. For each checkpoint record phase, d
 outcome and trace. Count actual calls once including failures, never artifacts or after-the-fact replays.
 Label timed coverage, cumulative work time and maximum; overlapping sums are not wall time. Count Git
 commands only from traces, otherwise N/A. Distinguish logical slots from actual role/dispatch attempts
-including interrupted and superseded work. Note lineage gaps.
+including retired and superseded work. Note lineage gaps.
 
 **C-07e — existing telemetry collection.** After each stopped/terminal run, use the actual workflow ID from its own workspace. In addition to the §3 validators and inventory, collect the existing read-only summary:
 

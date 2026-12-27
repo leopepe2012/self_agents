@@ -44,7 +44,7 @@ def committed_delta(root,workflow,boundary,resolution):
     """Read actual changed paths from the retained ordinary diagnostic.
 
     An accepted delivery disposition records actual mutation even when the
-    proposed event failed. No-start, interrupted and rejected have unknown
+    proposed event failed. Undelivered and rejected attempts have unknown
     delta here; never convert these to empty changes.
     """
     from knowledge_core import pointer
@@ -76,7 +76,7 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
                 or state.get("testing",{}).get("source_state")!=source_state
                 or source_ref!=state["artifacts"].get("implementation_report")
                 or any(k.get(key) for key in ("outstanding_boundary","expected_review",
-                    "dispatch_claim","partial_recovery"))):
+                    "dispatch_claim"))):
             raise ImpactError("Expected settled current TESTING source and canonical runtime state")
         worktree.require_parent_idle(root,workflow)
         from knowledge_core import trusted_controls

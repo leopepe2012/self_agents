@@ -76,37 +76,6 @@ function openChannel(root) {
   return {root,ready,request,close};
 }
 
-// Consent must originate in the actual host UI, not a flag in the model payload.
-// The publisher re-probes and compares the retained decision under exclusion.
-async function interruptedRequest(ctx,host,params,signal) {
-  const {workflow_id,operation_id,expected_revision,payload}=params;
-  if(!payload?.attempt_id || payload.consent!=null || Object.keys(payload).some(k=>!['attempt_id','consent'].includes(k)))
-    throw Error('Supply attempt_id only. The host obtains consent directly from the user.');
-  const {attempt_id}=payload;
-  let consent=null, fresh=false;
-  // Re-submit known IDs for public fingerprint comparison. The publisher
-  // restores its own recorded decision on replay, including prior refusals.
-  try { await host.request('operation',{operation_id}); }
-  catch(error) {
-    if(error.detail?.code==='operation_not_found') fresh=true;
-    else if(error.detail?.operation_id!==operation_id) throw error;
-  }
-  if(fresh) {
-    const {result:view}=await host.request('inspect',{workflow_id});
-    const probe=view.attempts.find(a=>a.attempt_id===attempt_id && a.outstanding && !a.terminal)?.probe;
-    const matches=probe?.scan?.matches;
-    if(view.revision===expected_revision && matches?.length) {
-      if(!ctx.hasUI || typeof ctx.ui?.confirm!=='function') throw Error('Stop the listed descendants or retry from an interactive main host after inspecting the workflow.');
-      if(signal?.aborted || await ctx.ui.confirm('Proceed despite possible live descendants?',
-          JSON.stringify({workflow_id,attempt_id,matches})+'\nProceeding does not stop any process.')!==true || signal?.aborted)
-        throw Error('Interruption not confirmed. Stop the listed processes and inspect again.');
-      consent=(await host.request('record-decision',{workflow_id,kind:'interrupted',subject:{attempt_id},
-        value:{decision:'proceed',matches}})).result;
-    }
-  }
-  return {...params,payload:{attempt_id,consent}};
-}
-
 // Checkpoint is the only advisor enrollment. `boundReviewer` additionally admits a
 // pre-v6 runtime without an advisor block whose ledger already exists, solely so a
 // main reviewer dispatch keeps its pending_review obligation; it never enrolls the
@@ -173,7 +142,6 @@ export default function advisorReconciliationGate(pi) {
           try {
             if(signal?.aborted) throw Error('Cancelled');
             const host=main(ctx);
-            if(name==='submit' && params.action==='interrupted') params=await interruptedRequest(ctx,host,params,signal);
             if(signal?.aborted) throw Error('Cancelled');
             const request=()=>host.request(name.replaceAll('_','-'),params);
             const reply=name==='create_workflow' ? await core.createWorkflow(request) : await request();
@@ -181,7 +149,6 @@ export default function advisorReconciliationGate(pi) {
             return toolResult(reply.result,name==='tester_stage' && reply.result.exit_code!==0);
           } catch(error) {
             const detail=error.detail??{message:error.message};
-            if(detail.code==='descendants_detected') detail.remedy='Inspect the changed process list and use a fresh revision and operation ID.';
             return toolResult(detail,true);
           }
         }});

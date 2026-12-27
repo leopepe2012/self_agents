@@ -179,7 +179,7 @@ class BootstrapTests(unittest.TestCase):
         cancelled = self.template("wf_feature_development")
         cancelled.update(workflow_id="retained", current_state="CANCELLED", status="cancelled", active_agent=None)
         ref = ".agents/orchestration/runtime/retained-evidence/retained-resolution.json"
-        resolution = canonical_bytes({"outcome": "interrupted", "retained_disposition": {"ref": "retained.json", "sha256": "a"*64}})
+        resolution = canonical_bytes({"outcome": "not_delivered"})
         (self.root / ref).parent.mkdir(parents=True)
         (self.root / ref).write_bytes(resolution)
         cancelled["execution"]["project_knowledge"]["boundary_history"] = [{"ref": ref, "sha256": hashlib.sha256(resolution).hexdigest()}]

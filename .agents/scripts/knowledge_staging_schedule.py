@@ -809,7 +809,7 @@ def proposal(root,state,request):
         unit_schedule_error("Logical staging amendments require explicit debt revision lineage")
     require_parent_idle(root,workflow)
     if any(k.get(key) for key in ("outstanding_boundary","expected_review","dispatch_claim","plan_control_window",
-                                  "partial_recovery","correction_boundary","correction_claim")):
+                                  "correction_boundary","correction_claim")):
         reject("Amendment requires a settled idle pre-writer frontier")
     value=pointer(root,workflow,request["amendment"])
     if (value.get("intent")!=k["intent"] or value.get("intent_provenance")!=check_live(root,state,intent)

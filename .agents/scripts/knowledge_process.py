@@ -1,4 +1,4 @@
-"""Read-only host observations. A scan is never clearance to interrupt a live host.
+"""Read-only host identity and liveness observations.
 
 The wire field start_utc_ticks is a process-instance token: Linux uses kernel
 start ticks within the current boot; Windows and macOS use UTC creation time.
@@ -13,7 +13,6 @@ import socket
 import subprocess
 import sys
 import uuid
-from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
@@ -264,40 +263,6 @@ def liveness(identity, *, rows=None, domain=None) -> dict:
     if current == start:
         return {'status': 'alive', 'pid_reused': False}
     return {'status': 'exited', 'pid_reused': current is not None}
-
-
-def scan_descendants(identity, *, rows=None, domain=None) -> dict:
-    """Report visible ancestry only. Callers must separately require exited liveness."""
-    if sys.platform == "darwin":
-        return {'status': 'unknown', 'matches': []}
-    try:
-        snapshot, pid, start, current = _observe(identity, rows, domain)
-        if identity["domain"]["provider"] == "darwin":
-            return {'status': 'unknown', 'matches': []}
-        children = defaultdict(list)
-        for row in snapshot.values():
-            children[row['ParentProcessId']].append(row)
-
-        pending = [(pid, start)]
-        matches = []
-        while pending:
-            parent, born = pending.pop()
-            for row in children.get(parent, ()):
-                child = row['ProcessId']
-                if child == pid:
-                    raise CheckError('process_unknown', 'Cyclic host ancestry')
-                created = _ticks(row.get('CreationDate'))
-                if created < born:
-                    continue
-                # Reuse bounds direct children only: an older child can keep spawning.
-                if parent == pid and current is not None and current > start and created >= current:
-                    continue
-                matches.append(row)
-                pending.append((child, created))
-    except CheckError:
-        return {'status': 'unknown', 'matches': []}
-    matches.sort(key=lambda row: (int(row['CreationDate']), row['ProcessId']))
-    return {'status': 'matched' if matches else 'not_detected', 'matches': matches}
 
 
 if __name__ == "__main__":

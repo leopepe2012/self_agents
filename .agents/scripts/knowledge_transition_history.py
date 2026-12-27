@@ -467,7 +467,7 @@ def verify(root,state,intents,records):
             elif "pre_unit_aggregate" in v:
                 reject("Unexpected named PRE aggregate on this transition")
             from knowledge_artifact_history import rejected_return,verify_blocked_route
-            if e["outcome"] in ("not_started","interrupted","not_delivered") or rejected_return(e):
+            if e["outcome"] in ("not_started","not_delivered") or rejected_return(e):
                 if rejected_return(e):
                     verify_blocked_route(source,event,target,v.get("blocker"))
                 if (target!="BLOCKED" or d.get("recovery_resolution")!=p or p not in d["evidence"]

@@ -84,47 +84,6 @@ function removeFixtureRoot(root) {
   } catch {}
 }
 after(() => { if (g1Cache.source) removeFixtureRoot(g1Cache.source.root); });
-const exitedHostScript = `
-import ctypes, json, os, subprocess, sys
-from ctypes import wintypes
-class FileTime(ctypes.Structure):
-    _fields_ = [('lo', wintypes.DWORD), ('hi', wintypes.DWORD)]
-k = ctypes.WinDLL('kernel32', use_last_error=True)
-k.GetCurrentProcess.restype = wintypes.HANDLE
-k.GetProcessTimes.argtypes = [wintypes.HANDLE, ctypes.POINTER(FileTime), ctypes.POINTER(FileTime),
-                              ctypes.POINTER(FileTime), ctypes.POINTER(FileTime)]
-creation, exit_time, kernel, user = FileTime(), FileTime(), FileTime(), FileTime()
-assert k.GetProcessTimes(k.GetCurrentProcess(), ctypes.byref(creation), ctypes.byref(exit_time),
-                         ctypes.byref(kernel), ctypes.byref(user))
-ticks = (((creation.hi << 32) | creation.lo) + 504911232000000000)
-child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(180)'],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         close_fds=True)
-print(json.dumps({'host': {'pid': os.getpid(), 'start_utc_ticks': str(ticks)},
-                  'child_pid': child.pid}), flush=True)
-`;
-function exitedHostWithChild(t) {
-  const output = execFileSync(g1Python, ['-B', '-c', exitedHostScript],
-    {encoding: 'utf8', timeout: 120000});
-  const spawned = JSON.parse(output.trim());
-  t.after(() => cp.spawnSync('taskkill', ['/PID', String(spawned.child_pid), '/T', '/F'],
-    {stdio: 'ignore'}));
-  return spawned;
-}
-function injectExitedHost(g, attemptId, hostIdentity) {
-  const state = g.read(g.stateRef);
-  const pointer = state.execution.project_knowledge.attempts[attemptId];
-  const attempt = g.read(pointer.ref);
-  const actualDomain = attempt.host?.domain;
-  assert.ok(actualDomain, 'actual claim host identity must carry its observation domain');
-  attempt.host = {...hostIdentity, domain: actualDomain};
-  // Retained operation records pin the original attempt bytes: add a new record and repoint only the state.
-  const ref = pointer.ref.replace(/core-attempt-[0-9a-f]{64}\.json$/,
-    `core-attempt-${hash(canonical(attempt))}.json`);
-  assert.notEqual(ref, pointer.ref);
-  state.execution.project_knowledge.attempts[attemptId] = g.write(ref, attempt);
-  g.write(g.stateRef, state);
-}
 const holderScript = `import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -635,192 +594,6 @@ test('VP-022 native lifecycle replay preserves terminal evidence', async t => {
   }
 });
 
-test('W01b durable stop fence refuses task claim and protected direct writes', async t => {
-  const g = await g1ArmedGate(t);
-  const ref = `.agents/orchestration/runtime/${g.workflow}-evidence/core-stop-fence-${hash(Buffer.from(g.workflow))}.json`;
-  g.write(ref, {contract: 'knowledge-core-stop-fence/v1', workflow_id: g.workflow,
-    decision: 'retain_boundary_and_attempt', release_authorized: false,
-    successor_authorized: false, confirmation: {fixture: 'stop'}});
-  const view = await g.inspect();
-  assert.ok(view.blockers.includes('stop_fence'), JSON.stringify(view.blockers));
-  const claim = g.claimPayload();
-  const attempted = await g.submit('claim', claim.payload, `${g.workflow}:w01b-claim`, view.revision);
-  assert.equal(attempted.response?.isError, true, JSON.stringify(attempted.response));
-  const detail = g1ToolValue(attempted.response);
-  assert.match(detail.message ?? JSON.stringify(detail), /stop fence|fenced/i);
-  const task = {toolName: 'task', toolCallId: 'w01b-task',
-    input: {tasks: [{agent: claim.boundary.role,
-      task: `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${claim.boundary.dispatch_id} ${claim.active.sha256}`}]}};
-  const verdict = await g.hooks.get('tool_call')(task, g.ctx);
-  assert.equal(verdict?.block, true);
-  const direct = await g.hooks.get('tool_call')({toolName: 'edit', input: {path: ref}}, g.ctx);
-  assert.equal(direct?.block, true);
-  assert.match(direct.reason, /guard|publication|approved writer|role|stop|fence|runtime state|workflow runtime/i);
-});
-
-test('p1-v004: adapter interrupted consent confirms, declines, headless and replays', async t => {
-  async function interruptedFixture(context, realOrphan = false) {
-    if (realOrphan) {
-      const g = await g1ArmedGate(context);
-      const claimInfo = g.claimPayload();
-      const before = await g.inspect();
-      const claimed = await g.submit('claim', claimInfo.payload,
-        `${g.workflow}:prep-real-${crypto.randomUUID().slice(0, 8)}`, before.revision);
-      assert.notEqual(claimed.response?.isError, true, JSON.stringify(claimed.response));
-      const attemptId = claimed.value.result.attempt_id;
-      const spawned = exitedHostWithChild(context);
-      injectExitedHost(g, attemptId, spawned.host);
-      const view = await g.inspect();
-      const attempt = view.attempts.find(item => item.attempt_id === attemptId);
-      assert.equal(attempt.probe.liveness.status, 'exited');
-      assert.equal(attempt.probe.scan.status, 'matched');
-      assert.ok(attempt.probe.scan.matches.some(row => row.ProcessId === spawned.child_pid));
-      return {g, attemptId, view, childPid: spawned.child_pid};
-    }
-    const rowsDir = tempDir('consent-rows-');
-    context.after(() => fs.rmSync(rowsDir, {recursive: true, force: true}));
-    const rowsFile = path.join(rowsDir, 'rows.json');
-    const scripts = path.join(REPO_ROOT, '.agents/scripts');
-    fs.writeFileSync(path.join(rowsDir, 'sitecustomize.py'), String.raw`
-import json, os, sys
-sys.path.insert(0, os.environ['KNOWLEDGE_TEST_SCRIPTS'])
-import knowledge_operations as _ops
-import knowledge_process as _process
-_rows_file = os.environ['KNOWLEDGE_TEST_ROWS']
-def _rows():
-    with open(_rows_file, encoding='utf-8') as handle:
-        spec = json.load(handle)
-    real = _process.process_rows()
-    if spec.get('mode') != 'exited':
-        return real
-    parent = os.getppid()
-    row = next(item for item in real if item['ProcessId'] == parent)
-    start = int(row['CreationDate'])
-    return [
-        {'ProcessId': parent, 'ParentProcessId': 1, 'CreationDate': str(start + 10000)},
-        {'ProcessId': int(spec['child']), 'ParentProcessId': parent,
-         'CreationDate': str(start + 5000)},
-    ]
-_ops._BridgeHost.rows = staticmethod(_rows)
-if sys.platform == 'darwin':
-    _real_scan = _process.scan_descendants
-    def _test_scan(identity, *, rows=None, domain=None):
-        if rows is None:
-            return _real_scan(identity, rows=rows, domain=domain)
-        try:
-            snapshot = {row['ProcessId']: row for row in rows()}
-            _process.require_domain(identity, domain=domain)
-            pid = identity['pid']
-            start = _process._ticks(identity['start_utc_ticks'])
-            current = _process._ticks(snapshot[pid]['CreationDate']) if pid in snapshot else None
-            if current == start:
-                return {'status': 'not_detected', 'matches': []}
-            matches = [row for row in snapshot.values() if row.get('ParentProcessId') == pid]
-            matches.sort(key=lambda row: (int(row['CreationDate']), row['ProcessId']))
-            return {'status': 'matched' if matches else 'not_detected', 'matches': matches}
-        except Exception:
-            return {'status': 'unknown', 'matches': []}
-    _process.scan_descendants = _test_scan
-`);
-    fs.writeFileSync(rowsFile, JSON.stringify({mode: 'live'}));
-    const saved = {PYTHONPATH: process.env.PYTHONPATH, KNOWLEDGE_TEST_SCRIPTS: process.env.KNOWLEDGE_TEST_SCRIPTS,
-      KNOWLEDGE_TEST_ROWS: process.env.KNOWLEDGE_TEST_ROWS};
-    process.env.PYTHONPATH = [rowsDir, saved.PYTHONPATH].filter(Boolean).join(path.delimiter);
-    process.env.KNOWLEDGE_TEST_SCRIPTS = scripts;
-    process.env.KNOWLEDGE_TEST_ROWS = rowsFile;
-    let g;
-    try {
-      g = await g1ArmedGate(context);
-    } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-    }
-    const claimInfo = g.claimPayload();
-    const before = await g.inspect();
-    const claimed = await g.submit('claim', claimInfo.payload,
-      `${g.workflow}:prep-${crypto.randomUUID().slice(0, 8)}`, before.revision);
-    assert.notEqual(claimed.response?.isError, true, JSON.stringify(claimed.response));
-    const attemptId = claimed.value.result.attempt_id;
-    const childPid = 9001;
-    fs.writeFileSync(rowsFile, JSON.stringify({mode: 'exited', child: childPid}));
-    const view = await g.inspect();
-    const attempt = view.attempts.find(item => item.attempt_id === attemptId);
-    assert.equal(attempt.probe.liveness.status, 'exited');
-    assert.equal(attempt.probe.scan.status, 'matched');
-    assert.ok(attempt.probe.scan.matches.some(row => row.ProcessId === childPid));
-    return {g, attemptId, view, childPid};
-  }
-  if (process.platform === 'win32') {
-    await t.test('Windows real orphaned-child observation', async t => {
-      const real = await interruptedFixture(t, true);
-      await real.g.shutdown();
-    });
-  }
-  const interrupted = (f, operationId, revision = f.view.revision) => f.g.tools.get('submit').execute(
-    operationId, {workflow_id: f.g.workflow, expected_revision: revision, operation_id: operationId,
-      action: 'interrupted', payload: {attempt_id: f.attemptId}},
-    undefined, () => {}, f.g.ctx);
-  const accepted = await interruptedFixture(t);
-  const dialogs = [];
-  accepted.g.ctx.hasUI = true;
-  accepted.g.ctx.ui = {notify: () => {},
-    confirm: async (title, detail) => { dialogs.push({title, detail}); return true; },
-    select: async () => { throw Error('unexpected select'); }};
-  const operationId = `${accepted.g.workflow}:adapter-consent`;
-  const submitted = await interrupted(accepted, operationId);
-  assert.notEqual(submitted?.isError, true, JSON.stringify(submitted));
-  const committed = g1ToolValue(submitted);
-  assert.equal(committed.status, 'committed');
-  assert.equal(committed.result.outcome, 'interrupted');
-  assert.equal(dialogs.length, 1);
-  assert.match(dialogs[0].title, /descendant/i);
-  const decision = JSON.parse(fs.readFileSync(path.join(accepted.g.root, committed.result.consent.ref), 'utf8'));
-  assert.equal(decision.decision, 'proceed');
-  assert.equal(decision.attempt_id, accepted.attemptId);
-  assert.ok(decision.matches.some(row => row.ProcessId === accepted.childPid));
-  const replay = await interrupted(accepted, operationId);
-  assert.notEqual(replay?.isError, true, JSON.stringify(replay));
-  assert.deepEqual(g1ToolValue(replay).result, committed.result);
-  assert.equal(dialogs.length, 1, 'existing operation replay must not ask for consent again');
-  const conflict = await interrupted(accepted, operationId, 'b'.repeat(64));
-  assert.equal(conflict?.isError, true);
-  assert.equal(g1ToolValue(conflict).code, 'operation_conflict');
-  assert.equal(dialogs.length, 1);
-  await accepted.g.shutdown();
-
-  const declined = await interruptedFixture(t);
-  let declinedDialogs = 0;
-  declined.g.ctx.hasUI = true;
-  declined.g.ctx.ui = {notify: () => {},
-    confirm: async () => { declinedDialogs += 1; return false; }};
-  const refusal = await interrupted(declined, `${declined.g.workflow}:adapter-declined`);
-  assert.equal(refusal?.isError, true, JSON.stringify(refusal));
-  assert.match(g1ToolValue(refusal).message ?? JSON.stringify(g1ToolValue(refusal)),
-    /not confirmed|Stop the listed/i);
-  assert.equal(declinedDialogs, 1);
-  const declinedEvidence = path.join(declined.g.root,
-    `.agents/orchestration/runtime/${declined.g.workflow}-evidence`);
-  assert.equal(fs.readdirSync(declinedEvidence)
-    .filter(name => name.startsWith('core-host-decision-')).length, 0);
-  assert.equal((await declined.g.inspect()).attempts.find(item => item.attempt_id === declined.attemptId).status, 'open');
-  await declined.g.shutdown();
-
-  const headless = await interruptedFixture(t);
-  headless.g.ctx.hasUI = false;
-  delete headless.g.ctx.ui;
-  const blocked = await interrupted(headless, `${headless.g.workflow}:adapter-headless`);
-  assert.equal(blocked?.isError, true, JSON.stringify(blocked));
-  assert.match(g1ToolValue(blocked).message ?? JSON.stringify(g1ToolValue(blocked)),
-    /interactive main host|Stop the listed descendants/i);
-  const headlessEvidence = path.join(headless.g.root,
-    `.agents/orchestration/runtime/${headless.g.workflow}-evidence`);
-  assert.equal(fs.readdirSync(headlessEvidence)
-    .filter(name => name.startsWith('core-host-decision-')).length, 0);
-  assert.equal((await headless.g.inspect()).attempts.find(item => item.attempt_id === headless.attemptId).status, 'open');
-});
-
 test('VP-022 veto: synchronous admission veto after durable claim records positive no-start evidence', async t => {
   const g = await g1ArmedGate(t);
   const claimInfo = g.claimPayload();
@@ -906,19 +679,20 @@ test('VP-022 veto raw host: a veto needs the exact reservation and a retained ve
     assert.equal(f.exists(f.markerRef), false);
     const attempt = f.read(f.knowledge().attempts[attemptId].ref);
     assert.equal(attempt.status, 'rejected');
-    assert.deepEqual(attempt.disposition, {disposition: 'not_started'});
+    assert.equal(attempt.disposition?.disposition, 'not_started');
+    assert.equal(attempt.disposition.delivered, false);
 
     const frozen = snapshot();
     const admitted = await rawEvent(f, attemptId, event('admitted'), info.reservation);
     assert.ok(admitted.error, 'admission after a retained veto must be refused');
-    assert.match(admitted.error.message, /Only the original fresh reservation may launch once/);
+    assert.match(admitted.error.message, /A retired reservation cannot launch a child/);
     const started = await rawEvent(f, attemptId, event('started',
       {child_id: 'raw-veto-child', session_file: f.session('raw-veto-child')}));
-    assert.ok(started.error, 'native start after a retained veto must be refused');
-    assert.match(started.error.message, /Uncorrelated callback/);
+    assert.equal(started.error, undefined, JSON.stringify(started.error));
+    assert.equal(started.result.late, true, 'a start after a retained veto is only reported as late');
     const again = await rawEvent(f, attemptId, event('vetoed', {reason: 'again'}), info.reservation);
     assert.ok(again.error, 'a second veto must not overwrite the retained veto');
-    assert.match(again.error.message, /Only the original fresh reservation may launch once/);
+    assert.match(again.error.message, /A retired reservation cannot launch a child/);
     assert.deepEqual(snapshot(), frozen);
   });
 });
@@ -1269,7 +1043,7 @@ test('p1-v002: non-main host bridge entrypoints and knowledge_operations imports
       'denial must name a remedy: ' + verdict.reason);
   }
   for (const tool of ['create_workflow', 'put_evidence', 'inspect', 'submit', 'operation',
-    'tester_stage', 'tester-stage', 'record_decision', 'native_event', 'delegated_writer']) {
+    'tester_stage', 'tester-stage', 'native_event', 'delegated_writer']) {
     const verdict = guard.guardWrite({ toolName: tool, input: { workflow_id: 'wf-test' } }, child);
     assert.equal(verdict?.block, true, tool + ' host bridge must be denied');
     assert.match(verdict.reason, /main host operation|child bridge access/);

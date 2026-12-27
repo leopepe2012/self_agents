@@ -170,7 +170,7 @@ def _closed(root, workflow, k, *, historical=False):
         seen.add(boundary["dispatch_id"])
         if "retry_reservation" in boundary:
             reject("Retired retry reservation in boundary")
-        if entry.get("outcome") not in ("accepted", "failed", "not_started", "interrupted", "not_delivered"):
+        if entry.get("outcome") not in ("accepted", "failed", "not_started", "not_delivered"):
             reject("Invalid boundary resolution outcome")
         # Retired profile result lineage (candidate, disposition, delivery revision,
         # infrastructure exemption) has no reader; fail closed instead of ignoring it.
@@ -182,71 +182,16 @@ def _closed(root, workflow, k, *, historical=False):
             from knowledge_result_lineage import normalized_projection
             normalized_ordinary=normalized_projection(root,workflow,boundary,entry,historical=historical)
         read(normalized_ordinary["ordinary_snapshot"] if normalized_ordinary else entry["diagnostic"])
-        interruption = entry.get("interruption")
-        if "partial_mutation" in entry or (interruption and any(key in entry for key in (
-                "partial_recovery", "retained_disposition", "infrastructure_evidence"))):
-            reject("Attempt interruption cannot establish restoration or infrastructure absence")
-        if entry.get("partial_recovery") is not None and entry["outcome"]!="interrupted":
-            reject("Partial mutation cannot be attached to an ordinary/no-start resolution")
-        if entry.get("retained_disposition") is not None and entry["outcome"]!="interrupted":
-            reject("Retained cancellation cannot be attached to an ordinary result")
-        if entry["outcome"] == "not_started":
-            diagnostic = read(entry["diagnostic"])
-            if (diagnostic.get("contract") != "knowledge-core-no-start/v1"
-                    or diagnostic.get("workflow_id") != workflow
-                    or diagnostic.get("boundary") != entry["boundary"]
-                    or diagnostic.get("dispatch_id") != boundary["dispatch_id"]
-                    or diagnostic.get("outcome") != "not_started"
-                    or diagnostic.get("source") not in ("cooperating-dispatch-owner","native-pre-start-veto")
-                    or not isinstance(diagnostic.get("reason"), str) or not diagnostic["reason"].strip()
-                    or any(entry.get(field) is not None for field in ("receipt", "return", "acceptance"))):
-                reject("Invalid no-start diagnostic or fabricated result")
-            native=diagnostic["source"]=="native-pre-start-veto"
-            if native:
-                if (entry.get("claim") is None or diagnostic.get("native_lifecycle")!=entry.get("native_lifecycle")
-                        or (entry.get("native_lifecycle") or {}).get("status")!="vetoed"):
-                    reject("Claimed no-start lacks exact native veto")
-            elif entry.get("claim") is not None or entry.get("native_lifecycle") is not None:
-                reject("Unclaimed declaration cannot close a native claim")
-        elif entry["outcome"] == "not_delivered":
+        if entry["outcome"] in ("not_started", "not_delivered"):
             diagnostic = read(entry["diagnostic"])
             expected = retirement({"workflow_id": workflow, "boundary": entry["boundary"],
                                    "dispatch_id": boundary["dispatch_id"], "claim": entry.get("claim")},
-                                  entry.get("native_lifecycle"))
+                                  entry.get("native_lifecycle") or {})
             if (entry != {**expected, "diagnostic": entry["diagnostic"]}
                     or diagnostic.get("contract") != "knowledge-core-non-delivery/v1"
                     or any(diagnostic.get(key) != value for key, value in expected.items() if key != "contract")
                     or entry.get("claim") is None):
                 reject("Invalid non-delivery diagnostic or fabricated result")
-        elif entry["outcome"]=="interrupted":
-            diagnostic=read(entry["diagnostic"])
-            if (diagnostic.get("contract")!="knowledge-core-interrupted/v1"
-                    or diagnostic.get("workflow_id")!=workflow or diagnostic.get("boundary")!=entry["boundary"]
-                    or diagnostic.get("dispatch_id")!=boundary["dispatch_id"]
-                    or diagnostic.get("native_lifecycle")!=entry.get("native_lifecycle")
-                    or (not interruption and (entry.get("native_lifecycle") or {}).get("status") not in ("completed","failed","aborted"))
-                    or diagnostic.get("outcome")!="interrupted"
-                    or entry.get("claim") is None
-                    or any(entry.get(field) is not None for field in ("receipt","return","acceptance"))):
-                reject("Invalid interrupted execution diagnostic")
-            if diagnostic.get("interruption") != interruption:
-                reject("Interrupted attempt evidence differs")
-            if any(key in diagnostic for key in ("infrastructure_evidence", "delivery_revision")):
-                reject("Interrupted diagnostic carries retired profile lineage")
-            if diagnostic.get("partial_recovery")!=entry.get("partial_recovery"):
-                reject("Interrupted resolution differs from partial mutation diagnostic")
-            if entry.get("partial_recovery"):
-                from knowledge_recovery import validate_partial
-                if boundary["contract"]!=MUTATION:
-                    reject("Partial recovery requires mutation boundary")
-                validate_partial(root,workflow,boundary,entry,entry["partial_recovery"],historical=historical)
-            if entry.get("retained_disposition") is not None:
-                from knowledge_recovery import verify_retained_cancel
-                if diagnostic.get("retained_disposition")!=entry["retained_disposition"]:
-                    reject("Interrupted retained disposition differs from diagnostic")
-                verify_retained_cancel(root,workflow,boundary,entry,historical=historical)
-            elif diagnostic.get("retained_disposition") is not None:
-                reject("Interrupted diagnostic has uncommitted retained disposition")
         elif entry.get("return") is None or entry.get("acceptance") is None or entry.get("claim") is None:
             reject("Resolved actual dispatch lacks return/acceptance/claim")
         if entry.get("claim") is not None:
@@ -254,10 +199,7 @@ def _closed(root, workflow, k, *, historical=False):
             if claim != {"contract": CLAIM, "workflow_id": workflow, "boundary": entry["boundary"],
                          "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]}:
                 reject("Historical dispatch claim differs from resolution")
-        if interruption:
-            from knowledge_operations import verify_interruption
-            verify_interruption(root, workflow, k, boundary, entry, historical=historical)
-        elif entry["outcome"] == "not_delivered":
+        if entry["outcome"] in ("not_started", "not_delivered"):
             from knowledge_lifecycle import inspect_lifecycle
             if inspect_lifecycle(root, workflow, entry["boundary"], boundary, entry["claim"],
                                  historical=historical) != entry["native_lifecycle"]:
@@ -270,8 +212,6 @@ def _closed(root, workflow, k, *, historical=False):
             if chain["status"]=="vetoed":
                 if entry["outcome"]!="not_started":
                     reject("Native veto cannot establish an actual return")
-                if diagnostic.get("reason")!=read(chain["veto"]).get("reason"):
-                    reject("Historical no-start reason differs from native veto")
             if entry["outcome"]=="accepted" and entry["native_lifecycle"]["status"]!="completed":
                 reject("Historical accepted result lacks completed native invocation")
         if entry["outcome"] == "accepted" and entry.get("receipt") is None:
@@ -416,13 +356,6 @@ def require_writer_scope(schedule,preflight,did,stage,scope,*,boundary=None):
 def trusted_controls(root,intent):
     checked=scope_matches_intent(root,intent,current=True)
     return checked["controls"] if checked else None
-
-
-def controls_for_state(root,state):
-    k=state.get("execution",{}).get("project_knowledge",{})
-    if not k.get("intent"):
-        return None
-    return trusted_controls(root,pointer(root,state["workflow_id"],k["intent"]))
 
 
 def controls_for_boundary(root,workflow,boundary):
@@ -843,7 +776,7 @@ def check_retry_predecessor(k, boundary, prior, *, historical=False, budget=True
     """Same derived attempt and predecessor rules for live and retained lineage.
 
     The ordinal and predecessor come from the closed history of the work, never the
-    caller. The ordinal follows the charged spend, so a proven no-start keeps it. The
+    caller. The ordinal follows the charged spend, so a native veto keeps it. The
     budget is checked before the predecessor rules so an intent revision or a re-entry
     still reports the spend the work already consumed. `budget=False` only lets a
     non-admitting builder prepare evidence the admission will refuse. `read(pointer)`
@@ -903,9 +836,10 @@ def require_progress(root, state):
 
 
 def retirement(attempt, chain):
-    """The same charged, result-free predecessor for preview and committed replacement."""
+    """Only the exact native veto leaves a claimed attempt uncharged."""
     return {"contract": RESOLUTION, "workflow_id": attempt["workflow_id"], "boundary": attempt["boundary"],
-            "dispatch_id": attempt["dispatch_id"], "outcome": "not_delivered", "native_lifecycle": chain,
+            "dispatch_id": attempt["dispatch_id"],
+            "outcome": "not_started" if chain.get("status") == "vetoed" else "not_delivered", "native_lifecycle": chain,
             "claim": attempt["claim"], "receipt": None, "return": None, "acceptance": None}
 
 
@@ -978,7 +912,7 @@ def _live_authority(root, state, intent, *, boundary=None, refusal):
 
 
 def attempt_identity(workflow, dispatch):
-    # Preparation is reproducible; dispatch IDs are single-use even after interruption.
+    # Preparation is reproducible; dispatch IDs are single-use even after retirement.
     return canonical_digest({"workflow_id": workflow, "dispatch_id": dispatch})
 
 
@@ -1076,6 +1010,19 @@ def _admission_frontier(root, state, intent, plan, schedule, allocation, records
     return preflight
 
 
+def same_work(boundary, held):
+    """Replacement changes evidence, never the work, scope or tester cycle."""
+    if any(boundary.get(key) != held.get(key) for key in
+           ("contract", "slot_id", "state", "role", "intent_digest", "execution_unit_id",
+            "allowed_paths", "scope_digest", "tester_cycle_token", "cycle")):
+        raise CheckError("slot_busy", "A replacement must keep the exact work, scope and tester cycle")
+    unit, old_unit = boundary.get("pre_unit"), held.get("pre_unit")
+    if (type(unit) is not type(old_unit) or (isinstance(unit, dict)
+            and {key: value for key, value in unit.items() if key != "observations"}
+            != {key: value for key, value in old_unit.items() if key != "observations"})):
+        raise CheckError("slot_busy", "A replacement must keep the PRE unit declaration and identity")
+
+
 def prepare(root, state, request, *, review=False, admit=False, retiring=()):
     """Pre-dispatch evidence of the next attempt; no state change.
 
@@ -1084,20 +1031,14 @@ def prepare(root, state, request, *, review=False, admit=False, retiring=()):
     work can still be built and the arm itself reports the refusal.
     """
     k, intent, workflow = context(root, state)
-    from knowledge_recovery import require_unfenced
-    require_unfenced(root,workflow)
     from knowledge_operations import _active, _markers, _pending_integration
     if _pending_integration(root, state):
         raise CheckError("integration_pending", "Reconcile the exact pending Git publication first")
-    if (not k.get("dispatch_claim")
-            and (k.get("outstanding_boundary") is not None or k.get("expected_review") is not None)):
-        reject("Outstanding boundary must be claimed or resolved first")
     records = closed(root, workflow, k)
-    held = None
+    active = k.get("outstanding_boundary") or k.get("expected_review")
+    held = pointer(root, workflow, active) if active else None
     markers = list(retiring)
     if k.get("dispatch_claim"):
-        active = k.get("outstanding_boundary") or k.get("expected_review")
-        held = pointer(root, workflow, active)
         _, attempt_record, held, chain = _active(root, state, held["attempt_id"], statuses=("open", "integrated"))
         markers = _markers(root, state, attempt_record, held, chain)
         records.append((held, retirement(attempt_record, chain)))
@@ -1169,6 +1110,8 @@ def prepare(root, state, request, *, review=False, admit=False, retiring=()):
         boundary = {**common, "contract": REVIEW, "cycle": cycle,
                     "latest_result_sha256": last["sha256"],
                     "snapshot_digest": readiness["snapshot_digest"]}
+        if held is not None:
+            same_work(boundary, held)
         return {"boundary": boundary, "readiness": readiness}
     scope = request["allowed_paths"]
     _require_role_scope(state["approval"], role, scope)
@@ -1193,11 +1136,16 @@ def prepare(root, state, request, *, review=False, admit=False, retiring=()):
     boundary = {**common, "contract": MUTATION, "ownership": ownership,
                 "approval_ref": intent["approval_ref"], "scope_digest": canonical_digest(sorted(intent["planned_paths"])),
                 "allowed_paths": sorted(scope), "staging_slot": staging_slot(schedule, allocation)}
+    if held is not None:
+        same_work(boundary, held)
     return {"boundary": boundary, "preflight": preflight, "baseline": baseline}
 
 
 def arm(root, state, request, *, review=False, retiring=()):
     # Recompute pre-dispatch evidence before accepting pointers; no caller-selected baseline.
+    k = state["execution"]["project_knowledge"]
+    if k.get("dispatch_claim"):
+        raise CheckError("slot_busy", "Replace a claimed boundary through claim")
     proposal = prepare(root, state, request, review=review, admit=True, retiring=retiring)
     k, intent, workflow = context(root, state)
     candidate = dict(proposal["boundary"])
@@ -1232,8 +1180,6 @@ def claim_dispatch(root, state, request):
     after claim is uncertain execution and cannot justify automatic redispatch.
     """
     k, intent, workflow = context(root, state)
-    from knowledge_recovery import require_unfenced
-    require_unfenced(root,workflow)
     records = closed(root, workflow, k)
     active = [(key, k[key]) for key in ("outstanding_boundary", "expected_review") if k.get(key)]
     if len(active) != 1 or k.get("dispatch_claim") is not None:
@@ -1377,9 +1323,9 @@ def normalized_variant(boundary, dispatch):
 
 
 def supports_normalized_acceptance(k, boundary, dispatch):
-    """Only exact core stages with no partial mutation to reinterpret."""
+    """Only exact core stages with a supported normalized return variant."""
     reject_retired_knowledge(k)
-    return normalized_variant(boundary,dispatch) and not k.get("partial_recovery")
+    return normalized_variant(boundary,dispatch)
 
 
 def finalization_normalizes(root, workflow, k, boundary, request):
@@ -1495,8 +1441,6 @@ def _resolve(root, state, request, *, review=False, normalize=False):
             or boundary["state"] != state["current_state"]
             or boundary["role"] != state.get("active_agent")):
         reject("Outstanding boundary identity changed")
-    if k.get("partial_recovery"):
-        reject("Recorded partial mutation requires explicit interrupted recovery")
     claim = require_claim(root, workflow, k, active, boundary)
     from knowledge_lifecycle import for_resolution
     lifecycle = for_resolution(root,workflow,active,boundary,claim)
@@ -1842,8 +1786,6 @@ def finalize_return(root, state, request):
     review=boundary["contract"]==REVIEW
     if not review and "review_report" in request:
         reject("Review report pointer is only valid for a reviewer boundary")
-    if k.get("partial_recovery"):
-        reject("Unsettled partial recovery blocks finalization")
     if matches(state,boundary["dispatch_id"]):
         reject("Core return must be indexed only by finalize-return")
     normalize=finalization_normalizes(root,workflow,k,boundary,request)

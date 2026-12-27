@@ -23,7 +23,6 @@ if str(SCRIPTS) not in sys.path:
 from check_knowledge_targets import CheckError, digest_bytes  # noqa: E402
 from knowledge_bootstrap import canonical_bytes  # noqa: E402
 import knowledge_lifecycle as lifecycle  # noqa: E402
-import knowledge_recovery as recovery  # noqa: E402
 
 
 def _remove_git_dir(path):
@@ -55,18 +54,6 @@ class _Fixture(unittest.TestCase):
                      target / "runtime-state.common.schema.json")
         (root / ".gitignore").write_text(".agents/orchestration/runtime/\n", encoding="utf-8")
         return root
-
-    @staticmethod
-    def evidence_name(workflow, name):
-        return f".agents/orchestration/runtime/{workflow}-evidence/{name}"
-
-    def save(self, root, workflow, name, value):
-        ref = self.evidence_name(workflow, name)
-        target = root / ref
-        target.parent.mkdir(parents=True, exist_ok=True)
-        raw = canonical_bytes(value)
-        target.write_bytes(raw)
-        return {"ref": ref, "sha256": digest_bytes(raw)}
 
 
 class LegacyOwnerHistoricalTests(_Fixture):
@@ -145,53 +132,6 @@ class LegacyOwnerHistoricalTests(_Fixture):
         with self.assertRaisesRegex(CheckError, "Invalid historical native owner"):
             lifecycle.inspect_lifecycle(root, self.workflow, active, bad, claim,
                                         historical=True)
-
-    def test_cr010_retained_cancel_owner_epoch_mismatch_rejected(self):
-        root = self.root()
-        workflow = self.workflow
-        owner, epoch = self.owner, "epoch-1"
-        intent = self.save(root, workflow, "intent.json",
-                           {"workflow_id": workflow, "planned_paths": ["src/a.py"]})
-        baseline = self.save(root, workflow, "baseline.json",
-                             {"contract": "fixture/v1", "head": "d" * 40, "entries": {}})
-        boundary = {"workflow_id": workflow, "native_owner": owner,
-                    "owner_epoch": epoch, "intent_digest": intent["sha256"],
-                    "baseline": baseline}
-        boundary_pointer = self.save(root, workflow, "boundary.json", boundary)
-        claim = {"ref": ".agents/orchestration/runtime/" + workflow + "-evidence/claim.json",
-                 "sha256": "9" * 64}
-        resolution = {"boundary": boundary_pointer, "claim": claim,
-                      "native_lifecycle": {"status": "completed"}}
-        observed_value = {"contract": "fixture/v1", "head": "d" * 40,
-                          "entries": {"src/a.py": "e" * 64}}
-        partial = self.save(root, workflow, "partial.json", {
-            "contract": "knowledge-core-partial-mutation/v1", "workflow_id": workflow,
-            "boundary": boundary_pointer, "claim": claim,
-            "native_lifecycle": resolution["native_lifecycle"], "baseline": baseline,
-            "observed_snapshot": observed_value, "changed_paths": ["src/a.py"]})
-        stop = self.save(root, workflow, "stop.json", {
-            "contract": "knowledge-core-stop-fence/v1", "workflow_id": workflow,
-            "decision": "retain_boundary_and_owner", "native_owner": owner,
-            "owner_epoch": epoch, "release_authorized": False,
-            "successor_authorized": False, "boundary": boundary_pointer,
-            "claim": claim, "intent": intent, "confirmation": {},
-            "history_digest": "f" * 64})
-        value = recovery.retained_cancel_value(root, workflow, boundary, resolution,
-                                               stop, partial, historical=True)
-        self.assertIsInstance(value, dict, value)
-        self.assertEqual(value["decision"], "retain_for_cancellation", value)
-        # Mismatched epoch and mismatched owner are both rejected.
-        for replacement in ({"owner_epoch": "epoch-2"}, {"native_owner": self.other_owner}):
-            forged = self.save(root, workflow, "stop-forged.json", {
-                "contract": "knowledge-core-stop-fence/v1", "workflow_id": workflow,
-                "decision": "retain_boundary_and_owner", "native_owner": owner,
-                "owner_epoch": epoch, "release_authorized": False,
-                "successor_authorized": False, "boundary": boundary_pointer,
-                "claim": claim, "intent": intent, "confirmation": {},
-                "history_digest": "f" * 64, **replacement})
-            with self.assertRaisesRegex(CheckError, "Retained cancellation requires original bound explicit stop authority"):
-                recovery.retained_cancel_value(root, workflow, boundary, resolution,
-                                               forged, partial, historical=True)
 
 
 class TesterStageReconcileGateTests(unittest.TestCase):

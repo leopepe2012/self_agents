@@ -15,7 +15,6 @@ from knowledge_core import arm, context, latest, pointer, closed, approved_scope
 from workflow_definition import requires_default, TERMINAL, default_live_enabled, reject_retired_knowledge
 import knowledge_worktree as worktree
 from runtime_state_publication import state_lock, replace_locked, read_expected_state, observe_state_commit
-from knowledge_recovery import commit_no_start, committed_owner, commit_interrupted, recover_parent, recover_writer, commit_partial
 
 PLAN_STATES = {"PLANNING", "QUICK_PLANNING", "QUICK_FIX_PLANNING", "FIX_PLANNING",
                "PLAN_REVIEW", "REMEDIATION_APPROVAL"}
@@ -567,19 +566,7 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
             "complete": completion_fragment,
             "arm": arm,
             "review-arm": lambda r, s, q: arm(r, s, q, review=True),
-            "no-start": commit_no_start,
-            "interrupted": commit_interrupted,
-            "record-partial": commit_partial,
-            "recover-lease": lambda r, s, q: committed_owner(r, s, q["boundary"]),
         }
-        if operation=="request-stop":
-            from knowledge_recovery import record_stop_fence
-            return record_stop_fence(root,state,request,expected=expected_sha)
-        if operation=="recover-writer":
-            return recover_writer(root,state,request)
-        if operation=="recover-parent":
-            # The durable exact terminal and pre-persisted diagnostic authorize cleanup.
-            return recover_parent(root,state,request)
         if operation not in operations:
             reject("Unsupported state publication operation")
         if operation != "claim":
@@ -587,14 +574,10 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         k = state["execution"]["project_knowledge"]
         arming = operation in ("arm", "review-arm")
         if arming:
-            if k.get("outstanding_boundary") or k.get("expected_review"):
-                reject("Cannot arm another unresolved boundary")
+            if k.get("dispatch_claim"):
+                reject("Cannot arm a claimed boundary")
             pointer(root, workflow, request.get("boundary"))
         proposal = operations[operation](root, state, request)
-        if operation=="recover-lease":
-            read_expected_state(root,state_ref,expected_sha)
-            proposal.update(state_sha256=expected_sha,transition_authorized=False)
-            return proposal
         state["execution"]["project_knowledge"] = proposal["project_knowledge"]
         if operation=="finalize-return":
             state["metadata"]["raw_context"]["agent_outputs"]=proposal["agent_outputs"]
@@ -617,11 +600,6 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
                 from knowledge_core import verify_finalization_before_cas
                 verify_finalization_before_cas(root,strict_json(original,state_ref,"activation_integration_invalid"),
                                                request,proposal)
-            if operation=="interrupted" and request.get("retained_disposition") is not None:
-                from knowledge_recovery import interrupted
-                fresh=interrupted(root,strict_json(original,state_ref,"activation_integration_invalid"),request)
-                if fresh.get("resolution")!=pointer(root,workflow,request["resolution"]):
-                    reject("Retained cancellation changed before state CAS")
             replace_locked(temp, target, expected_sha)
             _sync_dir(target.parent)
         finally:

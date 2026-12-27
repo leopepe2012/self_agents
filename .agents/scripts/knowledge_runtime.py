@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--phase", choices=("bootstrap", "scope-plan", "verify",
                                          "core-admission-refusal", "core-prepare", "core-arm", "core-resolve",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
-                                         "core-complete", "core-no-start", "core-recovery-status", "core-interrupted", "core-record-partial", "core-recover-parent", "core-recover-writer", "core-history", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent"), required=True)
+                                         "core-complete", "core-history", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent"), required=True)
     parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare","amend-staging-schedule","finalize-return"))
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
@@ -200,12 +200,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.state != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
                 refuse("Core operation requires canonical state reference")
             ignored_runtime_ref(root, state["workflow_id"], args.state)
-            if args.phase == "core-recovery-status":
-                from knowledge_recovery import recovery_status
-                if args.core_request:
-                    refuse("Recovery status has no caller-selected evidence")
-                output.update(recovery_status(root,state))
-            elif args.phase == "core-complete":
+            if args.phase == "core-complete":
                 if args.core_request:
                     refuse("Completion has no caller-selected evidence")
                 output.update(complete(root, state))
@@ -220,11 +215,6 @@ def main(argv: list[str] | None = None) -> int:
                     from knowledge_recovery import admission_refusal
                     output.update(admission_refusal(root,state,request))
                     operation=None
-                elif args.phase in ("core-no-start","core-interrupted","core-record-partial","core-recover-parent","core-recover-writer"):
-                    from knowledge_recovery import no_start, interrupted, retained_parent, retained_writer, partial_mutation
-                    output.update({"core-no-start":no_start,"core-interrupted":interrupted,
-                                   "core-record-partial":partial_mutation,"core-recover-parent":retained_parent,"core-recover-writer":retained_writer}[args.phase](root,state,request))
-                    operation = None
                 else:
                     operation = args.phase.split("-")[-1]
                 if operation is not None:

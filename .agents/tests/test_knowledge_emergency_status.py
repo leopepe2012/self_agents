@@ -14,7 +14,7 @@ import unittest
 
 SOURCE = Path(__file__).resolve().parents[1] / "scripts" / "knowledge_emergency_status.py"
 GUIDANCE = (
-    "Inspect and reconcile; try full core-recovery-status if available. "
+    "Inspect and reconcile; try full inspect if available. "
     "Involve an operator to establish cessation or isolate. "
     "No dispatch, retry, release, transition or binding bypass."
 )

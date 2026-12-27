@@ -41,7 +41,6 @@ ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SHA = re.compile(r"[a-f0-9]{64}")
 ACTIONS = frozenset(PUBLISH_OPERATIONS) | {"bootstrap-publish", "ordinary-publish", "transition-publish",
                                          "reconcile-snapshot", "cancel"}
-_RECEIPT_ONLY = frozenset({"request-stop"})
 _UNRECEIPTED_REFUSALS = frozenset({"grant-attempt", "non-delivery", "successor", "cancel"})
 _UNRECEIPTED_CODES = frozenset({"slot_attempts_exhausted", "integrated_debt", "corrupt_control",
                                 "successor_correction_invalid"})
@@ -130,7 +129,7 @@ def require_publication(root, ref, expected, action, payload):
     if scaffold and request is None:
         # These legacy fixture publishers do not produce the dispatcher's
         # attempt records. Linking their results would break operation replay.
-        if action in ("claim", "interrupted"):
+        if action == "claim":
             return
         workflow = ref.removeprefix(core.PREFIX).removesuffix(".json")
         if not ID.fullmatch(workflow) or ref != core.PREFIX + workflow + ".json":
@@ -286,7 +285,7 @@ def publish_approval(root, state, expected, result, *, plan=None):
 
 
 def _recover_plan(root, ref, state, revision, pending):
-    """Resume only the reserved proposal; lock cleanup may have changed the receipt head."""
+    """Resume only the reserved proposal at the current operation head."""
     require_dispatch(root, "submit")
     require_publication(root, ref, revision, pending["request"]["action"], pending["request"]["payload"])
     workflow = state["workflow_id"]
@@ -321,8 +320,6 @@ def _recover_plan(root, ref, state, revision, pending):
 
 def _request_digest(request):
     """Fingerprint public intent only; the immutable receipt also pins adapter evidence."""
-    if request["action"] == "interrupted" and isinstance(request["payload"], dict):
-        request = {**request, "payload": {k: v for k, v in request["payload"].items() if k != "consent"}}
     return canonical_digest(request)
 
 
@@ -357,8 +354,7 @@ def link_result(root, state, result, *, status="committed", error=None, facts=No
             else:
                 state["operation_head"] = previous["previous"]
     knowledge = None if cancelling else state["execution"].get("project_knowledge")
-    if (not cancelling and status == "committed" and request["action"] not in _RECEIPT_ONLY
-            and isinstance(knowledge, dict)):
+    if not cancelling and status == "committed" and isinstance(knowledge, dict):
         projection.append(root, knowledge, request["operation_id"],
                           _request_digest(request), state["current_state"],
                           (projection.request_facts(request["payload"]) if facts is None else facts) + list(links))
@@ -443,7 +439,7 @@ def _lookup(root, state, oid, request=None):
     revision = digest_bytes(canonical_bytes({**postimage, "operation_head": head}))
     result = record["result"]
     action = original["action"]
-    if record["status"] == "committed" and action not in ("claim", "interrupted", "reconcile-snapshot"):
+    if record["status"] == "committed" and action not in ("claim", "reconcile-snapshot"):
         result["state_sha256"] = revision
         if action != "bootstrap-publish":
             result.setdefault("publication_status", "committed")
@@ -464,18 +460,6 @@ def operation(root, operation_id, *, host):
     if result is None:
         raise OperationError("operation_not_found", "Inspect workflow history before resubmitting", operation_id)
     return result
-
-
-def _probe(host, identity):
-    # Liveness and ancestry must see exactly the same process enumeration.
-    observed = []
-    def rows():
-        if not observed:
-            observed.append(host.rows())
-        return observed[0]
-    live = process.liveness(identity, rows=rows)
-    scan = process.scan_descendants(identity, rows=rows) if live["status"] == "exited" else None
-    return {"liveness": live, "scan": scan, "observed_at": datetime.now(timezone.utc).isoformat()}
 
 
 def _attempts(root, workflow, k, *, historical=False):
@@ -502,15 +486,9 @@ def _attempts(root, workflow, k, *, historical=False):
             raise CheckError("invalid_attempt", "Workspace or integration differs from its claimed baseline")
         if (attempt["slot_id"] != boundary["slot_id"] or attempt["approval_ref"] != boundary["approval_snapshot"]["knowledge_approval_ref"]
                 or attempt["allowed_paths"] != boundary.get("allowed_paths", [])
-                or attempt["status"] not in ("open", "interrupted", "integrated", "rejected")
+                or attempt["status"] not in ("open", "integrated", "rejected")
                 or (attempt.get("native_lifecycle") and attempt["native_lifecycle"] != chain)):
             raise CheckError("invalid_attempt", "Attempt differs from its approved parent or terminal")
-        if attempt["status"] == "interrupted" and chain.get("terminal"):
-            raise CheckError("invalid_attempt", "A late event cannot replace the interrupted lifecycle")
-        for event in attempt["late_events"]:
-            value = core.pointer(root, workflow, event, historical=historical)
-            if value.get("attempt_id") != aid or value.get("claim") != attempt["claim"]:
-                raise CheckError("invalid_attempt", "Foreign late callback")
         yield attempt, boundary, chain
 
 
@@ -540,8 +518,6 @@ def _view(root, workflow, attempt, boundary, chain, host, outcome=None):
         else:
             result["settlement"] = "no_delta"
             result["recovery"] = _terminal_recovery(attempt, chain)
-    if result["outstanding"] and not result["terminal"] and not chain.get("veto"):
-        result["probe"] = _probe(host, attempt["host"])
     return result
 
 
@@ -614,8 +590,6 @@ def corrupt_refs(root, workflow, state, *, verified=None):
             continue
         for key in ("boundary", "claim", "receipt", "settlement"):
             verify(attempt.get(key), "control")
-        for event in attempt.get("late_events") or ():
-            verify(event, "control")
         for value in (attempt.get("native_lifecycle") or {}).values():
             verify(value, "control")
     for key in ("outstanding_boundary", "expected_review", "dispatch_claim"):
@@ -737,9 +711,6 @@ def _inspect_view(root, workflow_id, ref, state, revision, host):
             if armed is not None and armed not in k.get("attempts", {}):
                 unclaimed.append(armed)
         blockers = []
-        if any(a["status"] == "interrupted" for a in attempts):
-            blockers.extend("interruption_cleanup_pending:" + aid
-                            for aid, _ in _pending_interruptions(root, state))
         # The same rule over the same records and the same fold as the publisher guard.
         debt = projection.open_debt((a for a, _, _ in rows), outcomes, _effective(root, workflow_id, k))
         blockers.extend("integrated_debt:" + item["attempt_id"] for item in debt)
@@ -750,14 +721,16 @@ def _inspect_view(root, workflow_id, ref, state, revision, host):
             actions = {"bootstrap-publish"}
         else:
             actions.discard("bootstrap-publish")
-            if not (k.get("outstanding_boundary") or k.get("expected_review")):
-                actions -= {"claim", "finalize-return", "no-start"}
+            if not parent:
+                actions -= {"claim", "finalize-return"}
             else:
-                actions -= {"arm", "review-arm", "transition-publish", "complete", "bind"}
+                actions -= {"transition-publish", "complete", "bind"}
+                if k.get("dispatch_claim"):
+                    actions -= {"arm", "review-arm"}
             if not outstanding:
-                actions -= {"interrupted", "reconcile-snapshot"}
-            # Non-delivery retires the parent's terminal attempt or its still pending integrated return.
-            if not any(a["boundary"] == parent and ((a["outstanding"] and a["terminal"]) or a["status"] == "integrated")
+                actions.discard("reconcile-snapshot")
+            # Silent claims can be closed even when no further attempt is admissible.
+            if not any(a["boundary"] == parent and (a["outstanding"] or a["status"] == "integrated")
                        for a in attempts):
                 actions.discard("non-delivery")
             if state["current_state"] != "CODE_REVIEW" or not k.get("review"):
@@ -766,19 +739,13 @@ def _inspect_view(root, workflow_id, ref, state, revision, host):
             if any(item["attempt_id"] not in bound for item in debt):
                 actions -= _DEBT_BLOCKED | {"transition-publish"}
             elif debt:
-                # A remediation's own debt leaves only its claim open (design §4.4).
-                actions -= (_DEBT_BLOCKED - {"claim"}) | {"transition-publish"}
+                # An unclaimed remediation may refresh its evidence without changing its debt binding.
+                actions -= (_DEBT_BLOCKED - ({"claim"} if k.get("dispatch_claim") else {"arm", "claim"})) | {"transition-publish"}
             for item in attempts:
                 if not item["outstanding"]:
                     continue
                 blockers.append("outstanding_attempt:" + item["attempt_id"])
-                actions &= {"claim", "request-stop", "no-start", "recover-parent", "recover-writer",
-                            *(("reconcile-snapshot", "non-delivery") if item["terminal"] else ("interrupted",))}
-        from knowledge_recovery import stop_fence_status
-        if stop_fence_status(root, workflow_id):
-            blockers.append("stop_fence")
-            actions &= {"recover-parent", "recover-writer", "request-stop", "no-start", "interrupted", "non-delivery",
-                        "reconcile-snapshot", "transition-publish"}
+                actions &= {"claim", "non-delivery", *(("reconcile-snapshot",) if item["terminal"] else ())}
         if state["current_state"] not in TERMINAL:
             actions.add("cancel")
         for marker in ("core-parent-live.json", "core-delegated-writer-live.json"):
@@ -872,9 +839,16 @@ def _remediation(root, state, payload):
     if not projection.has_envelope(k):
         raise CheckError("not_authorized", "Remediation needs the projection log of a Phase 2 workflow")
     decision = core.user_decision(root, workflow, payload["consent"])
-    if any(fact["ref"] == decision for group in k["publications"] for fact in group["facts"]):
+    active = k.get("outstanding_boundary") or k.get("expected_review")
+    repeated = False
+    if active and not k.get("dispatch_claim"):
+        previous = next((record["request"]["payload"] for _, record in _records(root, state)
+                         if record["status"] == "committed" and record["request"]["action"] == "arm"
+                         and record["request"]["payload"].get("boundary") == active), {})
+        repeated = all(payload.get(key) == previous.get(key) for key in ("debt_refs", "consent"))
+    if not repeated and any(fact["ref"] == decision for group in k["publications"] for fact in group["facts"]):
         raise CheckError("user_decision_used", "Each remediation needs its own user decision")
-    if k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim"):
+    if k.get("dispatch_claim"):
         raise CheckError("slot_busy", "At most one remediation of a debt is open at a time")
     view = core.verified_view(root, state)
     debt = {item["attempt_id"] for item in view["debt"]}
@@ -914,15 +888,7 @@ def _claim(root, state, request, host):
         active = k.get("outstanding_boundary") or k.get("expected_review")
         old = core.pointer(root, workflow, active)
         _, attempt, old, chain = _active(root, candidate, old["attempt_id"], statuses=("open", "integrated"))
-        if any(boundary.get(key) != old.get(key) for key in
-               ("contract", "slot_id", "state", "role", "intent_digest", "execution_unit_id",
-                "allowed_paths", "scope_digest", "tester_cycle_token", "cycle")):
-            raise CheckError("slot_busy", "A replacement must keep the exact work, scope and tester cycle")
-        unit, old_unit = boundary.get("pre_unit"), old.get("pre_unit")
-        if (type(unit) is not type(old_unit) or (isinstance(unit, dict)
-                and {key: value for key, value in unit.items() if key != "observations"}
-                != {key: value for key, value in old_unit.items() if key != "observations"})):
-            raise CheckError("slot_busy", "A replacement must keep the PRE unit declaration and identity")
+        core.same_work(boundary, old)
         markers = _markers(root, candidate, attempt, old, chain)
         if old["role"] == "tester":
             from tester_stage import reopen_delivery
@@ -965,7 +931,7 @@ def _claim(root, state, request, host):
                "role": boundary["role"], "phase": boundary["state"], "approval_ref": boundary.get("approval_ref") or
                state["approval"]["knowledge_approval_ref"], "host": identity, "workspace_record": workspace,
                "workspace": workspace["path"] if workspace else None, "baseline": boundary.get("baseline"),
-               "status": "open", "late_events": [], "probe": None}
+               "status": "open"}
     attempt["allowed_paths"] = boundary.get("allowed_paths", [])
     if isinstance(host, _BridgeHost):
         # Only the first bridge invocation sees the one-use launch secret.
@@ -983,10 +949,9 @@ def _claim(root, state, request, host):
             markers, links)
 
 
-def _active(root, state, aid, *, interrupt=False, operation=None, statuses=("open",)):
+def _active(root, state, aid, *, statuses=("open",)):
     """The exact attempt of the armed parent boundary and its claim, under live approval."""
     k, intent, workflow = core.context(root, state)
-    code = "attempt_not_interruptible" if interrupt else "invalid_attempt"
     for attempt, boundary, chain in _attempts(root, workflow, k):
         if attempt["attempt_id"] != aid:
             continue
@@ -994,40 +959,15 @@ def _active(root, state, aid, *, interrupt=False, operation=None, statuses=("ope
         if (attempt["status"] not in statuses or attempt["boundary"] != parent_ref
                 or attempt["claim"] != k.get("dispatch_claim")
                 or attempt["phase"] != state["current_state"] or state["status"] != "running"
-                or attempt["role"] != state["active_agent"] or attempt["approval_ref"] != intent["approval_ref"]
-                or k.get("partial_recovery")):
+                or attempt["role"] != state["active_agent"] or attempt["approval_ref"] != intent["approval_ref"]):
             break
         core._live_authority(root, state, intent, boundary=boundary, refusal="Recheck the original attempt approval")
         return k, attempt, boundary, chain
-    raise CheckError(code, "Inspect the exact open attempt and its approval")
+    raise CheckError("invalid_attempt", "Inspect the exact open attempt and its approval")
 
 
-def _decision(attempt, matches):
-    return {"workflow_id": attempt["workflow_id"], "attempt_id": attempt["attempt_id"],
-            "decision": "proceed", "matches": matches}
-
-
-def verify_interruption(root, workflow, k, boundary, entry, *, historical):
-    proof = core.pointer(root, workflow, entry["interruption"], historical=historical)
-    attempt = core.pointer(root, workflow, k["attempts"][boundary["attempt_id"]], historical=historical)
-    chain = inspect_lifecycle(root, workflow, entry["boundary"], boundary, entry["claim"], historical=historical)
-    probe = proof["probe"]
-    if (entry["outcome"] != "interrupted" or chain["status"] not in ("unknown", "admitted", "started")
-            or chain != entry["native_lifecycle"] or attempt["status"] != "interrupted"
-            or any(proof[key] != attempt[key] for key in ("workflow_id", "attempt_id", "boundary", "claim", "host", "probe", "retired_markers"))
-            or proof["boundary"] != entry["boundary"] or proof["claim"] != entry["claim"]):
-        raise CheckError("invalid_attempt", "Interrupted claim, lifecycle or host evidence differs")
-    if probe["liveness"]["status"] != "exited" or probe["scan"]["status"] not in ("matched", "not_detected"):
-        raise CheckError("invalid_attempt", "Interrupted claim, lifecycle or host evidence differs")
-    scan = probe["scan"]
-    if bool(scan["matches"]) != (scan["status"] == "matched") or bool(scan["matches"]) != bool(proof["consent"]):
-        raise CheckError("invalid_attempt", "Interrupted scan disposition differs")
-    if proof["consent"] and core.pointer(root, workflow, proof["consent"], historical=historical) != _decision(attempt, scan["matches"]):
-        raise CheckError("invalid_attempt", "Interrupted decision differs from observed processes")
-
-
-def _retire(root, state, attempt, boundary, chain, *, interruption=None, reason=None):
-    """Close only delivery; preserve integrated Git bytes and charge the claimed attempt."""
+def _retire(root, state, attempt, boundary, chain, *, reason=None):
+    """Close only delivery; preserve integrated Git bytes and leave genuine vetoes uncharged."""
     k = state["execution"]["project_knowledge"]
     workflow = state["workflow_id"]
     if boundary["role"] == "tester":
@@ -1040,44 +980,38 @@ def _retire(root, state, attempt, boundary, chain, *, interruption=None, reason=
         if raw is not None:
             returned["replacement_report_sha256"] = digest_bytes(raw)
     resolution = core.retirement(attempt, chain)
-    if interruption:
-        resolution.update(outcome="interrupted", interruption=interruption)
-    elif attempt["status"] != "integrated":
+    if attempt["status"] != "integrated":
         attempt.update(status="rejected", native_lifecycle=chain,
-                       disposition={"disposition": "rejected", "attempt_id": attempt["attempt_id"],
+                       disposition={"disposition": "not_started" if resolution["outcome"] == "not_started" else "rejected",
+                                    "attempt_id": attempt["attempt_id"],
                                     "oid": (attempt.get("snapshot") or {}).get("oid"), "delivered": False})
-    diagnostic = {**resolution, "contract": ("knowledge-core-interrupted/v1" if interruption
-                                           else "knowledge-core-non-delivery/v1")}
+    diagnostic = {**resolution, "contract": "knowledge-core-non-delivery/v1"}
     if reason:
         diagnostic["reason_ref"] = reason
     resolution["diagnostic"] = store(root, workflow, "non-delivery", diagnostic)
     k.setdefault("boundary_history", []).append(store(root, workflow, "resolution", resolution))
     k["outstanding_boundary"] = k["expected_review"] = k["review"] = k["completion"] = None
     k.pop("dispatch_claim")
-    attempt["delivery"] = "not_delivered"
+    attempt["delivery"] = resolution["outcome"]
     _save_attempt(root, k, attempt)
     core.closed(root, workflow, k)
-    return boundary["attempt"] < projection.attempt_budget(
+    return (boundary["attempt"] - (resolution["outcome"] == "not_started")) < projection.attempt_budget(
         k, boundary["slot_id"], read=lambda ref: core.pointer(root, workflow, ref))
 
 
 def _non_deliver(root, state, payload):
-    """Close a terminal attempt without delivery, debt, Git changes or an immediate rerun."""
+    """Close the exact claim without delivery, debt, Git changes or an immediate rerun."""
     require_dispatch(root, "submit")
     workflow = state["workflow_id"]
-    k, attempt, boundary, chain = _active(root, state, payload["attempt_id"], operation="non-delivery",
-                                          statuses=("open", "integrated"))
-    if not chain.get("terminal"):
-        raise CheckError("attempt_not_terminal", "Retire a started attempt without a terminal as interrupted")
+    k, attempt, boundary, chain = _active(root, state, payload["attempt_id"], statuses=("open", "integrated"))
     core.pointer(root, workflow, payload["reason_ref"], json=False)
     markers = _markers(root, state, attempt, boundary, chain)
     core.worktree.require_parent_idle(root, workflow, retiring=markers)
     allowed = _retire(root, state, attempt, boundary, chain, reason=payload["reason_ref"])
     git_state = projection.git_axis(attempt)
-    from knowledge_recovery import stop_fence_status
-    return ({"outcome": "not_delivered", "attempt_id": attempt["attempt_id"], "outstanding": False,
+    return ({"outcome": attempt["delivery"], "attempt_id": attempt["attempt_id"], "outstanding": False,
              "delivered": False, "git": git_state, "delivery": attempt["delivery"],
-             "replacement_allowed": allowed and stop_fence_status(root, workflow) is None}, markers)
+             "replacement_allowed": allowed}, markers)
 
 
 def _markers(root, state, attempt, boundary, chain):
@@ -1128,120 +1062,6 @@ def _release_markers(root, markers):
             raise CheckError("invalid_attempt", "Retirement marker content differs from its recorded digest")
         path.unlink()
         _sync_dir(path.parent)
-
-
-def _finish_interruption(root, workflow, attempt, pin):
-    require_dispatch(root, "submit")
-    aid = attempt["attempt_id"]
-    prefix = core.PREFIX + workflow + "-evidence/"
-    slots = {prefix + name for name in ("core-delegated-writer-live.json", "core-parent-live.json")}
-    markers = attempt["retired_markers"]
-    if (attempt["status"] != "interrupted" or attempt["workflow_id"] != workflow
-            or aid != core.attempt_identity(workflow, attempt["dispatch_id"])
-            or any(m["ref"] not in slots or m["value"].get("claim") != attempt["claim"] for m in markers)):
-        raise CheckError("invalid_attempt", "Cleanup must name the exact interrupted invocation")
-    for marker in markers:
-        writer = marker["value"]
-        if writer.get("workspace_record"):
-            snapshot.interrupt_worker(root, writer["workspace_record"])
-    _release_markers(root, markers)
-    if attempt["workspace_record"]:
-        snapshot.retire(root, attempt["workspace_record"], "interrupted")
-    # A late callback may repin the live attempt. Key completion to the
-    # immutable interruption postimage, never to that mutable projection.
-    store(root, workflow, "interruption-cleanup", {"attempt": pin}, identity=aid)
-
-
-def _pending_interruptions(root, state, operation_id=None, *, historical=False):
-    """Report missing interruption cleanup receipts without touching markers or workspaces."""
-    workflow = state["workflow_id"]
-    for _, record in _records(root, state, historical=historical):
-        request = record["request"]
-        if (record["status"] != "committed" or request["action"] != "interrupted"
-                or (operation_id is not None and request["operation_id"] != operation_id)):
-            continue
-        aids = [record["result"]["attempt_id"]]
-        if not SHA.fullmatch(aids[0]) or aids[0] != request["payload"]["attempt_id"]:
-            raise CheckError("invalid_attempt", "Interrupted operation differs from its original attempt")
-        saved = core.pointer(root, workflow, record["postimage"], historical=historical)
-        for aid in aids:
-            pin = saved["execution"]["project_knowledge"]["attempts"][aid]
-            receipt = core.PREFIX + workflow + "-evidence/core-interruption-cleanup-" + aid + ".json"
-            if optional_regular_path(root, receipt) is not None:
-                if not historical:
-                    ignored_runtime_ref(root, workflow, receipt)
-                evidence_bytes(root, receipt, digest_bytes(canonical_bytes({"attempt": pin})))
-                continue
-            yield aid, pin
-
-
-def _resume_interruptions(root, ref, state, revision, *, operation_id=None):
-    """Resume cleanup without another state CAS, charge, or fabricated terminal."""
-    require_dispatch(root, "submit")
-    workflow = state["workflow_id"]
-    pending = list(_pending_interruptions(root, state, operation_id))
-    if not pending:
-        return []
-    blockers = []
-    try:
-        with publication_guard(root / ref):
-            if digest_bytes(evidence_bytes(root, ref)) != revision:
-                raise StateConflictError("State changed before interruption cleanup")
-            for aid, pin in pending:
-                attempt = core.pointer(root, workflow, pin)
-                if attempt["attempt_id"] != aid:
-                    raise CheckError("invalid_attempt", "Interruption postimage belongs to another attempt")
-                try:
-                    _finish_interruption(root, workflow, attempt, pin)
-                except OSError:
-                    blockers.append("interruption_cleanup_pending:" + aid)
-    except OSError:
-        return ["interruption_cleanup_pending:" + aid for aid, _ in pending]
-    return blockers
-
-
-def _interrupt(root, state, payload, host):
-    require_dispatch(root, "submit", host)
-    k, attempt, boundary, chain = _active(root, state, payload["attempt_id"], interrupt=True)
-    workflow = state["workflow_id"]
-    from knowledge_result_lineage import matches
-    if chain["status"] not in ("unknown", "admitted", "started") or matches(state, boundary["dispatch_id"]):
-        raise CheckError("attempt_not_interruptible", "Reconcile the observed terminal, veto or retained delivery")
-    probe = _probe(host, attempt["host"])
-    if probe["liveness"]["status"] == "alive":
-        raise CheckError("host_alive", "The exact host is live; wait for its terminal or stop it explicitly")
-    if probe["liveness"]["status"] != "exited" or probe["scan"]["status"] == "unknown":
-        provider = attempt["host"]["domain"]["provider"]
-        remedy = {
-            "windows": "Restore Windows native process observation in the original domain",
-            "linux": "Restore Linux /proc observation in the original boot and PID namespace",
-            "darwin": "macOS cannot scan descendants; interruption remains blocked even after host exit",
-        }
-        raise CheckError("process_unknown", remedy[provider])
-    consent = None
-    if probe["scan"]["status"] == "matched":
-        observed = probe["scan"]["matches"]
-        consent = payload.get("consent")
-        expected = _decision(attempt, observed)
-        try:
-            approved = consent and core.pointer(root, workflow, consent) == expected and host.decision(consent) == expected
-        except (CheckError, OSError):
-            approved = False
-        if not approved:
-            raise OperationError("descendants_detected", "Stop the listed processes or obtain explicit consent for this list",
-                                 details={"matches": observed})
-    markers = _markers(root, state, attempt, boundary, chain)
-    attempt.update(status="interrupted", probe=probe, retired_markers=markers)
-    _save_attempt(root, k, attempt)
-    proof = {key: attempt[key] for key in ("workflow_id", "attempt_id", "boundary", "claim", "host", "probe")}
-    proof.update(consent=consent, authorization=authorization(root, workflow, "interrupted"), retired_markers=markers)
-    pin = store(root, workflow, "interruption", proof)
-    allowed = _retire(root, state, attempt, boundary, chain, interruption=pin)
-    from knowledge_recovery import stop_fence_status
-    allowed = allowed and stop_fence_status(root, workflow) is None
-    return {"outcome": "interrupted", "attempt_id": attempt["attempt_id"], "outstanding": False,
-            "delivered": False, "workspace": attempt["workspace"], "probe": probe,
-            "consent": consent, "replacement_allowed": allowed}
 
 
 def _writer_scope(state, boundary):
@@ -1305,11 +1125,9 @@ def _reconcile(root, state, payload, reserve):
         raise CheckError("invalid_attempt", "Require an exact retained terminal")
     if "return_unavailable_reason" in payload:
         raise CheckError("invalid_request", "Return unavailability requires a retained delivery")
-    markers = []
-    if not attempt.get("native_lifecycle"):
-        markers = _markers(root, state, attempt, boundary, chain)
-        if any(item["ref"].endswith("core-delegated-writer-live.json") for item in markers):
-            raise CheckError("slot_busy", "Reconcile the retained delegated writer first")
+    markers = _markers(root, state, attempt, boundary, chain)
+    if any(item["ref"].endswith("core-delegated-writer-live.json") for item in markers):
+        raise CheckError("slot_busy", "Reconcile the retained delegated writer first")
     if not markers:
         core.worktree.require_parent_idle(root, state["workflow_id"])
     if not workspace:
@@ -1378,11 +1196,7 @@ def audit_attempts(root, state, records, *, completion=False):
                 or phases.index("PRE_IMPLEMENT_TESTING") >= len(phases) - 1 - phases[::-1].index("TESTING")
                 or phases[-1] != "CODE_REVIEW"):
             raise CheckError("core_boundary_invalid", "Completion requires PRE, final TESTING and review in order")
-        from knowledge_recovery import require_unfenced
-        require_unfenced(root, workflow)
         core.worktree.require_parent_idle(root, workflow)
-        if k.get("partial_recovery"):
-            raise CheckError("core_boundary_invalid", "Reconcile outstanding publication controls")
     if not cancelled and _pending_integration(root, state, historical=not completion):
         raise CheckError("integration_pending", "Reconcile the exact pending snapshot before completion")
     operations = {record["request"]["operation_id"]: record
@@ -1395,8 +1209,8 @@ def audit_attempts(root, state, records, *, completion=False):
         record = operations.get(attempt["operation_id"])
         if (not record or record["status"] != "committed" or record["result"].get("attempt_id") != attempt["attempt_id"]
                 or (not cancelled and attempt["status"] == "open")
-                or (not (cancelled and attempt["status"] == "open") and attempt["status"] != "interrupted"
-                    and attempt.get("delivery") != "not_delivered"
+                or (not (cancelled and attempt["status"] == "open")
+                    and attempt.get("delivery") not in ("not_started", "not_delivered")
                     and not chain.get("terminal") and not (chain.get("veto") and attempt["status"] == "rejected"))):
             raise CheckError("invalid_attempt", "Reconcile outstanding or unverified dispatch attempts")
 
@@ -1465,8 +1279,7 @@ def _grant(root, ref, state, request):
         attempts = [a for a, _, _ in _attempts(root, workflow, k) if a["slot_id"] == slot]
         if work[0] != workflow or not attempts:
             raise CheckError("work_unknown", "Grant only the approval-issued work_id of an attempt of this workflow")
-        cleanup = {aid for aid, _ in _pending_interruptions(root, state)}
-        if any(a["status"] == "open" or a["attempt_id"] in cleanup for a in attempts):
+        if any(a["status"] == "open" for a in attempts):
             raise CheckError("attempt_not_retired", "Retire every attempt of the work before granting another")
         core.user_decision(root, workflow, decision)
         if any(fact["kind"] == "user_decision" and fact["ref"] == decision
@@ -1551,13 +1364,12 @@ def _successor(root, ref, state, request):
             delivered = delivered or (
                 entry.get("receipt_ref") == target["ref"] and entry["outcome"] == "accepted"
                 and projection.head_key({"kind": "delivery", "ref": item}) not in view["invalidated"])
-        # The frontier closes only with no open, unclaimed, cleanup-pending or pending-integration attempt.
-        cleanup = {aid for aid, _ in _pending_interruptions(root, state)}
+        # The frontier closes only with no open, unclaimed or pending-integration attempt.
         pending = {item["attempt_id"] for item in projection.progress_blockers((a for a, _, _ in rows), outcomes,
                                                                                set(view["settled"]))
                    if item["code"] == "pending_integration"}
         frontier = [a["attempt_id"] for a, _, _ in rows
-                    if a["status"] == "open" or a["attempt_id"] in cleanup or a["attempt_id"] in pending]
+                    if a["status"] == "open" or a["attempt_id"] in pending]
         armed = k.get("outstanding_boundary") or k.get("expected_review")
         if armed:
             unclaimed = read(armed).get("attempt_id")
@@ -2014,12 +1826,6 @@ def _publish(root, ref, state, request, host):
     if state["current_state"] in TERMINAL and not (
             action == "successor" and isinstance(payload, dict) and payload.get("kind") == "accept-as-is"):
         raise CheckError("not_authorized", "Terminal workflows allow only maintenance actions")
-    from knowledge_recovery import require_unfenced
-    if action not in ("request-stop", "recover-parent", "recover-writer", "no-start",
-                      "interrupted", "non-delivery") and not (
-            action == "reconcile-snapshot" and payload["decision"] == "reject") and not (
-            action == "transition-publish" and payload["target"] in ("CANCELLED", "BLOCKED")):
-        require_unfenced(root, workflow)
     if action == "bootstrap-publish":
         from knowledge_bootstrap import publish_checked
         return publish_checked(root, ref, revision)
@@ -2042,7 +1848,7 @@ def _publish(root, ref, state, request, host):
         return _grant(root, ref, state, request)
     if action == "successor":
         return _successor(root, ref, state, request)
-    if action in ("claim", "interrupted", "non-delivery", "reconcile-snapshot"):
+    if action in ("claim", "non-delivery", "reconcile-snapshot"):
         target = root / ref
         with state_lock(target, revision):
             if action == "claim":
@@ -2058,9 +1864,7 @@ def _publish(root, ref, state, request, host):
                         _commit(root, target, state, revision, {"attempt_id": aid, "effect": action}, status="pending")
                         revision = digest_bytes(canonical_bytes(state))
                 links, markers = [], []
-                if action == "interrupted":
-                    result = _interrupt(root, state, payload, host)
-                elif action == "non-delivery":
+                if action == "non-delivery":
                     result, markers = _non_deliver(root, state, payload)
                 else:
                     result, links = _reconcile(root, state, payload, reserve)
@@ -2069,20 +1873,14 @@ def _publish(root, ref, state, request, host):
                 _release_markers(root, markers)
                 k = state["execution"]["project_knowledge"]
                 attempt = core.pointer(root, workflow, k["attempts"][payload["attempt_id"]])
-                if attempt["status"] == "interrupted":
-                    _finish_interruption(root, workflow, attempt, k["attempts"][attempt["attempt_id"]])
-                elif attempt["status"] != "open" and attempt["workspace_record"]:
+                if attempt["status"] != "open" and attempt["workspace_record"]:
                     snapshot.retire(root, attempt["workspace_record"], attempt["status"])
         return result
     k = state["execution"].get("project_knowledge") or {}
     for attempt, _, chain in _attempts(root, workflow, k):
         if attempt["status"] != "open":
             continue
-        if action in ("request-stop", "recover-parent", "recover-writer"):
-            continue
-        if action == "no-start" and chain.get("veto"):
-            continue
-        if attempt["workspace"] or not chain.get("terminal"):
+        if action == "finalize-return" or attempt["workspace"] or not chain.get("terminal"):
             raise CheckError("slot_busy", "Reconcile the existing attempt before another mutation")
     if action in ("ordinary-publish", "transition-publish"):
         from knowledge_transition import publish as transition
@@ -2128,8 +1926,6 @@ def submit(root, workflow_id, expected_revision, operation_id, action, payload, 
             except CheckError as exc:
                 raise _corrupt_control(root, state, operation_id, expected_revision, actual) or exc
             if prior:
-                if prior["action"] == "interrupted" and prior["status"] == "committed":
-                    _resume_interruptions(root, ref, state, actual, operation_id=operation_id)
                 return prior
         if not isinstance(action, str) or action not in ACTIONS or not isinstance(expected_revision, str) or not SHA.fullmatch(expected_revision):
             raise OperationError("invalid_request", "Select a supported action and revision", operation_id)
@@ -2163,17 +1959,10 @@ def submit(root, workflow_id, expected_revision, operation_id, action, payload, 
             raise OperationError("plan_publication_pending" if plan_recovery else "integration_pending",
                                  "Reconcile the exact pending Git publication first", operation_id,
                                  expected_revision, actual)
-        if action in ("arm", "review-arm", "claim"):
-            blockers = _resume_interruptions(root, ref, state, actual)
-            if blockers:
-                raise OperationError("slot_busy", "Inspect and finish the interrupted workspace retirement",
-                                     operation_id, expected_revision, actual, {"blockers": blockers})
         token = _REQUEST.set(request)
         try:
             try:
                 if plan_recovery:
-                    from knowledge_recovery import require_unfenced
-                    require_unfenced(root, workflow_id)
                     result = _recover_plan(root, ref, state, actual, pending)
                 else:
                     result = _publish(root, ref, state, request, host)
@@ -2253,7 +2042,7 @@ def _writer_event(root, state, params, host):
     k = state["execution"]["project_knowledge"]
     if aid in k.get("attempts", {}):
         original = core.pointer(root, workflow, k["attempts"][aid])
-        if original.get("delivery") == "not_delivered" and original["status"] != "interrupted":
+        if original.get("delivery") in ("not_started", "not_delivered"):
             return {"late": True}
     prefix = core.PREFIX + workflow + "-evidence/"
     live = prefix + "core-delegated-writer-live.json"
@@ -2298,8 +2087,6 @@ def _writer_event(root, state, params, host):
     if writer and writer["value"] != reservation:
         raise OperationError("slot_busy", "Another delegated writer has not returned")
     if status == "reserve":
-        from knowledge_recovery import require_unfenced
-        require_unfenced(root, workflow)
         try:
             plan = core.pointer(root, workflow, knowledge["plan_check"])
             workspace = snapshot.provision_worker(root, attempt["workspace_record"], identity, paths,
@@ -2323,7 +2110,7 @@ def _writer_event(root, state, params, host):
 
 
 def _callback(root, workflow, attempt_id, event, *, host, reservation=None):
-    """Serialize the actual host callback against interruption, never against a successor."""
+    """Serialize the actual host callback against retirement, never against a successor."""
     require_dispatch(root, "native-event", host)
     ref, _, revision = _load(root, workflow)
     target = root / ref
@@ -2342,7 +2129,7 @@ def _callback(root, workflow, attempt_id, event, *, host, reservation=None):
         attempt, boundary, chain = selected
         call = event.get("tool_call_id")
         status = event.get("status")
-        if attempt.get("delivery") == "not_delivered" and attempt["status"] != "interrupted":
+        if attempt.get("delivery") in ("not_started", "not_delivered"):
             if status in ("admitted", "vetoed"):
                 raise CheckError("not_authorized", "A retired reservation cannot launch a child")
             return {"late": True}
@@ -2364,9 +2151,6 @@ def _callback(root, workflow, attempt_id, event, *, host, reservation=None):
                 raise CheckError("not_authorized", "Recheck the current approved claim before spawn")
             _, intent, _ = core.context(root, state)
             core._live_authority(root, state, intent, boundary=boundary, refusal="Attempt approval changed")
-            if status == "admitted":
-                from knowledge_recovery import require_unfenced
-                require_unfenced(root, workflow)
             phase = status
             value = {"contract": "knowledge-core-native-" + ("admission" if status == "admitted" else "veto") + "/v1",
                      "workflow_id": workflow, "attempt_id": attempt_id, "boundary": attempt["boundary"],
@@ -2392,29 +2176,10 @@ def _callback(root, workflow, attempt_id, event, *, host, reservation=None):
             if chain.get("started") and core.pointer(root, workflow, chain["started"]) != value:
                 raise CheckError("invalid_attempt", "Callback differs from original child/session")
             start = chain.get("started")
-            # An interrupted attempt records callbacks as evidence only.
-            retired = attempt["status"] == "interrupted"
-            if retired and not start:
-                # A late start may correlate a subsequent late terminal; neither
-                # one is part of the authoritative lifecycle of a closed attempt.
-                for ptr in attempt["late_events"]:
-                    prior = core.pointer(root, workflow, ptr)["event"]
-                    if prior["contract"] == "knowledge-core-native-start/v1":
-                        if prior != value:
-                            raise CheckError("invalid_attempt", "Late callback differs from quarantined child")
-                        start = ptr
-                        break
             if phase == "terminal":
                 if not start:
                     raise CheckError("invalid_attempt", "A terminal cannot invent the missing child start")
                 value.update(contract="knowledge-core-native-terminal/v1", started=start, status=status)
-            if retired:
-                pin = store(root, workflow, "late-event", {"attempt_id": attempt_id, "claim": attempt["claim"], "event": value})
-                if pin not in attempt["late_events"]:
-                    attempt["late_events"].append(pin)
-                    _save_attempt(root, k, attempt)
-                    _commit(root, target, state, revision, {}, native=_native_facts("late", pin, k, attempt_id))
-                return {"late": True, "pointer": pin}
         name = lifecycle_ref(workflow, attempt["boundary"], phase)
         ignored_runtime_ref(root, workflow, name)
         raw = canonical_bytes(value)
@@ -2436,9 +2201,11 @@ def _callback(root, workflow, attempt_id, event, *, host, reservation=None):
             ignored_runtime_ref(root, workflow, parent_ref)
             core.worktree.retain_exact(root, parent_ref, canonical_bytes(marker), state=state)
         if phase == "vetoed":
-            attempt.update(status="rejected", disposition={"disposition": "not_started"})
-            _save_attempt(root, k, attempt)
-            _commit(root, target, state, revision, {}, native=_native_facts("vetoed", pin, k, attempt_id))
+            chain = inspect_lifecycle(root, workflow, attempt["boundary"], boundary, attempt["claim"])
+            _retire(root, state, attempt, boundary, chain)
+            _commit(root, target, state, revision, {}, native=[
+                *_native_facts("vetoed", pin, k, attempt_id),
+                {"kind": "resolution", "ref": k["boundary_history"][-1]}])
             if attempt["workspace_record"]:
                 snapshot.retire(root, attempt["workspace_record"], "rejected")
         if phase == "terminal" and attempt["status"] == "open" and not attempt.get("native_lifecycle"):
@@ -2452,7 +2219,9 @@ def _callback(root, workflow, attempt_id, event, *, host, reservation=None):
                     frozen = snapshot.freeze(root, workspace, terminal=pin)["snapshot"]
                 attempt["snapshot"] = frozen
             else:
-                # A terminal read-only invocation has no Git delta to integrate.
+                # Release after retaining the terminal, before the integrated CAS can survive a crash.
+                _release_markers(root, markers)
+                markers = []
                 attempt.update(status="integrated", disposition={"disposition": "no_delta"})
             _save_attempt(root, k, attempt)
             _commit(root, target, state, revision, {}, native=_native_facts("terminal", pin, k, attempt_id))
@@ -2475,14 +2244,6 @@ class _BridgeHost:
 
     def actor(self):
         return self._actor
-
-    def decision(self, ptr):
-        raw = evidence_bytes(self.root, ptr["ref"], ptr["sha256"])
-        value = strict_json(raw, ptr["ref"], "invalid_request")
-        if isinstance(value, dict) and ptr["ref"] == (
-                core.PREFIX + value.get("workflow_id", "") + "-evidence/core-host-decision-" + digest_bytes(raw) + ".json"):
-            return value
-        return None
 
 
 def _create_workflow(root, params):
@@ -2540,55 +2301,37 @@ def _create_workflow(root, params):
     return {"workflow_id": workflow, "revision": digest_bytes(raw)}
 
 
-def _host_evidence(root, params, host, *, decision):
-    require_dispatch(root, "record-decision" if decision else "put-evidence", host)
+def _host_evidence(root, params, host):
+    require_dispatch(root, "put-evidence", host)
     workflow = params.get("workflow_id")
     ref, _, _ = _load(root, workflow)
     with publication_guard(root / ref):
         _, state, _ = _load(root, workflow)
-        if state["current_state"] in TERMINAL and not (
-                not decision and set(params) == {"workflow_id", "name_hint", "content_text"}):
+        if state["current_state"] in TERMINAL and set(params) != {"workflow_id", "name_hint", "content_text"}:
             raise OperationError("not_authorized", "Terminal workflow evidence is closed")
-        if decision:
-            if lifecycle_kind(state, bootstrap=True) != "core":
-                raise OperationError("not_authorized", "Operator recovery requires a delivery workflow")
-            subject, value = params.get("subject"), params.get("value")
-            if (set(params) != {"workflow_id", "kind", "subject", "value"} or params["kind"] != "interrupted"
-                    or not isinstance(subject, dict) or set(subject) != {"attempt_id"}
-                    or not isinstance(value, dict) or set(value) != {"decision", "matches"}
-                    or value["decision"] != "proceed" or not isinstance(value["matches"], list) or not value["matches"]):
-                raise OperationError("invalid_request", "Record an explicit proceed decision for an observed process list")
-            _, attempt, _, chain = _active(root, state, subject["attempt_id"], interrupt=True)
-            probe = _probe(host, attempt["host"])
-            if (chain.get("terminal") or chain.get("veto") or not probe["scan"]
-                    or probe["scan"]["status"] != "matched" or probe["scan"]["matches"] != value["matches"]):
-                raise OperationError("descendants_detected", "Inspect and confirm the exact current descendant list")
-            content = _decision(attempt, value["matches"])
-            kind = "host-decision"
-        else:
-            hint = params.get("name_hint")
-            text = "content_text" in params
-            key = "content_text" if text else "content"
-            if (set(params) != {"workflow_id", "name_hint", key} or not isinstance(hint, str)
-                    or len(hint) > 64 or not ID.fullmatch(hint)
-                    or (text and (not hint.endswith((".md", ".txt")) or not isinstance(params[key], str)))):
-                raise OperationError("invalid_request", "Supply JSON content or UTF-8 text with a .md or .txt hint")
-            content = params[key]
-            if text:
-                raw = content.encode("utf-8")
-                try:
-                    content = json.loads(raw)
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    content = None
-            if isinstance(content, dict):
-                contract = str(content.get("contract", "")).casefold()
-                if ({"decision", "matches"} <= content.keys()
-                        or contract.startswith(("knowledge-operation/", "knowledge-host-", "knowledge-core-host-"))
-                        or ("decision" in contract and any(label in contract for label in
-                            ("host", "operator", "interrupt", "descendant", "operation")))):
-                    raise OperationError("not_authorized", "Operator decisions require the adapter decision channel")
-            kind = "input-" + hint
-        if not decision and text:
+        hint = params.get("name_hint")
+        text = "content_text" in params
+        key = "content_text" if text else "content"
+        if (set(params) != {"workflow_id", "name_hint", key} or not isinstance(hint, str)
+                or len(hint) > 64 or not ID.fullmatch(hint)
+                or (text and (not hint.endswith((".md", ".txt")) or not isinstance(params[key], str)))):
+            raise OperationError("invalid_request", "Supply JSON content or UTF-8 text with a .md or .txt hint")
+        content = params[key]
+        if text:
+            raw = content.encode("utf-8")
+            try:
+                content = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                content = None
+        if isinstance(content, dict):
+            contract = str(content.get("contract", "")).casefold()
+            if ({"decision", "matches"} <= content.keys()
+                    or contract.startswith(("knowledge-operation/", "knowledge-host-", "knowledge-core-host-"))
+                    or ("decision" in contract and any(label in contract for label in
+                        ("host", "operator", "interrupt", "descendant", "operation")))):
+                raise OperationError("not_authorized", "Host authority cannot be supplied as input evidence")
+        kind = "input-" + hint
+        if text:
             digest = digest_bytes(raw)
             stem, suffix = kind.rsplit(".", 1)
             filename = f"core-{stem}-{digest}.{suffix}"
@@ -2675,10 +2418,8 @@ def _tester_stage(root, params, *, host):
         args.root = str(root)
         _, state, revision = _load(root, args.workflow_id)
         phase_kind(state, "activation-publish")
-        from knowledge_recovery import require_unfenced
         if _pending_integration(root, state):
             raise OperationError("integration_pending", "Reconcile the exact pending snapshot before tester stage")
-        require_unfenced(root, args.workflow_id)
         if any(attempt["status"] == "open"
                for attempt, _, _ in _attempts(root, args.workflow_id, state["execution"]["project_knowledge"])):
             raise OperationError("slot_busy", "Reconcile the current invocation before updating tester stage")
@@ -2709,13 +2450,13 @@ def _serve_request(root, identity, capability, raw):
 def _dispatch(root, envelope, host):
     method, params = envelope["method"], envelope["params"]
     if not isinstance(params, dict) or "decision" in envelope:
-        raise OperationError("invalid_request", "Supply structured host parameters; use record-decision for consent")
+        raise OperationError("invalid_request", "Supply structured host parameters")
     if method == "create-workflow":
         _main(root, host)
         result = _create_workflow(root, params)
-    elif method in ("put-evidence", "record-decision"):
+    elif method == "put-evidence":
         _main(root, host)
-        result = _host_evidence(root, params, host, decision=method == "record-decision")
+        result = _host_evidence(root, params, host)
     elif method == "tester-stage":
         _main(root, host)
         result = _tester_stage(root, params, host=host)

@@ -35,10 +35,7 @@ def retain_exact(root, ref, raw, *, state=None):
             return
         marker = None
         if state is not None:
-            try:
-                marker = strict_json(existing, ref, "evidence_conflict")
-            except CheckError:
-                pass
+            marker = strict_json(existing, ref, "evidence_conflict")
         if state is None or not stale_marker(root, state, marker):
             raise CheckError("evidence_conflict", "Retained evidence differs: " + ref)
         # The retirement CAS already committed; callers hold the state lock.
@@ -138,8 +135,8 @@ def stale_marker(root, state, marker):
     if not isinstance(aid, str) or aid not in attempts:
         return False
     attempt = pointer(root, state["workflow_id"], attempts[aid])
-    return (attempt.get("attempt_id") == aid and attempt.get("delivery") == "not_delivered"
-            and attempt.get("status") != "interrupted" and marker.get("claim") == attempt.get("claim")
+    return (attempt.get("attempt_id") == aid and attempt.get("delivery") in ("not_started", "not_delivered")
+            and marker.get("claim") == attempt.get("claim")
             and (marker["contract"] != "knowledge-core-parent/v1"
                  or marker.get("boundary") == attempt.get("boundary")))
 

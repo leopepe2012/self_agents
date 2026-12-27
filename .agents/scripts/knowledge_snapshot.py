@@ -651,15 +651,6 @@ def handback_worker(root, workspace, scope, status):
         return result
 
 
-def interrupt_worker(root, workspace):
-    with _attempt(root, workspace["attempt_id"]) as (path, state):
-        if state["workspace"] != workspace or "parent" not in state:
-            raise CheckError("invalid_workspace", "Not the interrupted nested workspace")
-        if not state.get("retired"):
-            state["retired"] = "interrupted"
-            _save(path, state)
-
-
 def _pending():
     raise CheckError("integration_pending", "Inspect target ref, index and files before reconciling")
 
@@ -865,84 +856,6 @@ def revert(root, receipt, *, operation_id, reserve=None):
             raise CheckError("revert_drift", "The target moved before the revert CAS: "
                              + cas.stderr.decode("utf-8", "replace").strip())
         return _settle_revert(root, path, state)
-
-
-def _drift(root, oid, expected):
-    """Paths whose index entry or checkout bytes differ from the postimage `oid` (`expected` per path)."""
-    drift = []
-    for name in sorted(expected):
-        observed = _file_state(root, name)
-        staged = _git(root, "--literal-pathspecs", "diff", "--cached", "--quiet", "--no-renames", oid,
-                      "--", name, check=False).returncode
-        if staged or observed != expected[name]:
-            drift.append({"path": name, "expected_hash": (expected[name] or [None, None])[1],
-                          "observed_hash": (observed or [None, None])[1], "index_changed": bool(staged)})
-    return drift
-
-
-def classify_pending(root, effect, intent):
-    """Classify one reserved Git effect for host cancel from marker and ref proof, never running Git effects.
-
-    Under the checkout-wide guard: `absent` (no marker, target still at expected-old), `happened`
-    (marker at the reserved OID; drifted index/checkout paths are reported, never overwritten),
-    otherwise `uncertain` with every known path. `intent` is the plan publication intent, the
-    revert intent, or `{"attempt_id"}` of an integration.
-    """
-    if effect == "plan-publication":
-        pins = _plan_manifest(intent["manifest"])
-        guard = "plan:" + intent["marker"].rsplit("/", 1)[-1]
-        target, old, oid, marker = intent["target_ref"], intent["base_oid"], intent["oid"], intent["marker"]
-        known = sorted(pins)
-        expected = None
-    elif effect == "revert":
-        guard = "revert:" + intent["marker"].rsplit("/", 1)[-1]
-        target, old, oid, marker = intent["target_ref"], intent["expected_old"], intent["revert_oid"], intent["marker"]
-        known = sorted(intent["paths"])
-        expected = None
-    elif effect == "reconcile-snapshot":
-        guard, target = intent["attempt_id"], None
-    else:
-        raise CheckError("unsupported_live_control", "Pending Git effect has no known target or paths")
-    with _attempt(root, guard, create=effect != "reconcile-snapshot", resume=True) as (path, state):
-        if effect == "plan-publication":
-            expected = {name: [None, digest] for name, digest in pins.items()}
-        elif effect == "revert":
-            expected = state.get("expected_content")
-        else:
-            snap = state.get("snapshot") or {}
-            target, old, oid = snap.get("target_ref"), snap.get("base_oid"), snap.get("oid")
-            marker = "refs/knowledge-integrations/" + path.stem
-            known = sorted(state.get("baseline") or ())
-            expected = state.get("expected_content")
-            if not target or not oid:
-                raise CheckError("unsupported_live_control", "Pending integration has no recorded snapshot")
-            if state.get("intent") is None and _ref(root, marker) is None:
-                # The CAS intent is saved before the ref transaction; without it Git never ran.
-                return {"outcome": "absent", "target_ref": target, "marker": marker, "oid": oid,
-                        "observed_oid": _ref(root, target), "paths": known, "checkout_drift": []}
-        observed, applied = _ref(root, target), _ref(root, marker)
-        base = {"target_ref": target, "marker": marker, "oid": oid, "expected_old": old,
-                "observed_oid": observed, "marker_oid": applied, "paths": known}
-        if applied is None and observed == old:
-            return {**base, "outcome": "absent", "checkout_drift": []}
-        if applied == oid and expected is not None:
-            if effect == "plan-publication":
-                drift = [{"path": name, "expected_hash": digest,
-                          "observed_hash": (_file_state(root, name) or [None, None])[1], "index_changed": False}
-                         for name, digest in pins.items() if (_file_state(root, name) or [None, None])[1] != digest]
-            else:
-                drift = _drift(root, oid, expected)
-            return {**base, "outcome": "happened", "checkout_drift": drift}
-        return {**base, "outcome": "uncertain", "checkout_drift": []}
-
-
-def observe_baseline(root, target_ref, names):
-    """Current target OID and per-path checkout hashes; read-only, under the checkout-wide guard."""
-    directory = Path(_text(root, "rev-parse", "--absolute-git-dir")) / "knowledge-snapshots"
-    directory.mkdir(exist_ok=True)
-    with publication_guard(directory / "integration"):
-        return {"target_ref": target_ref, "target_oid": _ref(root, target_ref),
-                "paths": {name: (_file_state(root, name) or [None, None])[1] for name in sorted(names)}}
 
 
 def retire(root, workspace, disposition):

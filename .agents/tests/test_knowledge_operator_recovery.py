@@ -1,4 +1,4 @@
-"""Sessionless Windows host observation and interruption diagnostics."""
+"""Sessionless host identity and liveness observation."""
 import sys
 import unittest
 from pathlib import Path
@@ -89,23 +89,6 @@ class SessionlessProcessObservationTests(unittest.TestCase):
     def row(pid, ppid, ticks):
         return {"ProcessId": int(pid), "ParentProcessId": int(ppid), "CreationDate": str(ticks)}
 
-    def host_identity(self):
-        from test_runtime_state_publication import host_request
-        import knowledge_process as process
-        import os
-        return process.host_identity(os.getppid())
-
-    def live_host(self, root):
-        from test_runtime_state_publication import OperationsHost
-        identity = self.host_identity()
-        return OperationsHost(root, host_pid=identity["pid"], rows=[{
-            "ProcessId": identity["pid"], "ParentProcessId": 1,
-            "CreationDate": identity["start_utc_ticks"]}])
-
-    def submit(self, root, workflow, revision, operation_id, action, payload):
-        from test_runtime_state_publication import submit_request
-        return submit_request(root, workflow, revision, operation_id, action, payload)
-
     def test_p1_v005_second_instance_host_identity_and_liveness_are_typed(self):
         process = self.require_process_module()
         alive_rows = [self.row(4242, 1, 1000)]
@@ -135,40 +118,22 @@ class SessionlessProcessObservationTests(unittest.TestCase):
         self.assertEqual(process.liveness(identity, rows=unavailable),
                          {"status": "unknown", "pid_reused": False})
 
-    def test_p1_v006_windows_descendant_scan_orders_matches_and_uses_one_snapshot(self):
-        process = self.require_process_module()
-        identity = {"pid": 100, "start_utc_ticks": "1000",
-                    "domain": process.observation_domain()}
-        unrelated = self.row(999, 888, 1700)
-        child_late = self.row(201, 100, 1500)
-        child_early = self.row(202, 100, 1100)
-        grandchild = self.row(301, 201, 1600)
-        rows = [self.row(100, 1, 1000), child_late, child_early, grandchild, unrelated, self.row(9, 1, 500)]
-        scan = process.scan_descendants(identity, rows=lambda: list(rows))
-        self.assertEqual(scan, {"status": "matched", "matches": [child_early, child_late, grandchild]})
+        # An identity recorded in another observation domain is never judged exited.
+        windows = {"provider": "windows", "boot_id": "win-boot", "pid_namespace": "win-ns"}
+        linux_a = {"provider": "linux", "boot_id": "boot-a", "pid_namespace": "41"}
+        linux_b = {"provider": "linux", "boot_id": "boot-b", "pid_namespace": "41"}
+        namespace_b = {"provider": "linux", "boot_id": "boot-a", "pid_namespace": "42"}
+        for recorded, observed in ((windows, linux_a), (linux_a, linux_b), (linux_a, namespace_b)):
+            with self.subTest(recorded=recorded, observed=observed):
+                self.assertEqual(
+                    process.liveness({**identity, "domain": recorded}, rows=lambda: [],
+                                     domain=lambda: observed),
+                    {"status": "unknown", "pid_reused": False})
+        self.assertEqual(
+            process.liveness({**identity, "domain": linux_a}, rows=lambda: [], domain=lambda: linux_a),
+            {"status": "exited", "pid_reused": False})
 
-        vanished = [self.row(100, 1, 1000), self.row(201, 100, 1500),
-                    self.row(301, 999, 1600)]
-        scan = process.scan_descendants(identity, rows=lambda: list(vanished))
-        self.assertEqual(scan, {"status": "matched", "matches": [self.row(201, 100, 1500)]})
-
-        empty = [self.row(100, 1, 1000), unrelated]
-        self.assertEqual(process.scan_descendants(identity, rows=lambda: list(empty)),
-                         {"status": "not_detected", "matches": []})
-
-        reuse_rows = [self.row(100, 1, 5000), self.row(200, 100, 2000),
-                      self.row(201, 100, 6000), self.row(300, 200, 2200)]
-        scan = process.scan_descendants(identity, rows=lambda: list(reuse_rows))
-        self.assertEqual(scan, {"status": "matched",
-                                "matches": [self.row(200, 100, 2000), self.row(300, 200, 2200)]})
-
-        def unavailable():
-            raise OSError("CIM query failed")
-
-        self.assertEqual(process.scan_descendants(identity, rows=unavailable),
-                         {"status": "unknown", "matches": []})
-
-    def test_linux_proc_provider_identity_liveness_and_scan(self):
+    def test_linux_proc_provider_identity_and_liveness(self):
         import tempfile
         module = self.require_process_module()
         with tempfile.TemporaryDirectory() as tmp:
@@ -181,10 +146,6 @@ class SessionlessProcessObservationTests(unittest.TestCase):
                     encoding="utf-8")
             write(100, 1, 1000, "host (with parens)")
             write(200, 100, 1100)
-            write(201, 100, 1150)
-            write(300, 200, 1200)
-            write(301, 999, 1300)
-            write(400, 100, 900)
             from unittest.mock import patch
             (proc / "sys/kernel/random").mkdir(parents=True)
             (proc / "sys/kernel/random/boot_id").write_text("linux-boot-a\n", encoding="ascii")
@@ -202,26 +163,10 @@ class SessionlessProcessObservationTests(unittest.TestCase):
             self.assertEqual(module.liveness({"pid": 999, "start_utc_ticks": "1",
                                               "domain": linux_domain}, rows=rows, domain=domain),
                              {"status": "exited", "pid_reused": False})
-            scan = module.scan_descendants(identity, rows=rows, domain=domain)
-            self.assertEqual(scan["status"], "matched")
-            self.assertEqual([(row["ProcessId"], row["ParentProcessId"]) for row in scan["matches"]],
-                             [(200, 100), (201, 100), (300, 200)])
-            # Missing intermediate: the child of the vanished process is not linked.
-            import shutil
-            shutil.rmtree(proc / "200")
-            scan = module.scan_descendants(identity, rows=rows, domain=domain)
-            self.assertEqual([(row["ProcessId"], row["ParentProcessId"]) for row in scan["matches"]],
-                             [(201, 100)])
             # A later start at the same PID is reuse, never the original host.
             write(100, 1, 5000)
-            write(202, 100, 5500)
             self.assertEqual(module.liveness(identity, rows=rows, domain=domain),
                              {"status": "exited", "pid_reused": True})
-            # Conservative lineage: children born before the observed later PID
-            # instance stay visible; a child born after it is excluded.
-            self.assertEqual([(row["ProcessId"], row["ParentProcessId"])
-                              for row in module.scan_descendants(identity, rows=rows, domain=domain)["matches"]],
-                             [(201, 100)])
             # Unreadable/malformed proc entry fails closed.
             (proc / "100" / "stat").write_text("not a stat line\n", encoding="utf-8")
             with self.assertRaises(CheckError) as missing:
@@ -229,8 +174,6 @@ class SessionlessProcessObservationTests(unittest.TestCase):
             self.assertEqual(missing.exception.code, "process_unknown")
             self.assertEqual(module.liveness(identity, rows=rows, domain=domain),
                              {"status": "unknown", "pid_reused": False})
-            self.assertEqual(module.scan_descendants(identity, rows=rows, domain=domain),
-                             {"status": "unknown", "matches": []})
 
     def test_linux_rows_skips_vanished_unrelated_stat_enoent_and_esrch(self):
         import tempfile
@@ -261,10 +204,6 @@ class SessionlessProcessObservationTests(unittest.TestCase):
                     self.assertEqual(identity["pid"], 100)
                     self.assertEqual(module.liveness(identity, rows=rows, domain=lambda: domain),
                                      {"status": "alive", "pid_reused": False})
-                    scan = module.scan_descendants(identity, rows=rows, domain=lambda: domain)
-                    self.assertEqual(scan["status"], "matched")
-                    self.assertEqual([(row["ProcessId"], row["ParentProcessId"]) for row in scan["matches"]],
-                                     [(200, 100)])
 
     def test_linux_rows_host_stat_empty_truncated_or_malformed_is_unknown(self):
         import tempfile
@@ -288,8 +227,6 @@ class SessionlessProcessObservationTests(unittest.TestCase):
                     self.assertEqual(missing.exception.code, "process_unknown")
                     self.assertEqual(module.liveness(identity, rows=rows, domain=lambda: domain),
                                      {"status": "unknown", "pid_reused": False})
-                    self.assertEqual(module.scan_descendants(identity, rows=rows, domain=lambda: domain),
-                                     {"status": "unknown", "matches": []})
 
     def test_linux_rows_permission_error_is_unknown(self):
         import tempfile
@@ -315,8 +252,6 @@ class SessionlessProcessObservationTests(unittest.TestCase):
                 self.assertEqual(missing.exception.code, "process_unknown")
                 self.assertEqual(module.liveness(identity, rows=rows, domain=lambda: domain),
                                  {"status": "unknown", "pid_reused": False})
-                self.assertEqual(module.scan_descendants(identity, rows=rows, domain=lambda: domain),
-                                 {"status": "unknown", "matches": []})
 
     def test_linux_rows_requires_complete_line_and_field_after_starttime(self):
         import tempfile
@@ -345,15 +280,11 @@ class SessionlessProcessObservationTests(unittest.TestCase):
                     self.assertEqual(missing.exception.code, "process_unknown")
                     self.assertEqual(module.liveness(identity, rows=rows, domain=lambda: domain),
                                      {"status": "unknown", "pid_reused": False})
-                    self.assertEqual(module.scan_descendants(identity, rows=rows, domain=lambda: domain),
-                                     {"status": "unknown", "matches": []})
             (entry / "stat").write_bytes(stat_row(field_after_start=True, newline=True))
             rows = lambda: module._linux_rows(proc)
             self.assertEqual(module.host_identity(100, rows=rows, domain=lambda: domain), identity)
             self.assertEqual(module.liveness(identity, rows=rows, domain=lambda: domain),
                              {"status": "alive", "pid_reused": False})
-            self.assertEqual(module.scan_descendants(identity, rows=rows, domain=lambda: domain),
-                             {"status": "not_detected", "matches": []})
 
     def test_linux_host_parent_distinguishes_unknown_exit_and_ppid_change(self):
         import importlib
@@ -409,7 +340,7 @@ class SessionlessProcessObservationTests(unittest.TestCase):
                 self.assertGreaterEqual(live.call_count, 2)
                 self.assertGreaterEqual(getppid.call_count, 4)
 
-    def test_macos_ps_provider_identity_liveness_and_unknown_scan(self):
+    def test_macos_ps_provider_identity_and_liveness(self):
         from datetime import datetime, timezone
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -427,11 +358,6 @@ class SessionlessProcessObservationTests(unittest.TestCase):
             self.assertEqual(identity, {"pid": 123, "start_utc_ticks": str(ticks), "domain": domain_value})
             self.assertEqual(module.liveness(identity, domain=domain),
                              {"status": "alive", "pid_reused": False})
-            self.assertEqual(module.scan_descendants(identity, domain=domain),
-                             {"status": "unknown", "matches": []})
-            injected = [{"ProcessId": 200, "ParentProcessId": 123, "CreationDate": str(ticks + 1)}]
-            self.assertEqual(module.scan_descendants(identity, rows=lambda: injected, domain=domain),
-                             {"status": "unknown", "matches": []})
         with patch.object(module.sys, "platform", "darwin"), ps(f" 123 1 Mon Dec 14 18:23:50 2026\n".encode()):
             self.assertEqual(module.liveness(identity, domain=domain),
                              {"status": "exited", "pid_reused": True})
@@ -441,8 +367,6 @@ class SessionlessProcessObservationTests(unittest.TestCase):
             self.assertEqual(missing.exception.code, "process_unknown")
             self.assertEqual(module.liveness(identity, domain=domain),
                              {"status": "unknown", "pid_reused": False})
-            self.assertEqual(module.scan_descendants(identity, domain=domain),
-                             {"status": "unknown", "matches": []})
 
     def test_process_rows_dispatches_linux_seam(self):
         from unittest.mock import patch
@@ -454,214 +378,6 @@ class SessionlessProcessObservationTests(unittest.TestCase):
             self.assertEqual(module.host_identity(100, domain=lambda: domain_value),
                              {"pid": 100, "start_utc_ticks": "1000", "domain": domain_value})
             provider.assert_called_once()
-
-    def test_cross_observation_domain_attempt_is_unknown_and_refuses_interruption(self):
-        from unittest.mock import patch
-        from test_runtime_state_publication import (
-            OperationsHost, armed_operations_fixture, business_state_fingerprint,
-            claim_payload_for_state, require_operations_module)
-        process = self.require_process_module()
-        windows = {"provider": "windows", "boot_id": "win-boot", "pid_namespace": "win-ns"}
-        linux_a = {"provider": "linux", "boot_id": "boot-a", "pid_namespace": "41"}
-        linux_b = {"provider": "linux", "boot_id": "boot-b", "pid_namespace": "41"}
-        namespace_b = {"provider": "linux", "boot_id": "boot-a", "pid_namespace": "42"}
-        rows = lambda: [self.row(4242, 1, 1000)]
-        for recorded, observed in ((windows, linux_a), (linux_a, linux_b), (linux_a, namespace_b)):
-            identity = {"pid": 4242, "start_utc_ticks": "1000", "domain": recorded}
-            with self.subTest(recorded=recorded, observed=observed):
-                self.assertEqual(process.liveness(identity, rows=lambda: [], domain=lambda: observed),
-                                 {"status": "unknown", "pid_reused": False})
-                self.assertEqual(process.scan_descendants(identity, rows=rows, domain=lambda: observed),
-                                 {"status": "unknown", "matches": []})
-        # Same-domain control: absence is exited, never unknown.
-        same = {"pid": 4242, "start_utc_ticks": "1000", "domain": linux_a}
-        self.assertEqual(process.liveness(same, rows=lambda: [], domain=lambda: linux_a),
-                         {"status": "exited", "pid_reused": False})
-        self.assertEqual(process.scan_descendants(same, rows=rows, domain=lambda: linux_a),
-                         {"status": "not_detected", "matches": []})
-
-        operations = require_operations_module(self)
-        root, workflow, state_ref = armed_operations_fixture(self)
-        host = OperationsHost(root)
-        payload, _ = claim_payload_for_state(root, workflow, state_ref)
-        with patch.object(process, "observation_domain", return_value=windows):
-            view = operations.inspect(root, workflow, host=host)
-            claimed = self.submit(root, workflow, view["revision"],
-                                  f"{workflow}:cross-domain-claim", "claim", payload)
-            attempt_id = claimed["result"]["attempt_id"]
-            recorded = next(item for item in operations.inspect(root, workflow, host=host)["attempts"]
-                            if item["attempt_id"] == attempt_id)
-            self.assertEqual(recorded["host"]["domain"], windows)
-            self.assertEqual(recorded["status"], "open")
-        before = business_state_fingerprint(root, state_ref)
-        with patch.object(process, "observation_domain", return_value=linux_a):
-            view = operations.inspect(root, workflow, host=host)
-            with self.assertRaises(operations.OperationError) as refused:
-                self.submit(root, workflow, view["revision"],
-                            f"{workflow}:cross-domain-interrupted", "interrupted",
-                            {"attempt_id": attempt_id, "consent": None})
-            self.assertEqual(refused.exception.code, "process_unknown")
-            self.assertEqual(business_state_fingerprint(root, state_ref), before)
-            still = next(item for item in operations.inspect(root, workflow, host=host)["attempts"]
-                         if item["attempt_id"] == attempt_id)
-            self.assertEqual(still["status"], "open")
-    def test_p1_v005_live_or_unknown_host_blocks_competing_interruption_not_inspection(self):
-        from test_runtime_state_publication import (
-            OperationsHost, armed_operations_fixture, business_state_fingerprint,
-            claim_open_attempt, require_operations_module)
-        from unittest.mock import patch
-        operations = require_operations_module(self)
-        root, workflow, state_ref = armed_operations_fixture(self)
-        host = self.live_host(root)
-        opened = claim_open_attempt(self, operations, root, workflow, state_ref, host=host)
-        attempt_id = opened["attempt_id"]
-        view = operations.inspect(root, workflow, host=host)
-        attempt = next(item for item in view["attempts"] if item["attempt_id"] == attempt_id)
-        self.assertEqual(attempt["status"], "open")
-        self.assertTrue(attempt["outstanding"])
-        self.assertIsInstance(attempt["probe"], dict)
-        self.assertEqual(attempt["probe"]["scan"], None)
-        self.assertEqual(attempt["probe"]["liveness"]["status"], "alive")
-        self.assertIsInstance(attempt["probe"]["observed_at"], str)
-        business_before = business_state_fingerprint(root, state_ref)
-
-        with self.assertRaises(operations.OperationError) as live:
-            self.submit(root, workflow, view["revision"], f"{workflow}:int-live",
-                        "interrupted", {"attempt_id": attempt_id, "consent": None})
-        self.assertEqual(live.exception.code, "host_alive")
-        self.assertEqual(business_state_fingerprint(root, state_ref), business_before)
-        still_open = operations.inspect(root, workflow, host=self.live_host(root))
-        self.assertEqual(still_open["outstanding_attempt_ids"], [attempt_id])
-        self.assertEqual(still_open["phase"], view["phase"])
-        self.assertEqual(next(item for item in still_open["attempts"]
-                              if item["attempt_id"] == attempt_id)["status"], "open")
-
-        def unavailable():
-            raise OSError("CIM unavailable")
-
-        unknown = OperationsHost(root, rows_error=OSError("CIM unavailable"))
-        view_unknown = operations.inspect(root, workflow, host=unknown)
-        self.assertEqual(view_unknown["revision"], still_open["revision"])
-        with patch.object(operations._BridgeHost, "rows", staticmethod(unavailable)):
-            with self.assertRaises(operations.OperationError) as denied:
-                self.submit(root, workflow, view_unknown["revision"], f"{workflow}:int-unknown",
-                            "interrupted", {"attempt_id": attempt_id, "consent": None})
-        self.assertEqual(denied.exception.code, "process_unknown")
-        self.assertEqual(business_state_fingerprint(root, state_ref), business_before)
-        after_unknown = operations.inspect(root, workflow, host=self.live_host(root))
-        self.assertEqual(after_unknown["outstanding_attempt_ids"], [attempt_id])
-        self.assertEqual(after_unknown["phase"], view["phase"])
-        self.assertEqual(next(item for item in after_unknown["attempts"]
-                              if item["attempt_id"] == attempt_id)["status"], "open")
-
-    def test_p1_v006_descendants_need_exact_current_consent_and_empty_scan_is_not_detected(self):
-        from test_runtime_state_publication import (
-            OperationsHost, armed_operations_fixture, business_state_fingerprint,
-            claim_open_attempt, decision_file, require_operations_module)
-        from unittest.mock import patch
-        operations = require_operations_module(self)
-        root, workflow, state_ref = armed_operations_fixture(self)
-        host = self.live_host(root)
-        opened = claim_open_attempt(self, operations, root, workflow, state_ref, host=host)
-        attempt_id = opened["attempt_id"]
-        identity = self.host_identity()
-        start = int(identity["start_utc_ticks"])
-        match_a = self.row(500, identity["pid"], start + 10)
-        match_b = self.row(600, 500, start + 20)
-        host.set_rows([match_b, match_a])
-        current = operations.inspect(root, workflow, host=host)
-        attempt = next(item for item in current["attempts"] if item["attempt_id"] == attempt_id)
-        self.assertEqual(attempt["probe"]["liveness"]["status"], "exited")
-        self.assertEqual(attempt["probe"]["scan"],
-                         {"status": "matched", "matches": [match_a, match_b]})
-        phase_before = current["phase"]
-        business_before = business_state_fingerprint(root, state_ref)
-        scan_rows = staticmethod(lambda: [match_b, match_a])
-        with patch.object(operations._BridgeHost, "rows", scan_rows):
-            with self.assertRaises(operations.OperationError) as detected:
-                self.submit(root, workflow, current["revision"], f"{workflow}:int-detected",
-                            "interrupted", {"attempt_id": attempt_id, "consent": None})
-        self.assertEqual(detected.exception.code, "descendants_detected")
-        self.assertEqual(detected.exception.details["matches"], [match_a, match_b])
-        self.assertEqual(business_state_fingerprint(root, state_ref), business_before)
-        current = operations.inspect(root, workflow, host=host)
-        self.assertEqual(current["outstanding_attempt_ids"], [attempt_id])
-        self.assertEqual(current["phase"], phase_before)
-
-        stale = decision_file(root, workflow, attempt_id, [match_a])
-        with patch.object(operations._BridgeHost, "rows", scan_rows):
-            with self.assertRaises(operations.OperationError) as changed:
-                self.submit(root, workflow, current["revision"], f"{workflow}:int-stale-consent",
-                            "interrupted", {"attempt_id": attempt_id, "consent": stale})
-        self.assertEqual(changed.exception.code, "descendants_detected")
-        self.assertEqual(changed.exception.details["matches"], [match_a, match_b])
-        self.assertEqual(business_state_fingerprint(root, state_ref), business_before)
-        current = operations.inspect(root, workflow, host=host)
-        self.assertEqual(current["outstanding_attempt_ids"], [attempt_id])
-        self.assertEqual(current["phase"], phase_before)
-
-        consent = decision_file(root, workflow, attempt_id, [match_a, match_b])
-        with patch.object(operations._BridgeHost, "rows", scan_rows):
-            committed = self.submit(root, workflow, current["revision"],
-                                    f"{workflow}:int-consent", "interrupted",
-                                    {"attempt_id": attempt_id, "consent": consent})
-        self.assertEqual(committed["status"], "committed")
-        self.assertEqual(committed["action"], "interrupted")
-        result = committed["result"]
-        self.assertEqual(result["outcome"], "interrupted")
-        self.assertEqual(result["attempt_id"], attempt_id)
-        self.assertFalse(result["outstanding"])
-        self.assertFalse(result["delivered"])
-        self.assertEqual(result["consent"], consent)
-        self.assertTrue(result["replacement_allowed"])
-        self.assertEqual(result["probe"]["liveness"]["status"], "exited")
-        self.assertEqual(result["probe"]["scan"],
-                         {"status": "matched", "matches": [match_a, match_b]})
-        after = operations.inspect(root, workflow, host=host)
-        interrupted = next(item for item in after["attempts"] if item["attempt_id"] == attempt_id)
-        self.assertEqual(interrupted["status"], "interrupted")
-        self.assertFalse(interrupted["outstanding"])
-        self.assertIsNone(interrupted["terminal"])
-        self.assertEqual(interrupted["late_events"], [])
-        self.assertEqual(interrupted["probe"], result["probe"])
-        self.assertNotIn(attempt_id, after["outstanding_attempt_ids"])
-
-        # A fresh host adapter without the prior decision replays the same public request
-        # from the recorded operation outcome; no second decision or cleanup is required.
-        replay_host = self.live_host(root)
-        replayed = self.submit(
-            root, workflow, current["revision"], f"{workflow}:int-consent", "interrupted",
-            {"attempt_id": attempt_id, "consent": None})
-        self.assertEqual(replayed["status"], "committed")
-        self.assertEqual(replayed["result"]["outcome"], "interrupted")
-        self.assertEqual(replayed["result"]["attempt_id"], attempt_id)
-        self.assertFalse(replayed["result"]["outstanding"])
-        self.assertFalse(replayed["result"]["delivered"])
-        self.assertEqual(replayed["result"]["probe"], result["probe"])
-        after_replay = operations.inspect(root, workflow, host=replay_host)
-        self.assertNotIn(attempt_id, after_replay["outstanding_attempt_ids"])
-        with self.assertRaises(operations.OperationError) as conflict:
-            self.submit(
-                root, workflow, "b" * 64, f"{workflow}:int-consent", "interrupted",
-                {"attempt_id": attempt_id, "consent": None})
-        self.assertEqual(conflict.exception.code, "operation_conflict")
-
-        empty_root, empty_workflow, empty_ref = armed_operations_fixture(self)
-        empty_host = self.live_host(empty_root)
-        empty_open = claim_open_attempt(self, operations, empty_root, empty_workflow,
-                                        empty_ref, host=empty_host)
-        empty_view = operations.inspect(empty_root, empty_workflow, host=empty_host)
-        no_children = staticmethod(lambda: [self.row(77, 1, 9000)])
-        with patch.object(operations._BridgeHost, "rows", no_children):
-            empty_result = self.submit(
-                empty_root, empty_workflow, empty_view["revision"],
-                f"{empty_workflow}:int-empty", "interrupted",
-                {"attempt_id": empty_open["attempt_id"], "consent": None})
-        self.assertEqual(empty_result["status"], "committed")
-        self.assertIsNone(empty_result["result"]["consent"])
-        self.assertEqual(empty_result["result"]["probe"]["scan"],
-                         {"status": "not_detected", "matches": []})
-        self.assertTrue(empty_result["result"]["replacement_allowed"])
 
 
 if __name__ == "__main__":

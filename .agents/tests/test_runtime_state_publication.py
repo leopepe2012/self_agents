@@ -195,18 +195,6 @@ def claim_open_attempt(case, module, root, workflow, state_ref, host=None, opera
             "attempt_id": response["result"]["attempt_id"]}
 
 
-def decision_file(root, workflow, attempt_id, matches, name=None):
-    from check_knowledge_targets import digest_bytes
-    from knowledge_bootstrap import canonical_bytes
-    value = {"workflow_id": workflow, "attempt_id": attempt_id,
-             "decision": "proceed", "matches": matches}
-    raw = canonical_bytes(value)
-    ref = (f".agents/orchestration/runtime/{workflow}-evidence/"
-           f"core-host-decision-{digest_bytes(raw)}.json")
-    pointer_file(root, ref, value)
-    return {"ref": ref, "sha256": digest_bytes(raw)}
-
-
 def drive_omp_hook(root, session_file, *, lifecycle):
     import json
     import subprocess
@@ -778,8 +766,7 @@ class StatePublicationTests(unittest.TestCase):
         self.assertTrue(new_attempts[0]["outstanding"])
         for key in ("workflow_id", "dispatch_id", "slot_id", "attempt_id", "operation_id",
                     "boundary", "claim", "role", "phase", "approval_ref", "host",
-                    "workspace", "baseline", "child_id", "terminal", "late_events",
-                    "probe"):
+                    "workspace", "baseline", "child_id", "terminal"):
             self.assertIn(key, new_attempts[0])
         self.assertEqual(new_attempts[0]["operation_id"], winner_id)
         settled_attempt_ids = after["outstanding_attempt_ids"]
@@ -1552,12 +1539,6 @@ operations._serve_request(root, process.host_identity(os.getppid()),
                     "workflow_id": workflow, "name_hint": "decision.json",
                     "content": content})
             self.assertEqual(reserved.exception.code, "not_authorized")
-        with self.assertRaises(module.OperationError) as malformed:
-            serve("record-decision", {
-                "workflow_id": workflow, "kind": "interrupted",
-                "subject": {"attempt_id": "not-an-attempt"},
-                "value": {"decision": "proceed", "matches": []}})
-        self.assertEqual(malformed.exception.code, "invalid_request")
 
 
 if __name__ == "__main__":

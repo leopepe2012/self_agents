@@ -152,7 +152,7 @@ class DefaultActivationTests(unittest.TestCase):
                 journal=RUNTIME+workflow+"-evidence/knowledge-native.json"
                 self.save(ws,journal,{"contract":"knowledge-native/v1","workflow_id":workflow,"entries":[]})
                 self.cli(root,"validate_runtime_state.py","--state",ref,ok=False)
-                for phase in ("verify","scope-plan","activation-plan","core-recovery-status"):
+                for phase in ("verify","scope-plan","activation-plan"):
                     refused=self.cli(root,"knowledge_runtime.py","--state",ref,"--phase",phase,ok=False)
                     self.assertIn("Native enrollment was removed",refused.stdout)
                 (root/journal).unlink()

@@ -1,7 +1,7 @@
-"""Independent staged core lifecycle evidence and exact-boundary recovery checks.
+"""Independent staged core lifecycle evidence and exact-boundary checks.
 
 These receipts are emitted by the cooperating host hook, not an OS-level
-attestation. Missing start/terminal never proves a no-start or an actual return.
+attestation. Missing start/terminal never proves a native veto or an actual return.
 """
 from __future__ import annotations
 

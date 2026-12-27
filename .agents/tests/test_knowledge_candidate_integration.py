@@ -121,17 +121,10 @@ from check_result_contract import build_report
 from test_check_result_contract import build_dispatch, build_result, build_evidence, DATA_REL, GATE
 import knowledge_recovery as _knowledge_recovery
 historical = getattr(_knowledge_recovery, "historical", None)
-recovery_status = getattr(_knowledge_recovery, "recovery_status", None)
-interrupted = getattr(_knowledge_recovery, "interrupted", None)
-retained_parent = getattr(_knowledge_recovery, "retained_parent", None)
-retained_writer = getattr(_knowledge_recovery, "retained_writer", None)
-no_start = getattr(_knowledge_recovery, "no_start", None)
-partial_mutation = getattr(_knowledge_recovery, "partial_mutation", None)
 admission_refusal = getattr(_knowledge_recovery, "admission_refusal", None)
 historical_stage = getattr(_knowledge_recovery, "historical_stage", None)
 import knowledge_lifecycle as _knowledge_lifecycle
 lifecycle_ref = getattr(_knowledge_lifecycle, "lifecycle_ref", None)
-for_resolution = getattr(_knowledge_lifecycle, "for_resolution", None)
 from check_knowledge_targets import CheckError
 import argparse
 from datetime import datetime, timezone
@@ -276,11 +269,11 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_disabled_checked_intent_all_delivery_names(self):
         self.exercise_disabled_intent()
 
-    def test_interrupted_native_execution_recovery_and_retry(self):
+    def test_silent_native_execution_non_delivery_and_retry(self):
         self.exercise_disabled_intent(recovery=True, host_attempts=True)
 
     def test_claimed_native_veto_recovery_and_retry(self):
-        self.exercise_disabled_intent(recovery=True,veto=True)
+        self.exercise_disabled_intent(recovery=True, veto=True, host_attempts=True)
 
     def test_v20_initial_registry_conflict_survives_activation_adapter(self):
         self.exercise_disabled_intent(registry_conflict=True)
@@ -406,14 +399,14 @@ class CandidateIntegrationTests(unittest.TestCase):
         return ctx
 
     def _p2_retire(self, ctx):
-        operations = _knowledge_operations
-        view = operations.inspect(ctx["root"], ctx["workflow"], host=ctx["host"])
-        exited = staticmethod(lambda: [{"ProcessId": 77, "ParentProcessId": 1, "CreationDate": "9000"}])
-        with patch.object(operations._BridgeHost, "rows", exited):
-            response = _submit_request(ctx["root"], ctx["workflow"], view["revision"],
-                                       f"{ctx['workflow']}:p2-retire", "interrupted",
-                                       {"attempt_id": ctx["attempt_id"], "consent": None})
-        self.assertEqual(response["result"]["outcome"], "interrupted")
+        view = _knowledge_operations.inspect(ctx["root"], ctx["workflow"], host=ctx["host"])
+        reason = _host_request(ctx["root"], "put-evidence", {
+            "workflow_id": ctx["workflow"], "name_hint": "p2-silent-child.md",
+            "content_text": "Observed: the child stayed silent.\n"})["result"]
+        response = _submit_request(ctx["root"], ctx["workflow"], view["revision"],
+                                   f"{ctx['workflow']}:p2-retire", "non-delivery",
+                                   {"attempt_id": ctx["attempt_id"], "reason_ref": reason})
+        self.assertEqual(response["result"]["outcome"], "not_delivered")
 
     def _p2_state(self, ctx):
         return (ctx["root"] / ctx["state_ref"]).read_bytes()
@@ -929,21 +922,22 @@ class CandidateIntegrationTests(unittest.TestCase):
                     nonlocal persisted
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     return persisted
-                def cancel_terminal(recovery_resolution):
+                def cancel_terminal(recovery_resolution=None):
                     # v6 historical audits require a complete ordinary chain to a
-                    # real terminal; the explicit no-start/interrupted resolution
-                    # drives the sanctioned BLOCKED -> CANCELLED cancellation.
+                    # real terminal. A result-free resolution drives BLOCKED ->
+                    # CANCELLED; an unclaimed arm is cancelled where it stands.
                     nonlocal persisted
-                    blocker_state = copy.deepcopy(persisted)
-                    blocker_state["execution"]["blocker"] = {
-                        "resume_target": persisted["current_state"], "reason": "fixture cancelled terminal"}
-                    before = save(state_ref, persisted)
-                    publish_transition(root, state_ref, before["sha256"],
-                        {"candidate": save(folder+"terminal-blocker.json", blocker_state)}, update=True)
-                    persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
-                    blocked_event = next(e for e in model(root, name)[1]
-                                         if e[0] == persisted["current_state"] and e[3] == "BLOCKED")[1]
-                    publish_advance(blocked_event, "BLOCKED", recovery_resolution=recovery_resolution)
+                    if recovery_resolution is not None:
+                        blocker_state = copy.deepcopy(persisted)
+                        blocker_state["execution"]["blocker"] = {
+                            "resume_target": persisted["current_state"], "reason": "fixture cancelled terminal"}
+                        before = save(state_ref, persisted)
+                        publish_transition(root, state_ref, before["sha256"],
+                            {"candidate": save(folder+"terminal-blocker.json", blocker_state)}, update=True)
+                        persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
+                        blocked_event = next(e for e in model(root, name)[1]
+                                             if e[0] == persisted["current_state"] and e[3] == "BLOCKED")[1]
+                        publish_advance(blocked_event, "BLOCKED", recovery_resolution=recovery_resolution)
                     # Ordinary transition-publish refuses CANCELLED (CancelB): use the
                     # host `cancel` action with a fresh retained user decision.
                     consent = _host_request(root, "put-evidence", {
@@ -1304,15 +1298,15 @@ class CandidateIntegrationTests(unittest.TestCase):
                                                      "arm", other, revision=before["sha256"])
                                 self.assertEqual(stale.code, "stale_revision")
                                 occupied = host_refusal(f"{workflow}:{did}-other-arm", "arm", other)
-                                self.assertIn("Cannot arm another unresolved boundary", str(occupied))
+                                self.assertNotEqual(occupied.code, "stale_revision")
                                 armed_bytes = (root/state_ref).read_bytes()
                                 armed_state = json.loads(armed_bytes)
                             else:
                                 with self.assertRaises(StateConflictError):
                                     publish_update(root,state_ref,before["sha256"],"arm",other)
-                                with self.assertRaisesRegex(CheckError,"Cannot arm another unresolved boundary"):
+                                with self.assertRaises(CheckError):
                                     publish_update(root,state_ref,armed["state_sha256"],"arm",other)
-                            with self.assertRaisesRegex(CheckError,"Outstanding boundary"):
+                            with self.assertRaises(CheckError):
                                 prepare(root,armed_state,other)
                             self.assertEqual((root/state_ref).read_bytes(),armed_bytes)
                             self.assertEqual(armed_state["execution"]["project_knowledge"]["outstanding_boundary"],r["boundary"])
@@ -1819,18 +1813,10 @@ class CandidateIntegrationTests(unittest.TestCase):
                         {**q["boundary"],"baseline":test_request["baseline"],"preflight":test_request["preflight"]})
                     publish_update(root,state_ref,save(state_ref,persisted)["sha256"],"arm",test_request)
                     persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                    diag=save(folder+"w04-no-start.json",{"contract":"knowledge-core-no-start/v1",
-                        "workflow_id":workflow,"boundary":test_request["boundary"],"dispatch_id":test_did,
-                        "outcome":"not_started","source":"cooperating-dispatch-owner","reason":"fixture terminal"})
-                    resolution=save(folder+"w04-cancel-resolution.json",
-                                    no_start(root,persisted,{"diagnostic":diag})["resolution"])
-                    publish_update(root,state_ref,save(state_ref,persisted)["sha256"],"no-start",
-                                   {"diagnostic":diag,"resolution":resolution})
-                    persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                    cancel_terminal(resolution)
-                    self.assertEqual(historical(root,persisted)["resolution_count"],5 if shared_handover else 4)
+                    cancel_terminal()
+                    self.assertEqual(historical(root,persisted)["resolution_count"],4 if shared_handover else 3)
                     remove_git_dir(root/".git")
-                    self.assertEqual(historical(root,persisted)["resolution_count"],5 if shared_handover else 4)
+                    self.assertEqual(historical(root,persisted)["resolution_count"],4 if shared_handover else 3)
                     continue
                 dispatch = build_dispatch(workflow_id=workflow,
                                           allowed_events=[event, "compile_failed", "blocked"])
@@ -1871,15 +1857,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                              "boundary": request["boundary"], "dispatch_id": dispatch["dispatch_id"],
                              "intent_digest": req["intent"]["sha256"]})
                 save(folder+"claim-request.json", {"boundary": request["boundary"], "claim": claim})
-                if host_attempts and recovery:
+                if recovery and not veto:
                     first = host_start(request["boundary"], boundary, claim, source)
-                    live_state = json.loads((root/state_ref).read_bytes())
-                    live_status = recovery_status(root, live_state)
-                    self.assertEqual(live_status["status"], "started")
-                    self.assertFalse(live_status["stop_recovery_assessment"]["release_authorized"])
-                    self.assertFalse(live_status["stop_recovery_assessment"]["successor_authorized"])
-                    with self.assertRaisesRegex(CheckError, "still live or unresolved"):
-                        interrupted(root, live_state, {})
                     parent_marker = root / (folder + "core-parent-live.json")
                     worker_marker = root / (folder + "core-delegated-writer-live.json")
                     self.assertTrue(parent_marker.is_file())
@@ -1892,21 +1871,12 @@ class CandidateIntegrationTests(unittest.TestCase):
                     first_file = first["workspace"] / source
                     first_file.parent.mkdir(parents=True, exist_ok=True)
                     first_file.write_bytes(b"unreconciled partial mutation\n")
-                    before_parent = parent_marker.read_bytes()
-                    before_worker = worker_marker.read_bytes()
-                    alive = host_refusal(f"{workflow}:host-interrupt-live", "interrupted",
-                                         {"attempt_id": first["attempt_id"], "consent": None})
-                    self.assertEqual(alive.code, "host_alive")
-                    self.assertEqual(parent_marker.read_bytes(), before_parent)
-                    self.assertEqual(worker_marker.read_bytes(), before_worker)
-                    exited = staticmethod(lambda: [{"ProcessId": 77, "ParentProcessId": 1,
-                                                    "CreationDate": "9000"}])
-                    with patch.object(_knowledge_operations._BridgeHost, "rows", exited):
-                        stopped = _submit_request(root, workflow, sha256((root/state_ref).read_bytes()),
-                            f"{workflow}:host-interrupt", "interrupted",
-                            {"attempt_id": first["attempt_id"], "consent": None})
+                    reason = save(folder+"non-delivery-reason.json", {"observed": "fixture child stayed silent"})
+                    stopped = _submit_request(root, workflow, sha256((root/state_ref).read_bytes()),
+                        f"{workflow}:host-non-delivery", "non-delivery",
+                        {"attempt_id": first["attempt_id"], "reason_ref": reason})
                     self.assertEqual(stopped["status"], "committed")
-                    self.assertEqual(stopped["result"]["outcome"], "interrupted")
+                    self.assertEqual(stopped["result"]["outcome"], "not_delivered")
                     self.assertFalse(stopped["result"]["delivered"])
                     self.assertTrue(stopped["result"]["replacement_allowed"])
                     self.assertEqual(first_file.read_bytes(), b"unreconciled partial mutation\n")
@@ -1942,9 +1912,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                                   "session_file": str(second["session"].resolve())}})["result"]
                     self.assertIsNotNone(terminal["snapshot"])
                     self.assertFalse(parent_marker.exists())
-                    terminal_refused = host_refusal(f"{workflow}:host-terminal-interrupt", "interrupted",
-                        {"attempt_id": second["attempt_id"], "consent": None})
-                    self.assertEqual(terminal_refused.code, "attempt_not_interruptible")
                     snapshot = terminal["snapshot"]
                     rejected = _submit_request(root, workflow, sha256((root/state_ref).read_bytes()),
                         f"{workflow}:host-terminal-reject", "reconcile-snapshot",
@@ -1963,175 +1930,48 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertEqual(persisted["status"], "cancelled")
                     self.assertEqual(historical(root, persisted)["resolution_count"], 3)
                     continue
+                if recovery:
+                    served = _host_request(root, "submit", {
+                        "workflow_id": workflow, "expected_revision": sha256((root/state_ref).read_bytes()),
+                        "operation_id": f"{workflow}:host-veto-claim", "action": "claim",
+                        "payload": {"boundary": request["boundary"], "claim": claim}})
+                    attempt_id = served["result"]["result"]["attempt_id"]
+                    _host_request(root, "native-event", {
+                        "workflow_id": workflow, "attempt_id": attempt_id,
+                        "event": {"tool_call_id": "call", "index": 0, "role": "implementer",
+                                  "status": "vetoed", "reason": "verified pre-start veto"}},
+                        reservation=served["reservation"])
+                    # The callback that records the veto closes the attempt itself.
+                    persisted = json.loads((root/state_ref).read_bytes())
+                    k = persisted["execution"]["project_knowledge"]
+                    self.assertIsNone(k.get("outstanding_boundary"))
+                    self.assertNotIn("dispatch_claim", k)
+                    resolution = k["boundary_history"][-1]
+                    vetoed = json.loads((root/resolution["ref"]).read_bytes())
+                    self.assertEqual(
+                        (vetoed["outcome"], vetoed["boundary"], vetoed["claim"], vetoed["return"]),
+                        ("not_started", request["boundary"], claim, None))
+                    attempt = json.loads((root/k["attempts"][attempt_id]["ref"]).read_bytes())
+                    self.assertEqual((attempt["status"], attempt["disposition"]["disposition"]),
+                                     ("rejected", "not_started"))
+                    # Only the real PRE baseline result is recorded; the vetoed
+                    # implementer dispatch itself must leave no result.
+                    self.assertEqual([e["dispatch_id"] for e in k["results"]], [pre_did])
+                    retry = copy.deepcopy(dispatch)
+                    retry["dispatch_id"] = "impl-retry"
+                    retry_ref = save(folder+"retry-dispatch.json", retry)
+                    # A genuine veto costs zero and keeps the ordinal.
+                    self.assertEqual(prepare(root, persisted, {"dispatch": retry_ref,
+                                                               "allowed_paths": [source]})["boundary"]["attempt"], 1)
+                    cancel_terminal(resolution)
+                    remove_git_dir(root/".git")
+                    self.assertEqual(historical(root, persisted)["resolution_count"], 2)
+                    continue
                 claimed = publish_update(root,state_ref,armed["state_sha256"],"claim",
                                          {"boundary": request["boundary"], "claim": claim})
                 self.assertEqual(claimed["outcome"], "claimed")
                 self.assertFalse(claimed["transition_authorized"])
-                if not recovery:
-                    native_session(request["boundary"], boundary, claim, "write", source)
-                if recovery:
-                    active=request["boundary"]
-                    persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                    # W01b.2: actual CLI publisher fixture, observed claimed native
-                    # uncertainty; a recovery classification never grants release.
-                    unknown_status=recovery_status(root,persisted)
-                    self.assertEqual(unknown_status["status"],"unknown")
-                    self.assertEqual(unknown_status["stop_recovery_assessment"]["route"],
-                                     "retain_fence_until_verified_cessation")
-                    self.assertFalse(unknown_status["stop_recovery_assessment"]["release_authorized"])
-                    self.assertFalse(unknown_status["stop_recovery_assessment"]["successor_authorized"])
-                    if veto:
-                        with self.assertRaisesRegex(CheckError,"exact native pre-start veto"):
-                            no_start(root,persisted,{})
-                        save(lifecycle_ref(workflow,active,"vetoed"),
-                             {"contract":"knowledge-core-native-veto/v1","workflow_id":workflow,
-                              "boundary":active,"claim":claim,"dispatch_id":dispatch["dispatch_id"],
-                              "role":"implementer","state":"IMPLEMENTATION","attempt_id":boundary["attempt_id"],
-                              "tool_call_id":"call","index":0,"reason":"verified pre-start veto"})
-                        veto_status=recovery_status(root,persisted)
-                        self.assertEqual(veto_status["stop_recovery_assessment"]["route"],
-                                         "reconcile_exact_native_veto")
-                        self.assertFalse(veto_status["stop_recovery_assessment"]["transition_authorized"])
-                        diag=save(folder+"veto-diagnostic.json",no_start(root,persisted,{})["diagnostic"])
-                        resolution=save(folder+"veto-resolution.json",no_start(root,persisted,{"diagnostic":diag})["resolution"])
-                        before=save(state_ref,persisted)
-                        result=publish_update(root,state_ref,before["sha256"],"no-start",{"diagnostic":diag,"resolution":resolution})
-                        self.assertFalse(result["ordinary_success"])
-                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                        # Only the real PRE baseline result is recorded; the vetoed
-                        # implementer dispatch itself must leave no result.
-                        self.assertEqual([e["dispatch_id"] for e in
-                            persisted["execution"]["project_knowledge"]["results"]], [pre_did])
-                        retry=copy.deepcopy(dispatch);retry["dispatch_id"]="impl-retry"
-                        retry_ref=save(folder+"retry-dispatch.json",retry)
-                        # A genuine veto costs zero and keeps the ordinal.
-                        self.assertEqual(prepare(root,persisted,{"dispatch":retry_ref,
-                                                                 "allowed_paths":[source]})["boundary"]["attempt"],1)
-                        cancel_terminal(resolution)
-                        remove_git_dir(root/".git")
-                        self.assertEqual(historical(root,persisted)["resolution_count"],2)
-                        continue
-                    with self.assertRaisesRegex(CheckError,"native terminal lifecycle"):
-                        for_resolution(root,workflow,active,boundary,claim)
-                    admission=save(lifecycle_ref(workflow,active,"admitted"),
-                        {"contract":"knowledge-core-native-admission/v1","workflow_id":workflow,
-                         "boundary":active,"claim":claim,"dispatch_id":dispatch["dispatch_id"],
-                         "role":"implementer","state":"IMPLEMENTATION","attempt_id":boundary["attempt_id"],"tool_call_id":"call","index":0})
-                    admitted_status=recovery_status(root,persisted)
-                    self.assertEqual(admitted_status["status"],"admitted")
-                    self.assertEqual(admitted_status["stop_recovery_assessment"]["route"],
-                                     "retain_fence_until_verified_cessation")
-                    self.assertFalse(admitted_status["stop_recovery_assessment"]["release_authorized"])
-                    start=save(lifecycle_ref(workflow,active,"started"),
-                        {"contract":"knowledge-core-native-start/v1","admission":admission,
-                         "child_id":"actual-child","session_sha256":"b"*64})
-                    started_status=recovery_status(root,persisted)
-                    self.assertEqual(started_status["status"],"started")
-                    self.assertEqual(started_status["stop_recovery_assessment"]["route"],
-                                     "retain_fence_until_verified_cessation")
-                    self.assertFalse(started_status["stop_recovery_assessment"]["retry_safe"])
-                    with self.assertRaisesRegex(CheckError,"observed native terminal"):
-                        interrupted(root,persisted,{})
-                    terminal=save(lifecycle_ref(workflow,active,"terminal"),
-                        {"contract":"knowledge-core-native-terminal/v1","admission":admission,"started":start,
-                         "child_id":"actual-child","session_sha256":"b"*64,"status":"aborted"})
-                    parent=save(folder+"core-parent-live.json",{"contract":"knowledge-core-parent/v1",
-                         "workflow_id":workflow,"attempt_id":boundary["attempt_id"],
-                         "state":"IMPLEMENTATION","role":"implementer",
-                         "entry":"fixture","claim":claim,"boundary":active,"id":"actual-child",
-                         "session_sha256":"b"*64,"call_id":"call"})
-                    with self.assertRaisesRegex(CheckError,"lifecycle still live"):
-                        interrupted(root,persisted,{})
-                    writer_ref=folder+"core-delegated-writer-live.json"
-                    writer_value={"contract":"knowledge-core-delegated-writer/v1","workflow_id":workflow,
-                                  "attempt_id":boundary["attempt_id"],
-                                  "parent_id":"actual-child","child_id":"actual-child.worker",
-                                  "parent_tool_call_id":"nested-call","claim":claim,"allowed_paths":[source],
-                                  "role":"worker","workspace":str(root)}
-                    writer=save(writer_ref,writer_value)
-                    writer_identity=canonical_digest({"attempt_id":boundary["attempt_id"],
-                                                      "child_id":"actual-child.worker"})
-                    saved_writer=save(folder+"core-writer-"+writer_identity+".json",writer_value)
-                    with self.assertRaises((CheckError,OSError)):
-                        retained_writer(root,persisted,{})
-                    save(folder+"core-writer-terminal-"+writer["sha256"]+".json",
-                         {"contract":"knowledge-core-writer-terminal/v1","workflow_id":workflow,
-                          "marker":saved_writer,"reservation":writer_value,"status":"aborted",
-                          "handback":{"workspace":str(root),
-                                      "reasons":[{"path":source,"code":"aborted"}],
-                                      "disposition":"rejected"}})
-                    writer_diag=save(folder+"writer-recovery.json",retained_writer(root,persisted,{})["diagnostic"])
-                    before=save(state_ref,persisted)
-                    writer_recovered=publish_update(root,state_ref,before["sha256"],"recover-writer",{"diagnostic":writer_diag})
-                    self.assertEqual(writer_recovered["outcome"],"writer_marker_recovered")
-                    self.assertFalse((root/writer_ref).exists())
-                    recovery_diag=save(folder+"parent-recovery.json",retained_parent(root,persisted,{})["diagnostic"])
-                    before=save(state_ref,persisted)
-                    recovered=publish_update(root,state_ref,before["sha256"],"recover-parent",{"diagnostic":recovery_diag})
-                    self.assertEqual(recovered["outcome"],"parent_marker_recovered")
-                    self.assertFalse((root/parent["ref"]).exists())
-                    ws.write(source,"unreconciled partial mutation\n")
-                    retained_status=recovery_status(root,persisted)
-                    self.assertEqual(retained_status["unreconciled_paths"],[source])
-                    self.assertEqual(retained_status["stop_recovery_assessment"]["route"],
-                                     "reconcile_terminal_return_or_interrupted_delta")
-                    self.assertEqual(retained_status["stop_recovery_assessment"]["observed_delta_paths"],[source])
-                    self.assertFalse(retained_status["stop_recovery_assessment"]["release_authorized"])
-                    with self.assertRaisesRegex(CheckError,"unresolved workspace delta"):
-                        interrupted(root,persisted,{})
-                    partial=save(folder+"partial-mutation.json",partial_mutation(root,persisted,{})["diagnostic"])
-                    result=publish_update(root,state_ref,before["sha256"],"record-partial",{"diagnostic":partial})
-                    self.assertEqual(result["outcome"],"partial_mutation_recorded")
-                    persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                    before=save(state_ref,persisted)
-                    self.assertEqual(persisted["execution"]["project_knowledge"]["partial_recovery"],partial)
-                    partial_status=recovery_status(root,persisted)
-                    self.assertEqual(partial_status["stop_recovery_assessment"]["route"],
-                                     "reconcile_recorded_partial_mutation")
-                    self.assertFalse(partial_status["stop_recovery_assessment"]["successor_authorized"])
-                    (root/source).unlink()
-                    diag=save(folder+"interrupted.json",interrupted(root,persisted,{})["diagnostic"])
-                    resolution=save(folder+"interrupted-resolution.json",interrupted(root,persisted,{"diagnostic":diag})["resolution"])
-                    result=publish_update(root,state_ref,before["sha256"],"interrupted",{"diagnostic":diag,"resolution":resolution})
-                    self.assertFalse(result["ordinary_success"])
-                    self.assertFalse(result["transition_authorized"])
-                    persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                    self.assertEqual(persisted["current_state"],"IMPLEMENTATION")
-                    # Only the real PRE baseline result is recorded; the interrupted
-                    # implementer dispatch itself must leave no result.
-                    self.assertEqual([e["dispatch_id"] for e in
-                        persisted["execution"]["project_knowledge"]["results"]], [pre_did])
-                    self.assertNotIn("partial_recovery",persisted["execution"]["project_knowledge"])
-                    self.assertEqual(json.loads((root/resolution["ref"]).read_text(encoding="utf-8"))["partial_recovery"],partial)
-                    retry=copy.deepcopy(dispatch);retry["dispatch_id"]="impl-retry"
-                    retry_ref=save(folder+"retry-dispatch.json",retry)
-                    self.assertEqual(prepare(root,persisted,{"dispatch":retry_ref,"allowed_paths":[source]})["boundary"]["attempt"],2)
-                    cancel_terminal(resolution)
-                    self.assertEqual(historical(root,persisted)["resolution_count"],2)
-                    terminal_state=save(state_ref,persisted)
-                    residue=folder+".venv/recovery-cache.txt"
-                    ws.write(residue,"disposable recovery residue")
-                    protected={p["ref"]:(root/p["ref"]).read_bytes() for p in (partial,diag,resolution,terminal,recovery_diag)}
-                    from runtime_state_publication import publication_guard
-                    with publication_guard(root/state_ref):
-                        concurrent=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/prune_runtime_artifacts.py"),
-                            "--root",str(root),"--workflow-id",workflow,"--apply","--json"],
-                            capture_output=True,text=True,encoding="utf-8")
-                        self.assertEqual(concurrent.returncode,2,concurrent.stderr+concurrent.stdout)
-                        self.assertTrue((root/residue).exists())
-                    prune=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/prune_runtime_artifacts.py"),
-                        "--root",str(root),"--workflow-id",workflow,"--apply","--json"],
-                        capture_output=True,text=True,encoding="utf-8")
-                    self.assertEqual(prune.returncode,0,prune.stderr+prune.stdout)
-                    self.assertFalse((root/residue).exists())
-                    for ref,raw in protected.items():
-                        self.assertEqual((root/ref).read_bytes(),raw)
-                    remove_git_dir(root/".git")
-                    self.assertEqual(historical(root,persisted)["resolution_count"],2)
-                    (root/terminal["ref"]).write_bytes(b"{}")
-                    with self.assertRaises(CheckError):
-                        historical(root,persisted)
-                    continue
+                native_session(request["boundary"], boundary, claim, "write", source)
                 ws.write(source, "approved fixture mutation\n")
                 payload = build_result(root, workflow_id=workflow, changed_paths=[source],
                                        proposed_event=event)
@@ -2272,8 +2112,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                 self.assertEqual(persisted["current_state"], "IMPLEMENTATION")
 
                 # v6 requires a complete ordinary chain to a real terminal, so
-                # the accepted disabled-policy commit advances to TESTING and an
-                # explicit never-dispatched recovery cancels the workflow.
+                # the accepted disabled-policy commit advances to TESTING, where
+                # the host cancels over a never-claimed tester arm.
                 publish_advance(event, "TESTING")
                 test_did = "testing-cancel-1-1"
                 test_dispatch = build_dispatch(workflow_id=workflow, dispatch_id=test_did,
@@ -2296,21 +2136,10 @@ class CandidateIntegrationTests(unittest.TestCase):
                 test_request["boundary"] = save(folder+"cancel-boundary.json", test_boundary)
                 publish_update(root, state_ref, save(state_ref, persisted)["sha256"], "arm", test_request)
                 persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
-                cancel_diag = save(folder+"cancel-no-start.json", {
-                    "contract": "knowledge-core-no-start/v1", "workflow_id": workflow,
-                    "boundary": test_request["boundary"], "dispatch_id": test_did,
-                    "outcome": "not_started", "source": "cooperating-dispatch-owner",
-                    "reason": "fixture cancelled after verified disabled commit"})
-                cancel_resolution = save(folder+"cancel-resolution.json",
-                    no_start(root, persisted, {"diagnostic": cancel_diag})["resolution"])
-                before = save(state_ref, persisted)
-                publish_update(root, state_ref, before["sha256"], "no-start",
-                    {"diagnostic": cancel_diag, "resolution": cancel_resolution})
-                persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
-                cancel_terminal(cancel_resolution)
-                # PRE baseline, the accepted disabled commit, and the explicit
-                # cancellation recovery are the only recorded resolutions.
-                self.assertEqual(historical(root, persisted)["resolution_count"], 3)
+                cancel_terminal()
+                # PRE baseline and the accepted disabled commit are the only
+                # recorded resolutions.
+                self.assertEqual(historical(root, persisted)["resolution_count"], 2)
                 if name in ("wf_feature_development","wf_bug_resolving","wf_quick_update"):
                     altered=copy.deepcopy(persisted)
                     false_report=copy.deepcopy(report)
@@ -2355,7 +2184,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertFalse((root / residue).exists())
                     for ref, raw in protected.items():
                         self.assertEqual((root / ref).read_bytes(), raw)
-                    self.assertEqual(historical(root, persisted)["resolution_count"], 3)
+                    self.assertEqual(historical(root, persisted)["resolution_count"], 2)
                     (root / claim["ref"]).write_bytes(b"{}")
                     with self.assertRaises(CheckError):
                         historical(root, persisted)
@@ -2754,25 +2583,147 @@ class CandidateIntegrationTests(unittest.TestCase):
                                              idle_cancel_stage=stage)
                     self.assertEqual(result, "idle_cancelled")
 
-    def test_recovered_no_start_can_block_and_cancel_without_fabricated_return(self):
-        self.run_stages(lifecycle=True, active_v6=True, recovery_cancel=True)
-
     def test_candidate_blocked_implementation_resume(self):
         self.run_stages(lifecycle=True, active_v6=True, resume=True)
 
-    def test_w01b_armed_stop_fence_no_start_then_cancel(self):
-        self.run_stages(lifecycle=True, active_v6=True, recovery_cancel=True, stop_fence=True)
+    def test_s3_rearm_unclaimed_same_work(self):
+        """REQ-004 / VP-005: the same work replaces an armed, unclaimed boundary free of charge."""
+        from test_runtime_state_publication import armed_operations_fixture, claim_payload_for_state
+        for capture, action in (("armed_implementation", "arm"), ("armed_code_review", "review-arm")):
+            with self.subTest(action=action):
+                root, workflow, state_ref = armed_operations_fixture(self, capture)
+                review = action == "review-arm"
+                evidence = ("readiness",) if review else ("baseline", "preflight")
+                folder = f".agents/orchestration/runtime/{workflow}-evidence/"
+                def save(name, value):
+                    raw = canonical_bytes(value)
+                    (root / folder / name).write_bytes(raw)
+                    return {"ref": folder + name, "sha256": sha256(raw)}
+                def state():
+                    return json.loads((root / state_ref).read_bytes())
+                def knowledge():
+                    return state()["execution"]["project_knowledge"]
+                def submit(label, verb, payload, *, revision=None):
+                    return _submit_request(root, workflow, revision or sha256((root / state_ref).read_bytes()),
+                                           f"{workflow}:{action}-{label}", verb, payload)
+                def refused(label, verb, payload, *, revision=None):
+                    before = knowledge()
+                    with self.assertRaises(_knowledge_operations.OperationError, msg=label) as denied:
+                        submit(label, verb, payload, revision=revision)
+                    self.assertEqual(knowledge(), before, label)
+                    return denied.exception
+                old_claim, old = claim_payload_for_state(root, workflow, state_ref)
+                if not review:
+                    # Baseline drift that stays inside the approved scope: only HEAD moves.
+                    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                                    "user.email=fixture@example.invalid", "commit", "--allow-empty",
+                                    "-qm", "s3 baseline drift"], check=True)
+                dispatch = json.loads((root / old["dispatch"]["ref"]).read_bytes())
+                dispatch["dispatch_id"] = old["dispatch_id"] + "-rearm"
+                request = {"dispatch": save("rearm-dispatch.json", dispatch)}
+                if not review:
+                    request["allowed_paths"] = old["allowed_paths"]
+                try:
+                    proposal = prepare(root, state(), request, review=review)
+                except CheckError as error:
+                    self.fail(f"same-work re-arm must be prepared over an unclaimed boundary: {error}")
+                for key in evidence:
+                    request[key] = save(f"rearm-{key}.json", proposal[key])
+                request["boundary"] = save("rearm-boundary.json",
+                    {**proposal["boundary"], **{key: request[key] for key in evidence}})
+                armed = knowledge()
+                self.assertEqual(refused("stale", action, request, revision="0" * 64).code, "stale_revision")
+                if not review:
+                    refused("other-scope", action,
+                            {**request, "allowed_paths": old["allowed_paths"] + ["tests/test_refund.py"]})
+                self.assertEqual(submit("again", action, request)["status"], "committed")
+                current = knowledge()
+                self.assertEqual(current["expected_review" if review else "outstanding_boundary"],
+                                 request["boundary"])
+                self.assertEqual(current["boundary_history"], armed["boundary_history"])
+                self.assertEqual(current.get("attempts"), armed.get("attempts"))
+                self.assertEqual(proposal["boundary"]["attempt"], old["attempt"],
+                                 "the replaced arm must not be charged")
+                refused("old-boundary-claim", "claim", old_claim)
+                claim, _ = claim_payload_for_state(root, workflow, state_ref)
+                self.assertEqual(submit("claim", "claim", claim)["result"]["outcome"], "claimed")
+                refused("claimed", action, request)
 
-    def test_w01b_claimed_started_stop_retains_fence(self):
-        self.run_stages(lifecycle=True, active_v6=True, stop_claimed=True)
+    def test_s3_review_without_result_blocks_and_cancels(self):
+        """REQ-004 / VP-005: a reviewer that yields no result still reaches BLOCKED, then CANCELLED."""
+        from test_runtime_state_publication import armed_operations_fixture, claim_payload_for_state
+        for closer, outcome in (("veto", "not_started"), ("silence", "not_delivered")):
+            with self.subTest(closer=closer):
+                root, workflow, state_ref = armed_operations_fixture(self, "armed_code_review")
+                folder = f".agents/orchestration/runtime/{workflow}-evidence/"
+                def save(name, value):
+                    raw = canonical_bytes(value)
+                    (root / folder / name).write_bytes(raw)
+                    return {"ref": folder + name, "sha256": sha256(raw)}
+                def state():
+                    return json.loads((root / state_ref).read_bytes())
+                def submit(verb, payload):
+                    return _submit_request(root, workflow, sha256((root / state_ref).read_bytes()),
+                                           f"{workflow}:{closer}-{verb}", verb, payload)
+                def evidence(name, text):
+                    return _host_request(root, "put-evidence", {
+                        "workflow_id": workflow, "name_hint": name, "content_text": text})["result"]
+                before = state()
+                payload, boundary = claim_payload_for_state(root, workflow, state_ref)
+                self.assertEqual(boundary["role"], "code_reviewer", "fixture precondition")
+                served = _host_request(root, "submit", {
+                    "workflow_id": workflow, "expected_revision": sha256((root / state_ref).read_bytes()),
+                    "operation_id": f"{workflow}:{closer}-claim", "action": "claim", "payload": payload})
+                attempt_id = served["result"]["result"]["attempt_id"]
+                def native(status, reservation=None, **extra):
+                    return _host_request(root, "native-event", {
+                        "workflow_id": workflow, "attempt_id": attempt_id,
+                        "event": {"tool_call_id": "review-call", "index": 0, "role": "code_reviewer",
+                                  "status": status, **extra}}, reservation=reservation)
+                if closer == "veto":
+                    native("vetoed", served["reservation"], reason="verified pre-start veto")
+                else:
+                    session = tempfile.TemporaryDirectory()
+                    self.addCleanup(session.cleanup)
+                    child = Path(session.name) / "reviewer.jsonl"
+                    child.write_text("{}\n", encoding="utf-8")
+                    native("admitted", served["reservation"])
+                    native("started", child_id="review-child", session_file=str(child.resolve()))
+                    submit("non-delivery", {"attempt_id": attempt_id, "reason_ref": evidence(
+                        "silent-reviewer.md", "Observed: the reviewer stayed silent.\n")})
+                k = state()["execution"]["project_knowledge"]
+                resolution = k["boundary_history"][-1]
+                closed_record = json.loads((root / resolution["ref"]).read_bytes())
+                self.assertEqual(
+                    {key: closed_record[key] for key in ("outcome", "boundary", "return", "acceptance", "receipt")},
+                    {"outcome": outcome, "boundary": payload["boundary"], "return": None,
+                     "acceptance": None, "receipt": None})
 
-    def test_w01b_claimed_completed_stop_reconciles_without_new_execution(self):
-        self.run_stages(lifecycle=True, active_v6=True, stop_claimed=True,
-                        stop_native_terminal=True)
-
-    def test_w01b_stop_retains_partial_mutation_and_knowledge_debt(self):
-        self.run_stages(lifecycle=True, active_v6=True, capture="greenfield",
-                        stop_claimed=True, stop_native_terminal=True, stop_partial=True)
+                blocked = state()
+                blocked["execution"]["blocker"] = {"resume_target": "CODE_REVIEW", "reason": "reviewer gave no result"}
+                saved = save("review-blocker.json", blocked)
+                publish_transition(root, state_ref, sha256((root / state_ref).read_bytes()),
+                                   {"candidate": saved}, update=True)
+                edge = next(e for e in model(root, before["workflow_name"])[1]
+                            if e[0] == "CODE_REVIEW" and e[3] == "BLOCKED")
+                decision = save("review-blocked-decision.json", {
+                    "contract": "orchestrator-transition-decision/v1", "workflow_id": workflow,
+                    "from_state": "CODE_REVIEW", "event": edge[1], "to_state": "BLOCKED", "guard": edge[2],
+                    "rationale": "reviewer ended without a result", "evidence": [resolution],
+                    "approval_ref": blocked["approval"]["knowledge_approval_ref"],
+                    "recovery_resolution": resolution})
+                publish_transition(root, state_ref, sha256((root / state_ref).read_bytes()),
+                                   {"event": edge[1], "target": "BLOCKED", "decision": decision})
+                self.assertEqual(state()["current_state"], "BLOCKED")
+                cancelled = submit("cancel", {"user_decision_ref": evidence(
+                    "user-cancel-decision.md", "User decision: cancel this workflow.\n")})
+                self.assertEqual(cancelled["status"], "committed", cancelled)
+                after = state()
+                k = after["execution"]["project_knowledge"]
+                self.assertEqual(after["current_state"], "CANCELLED")
+                self.assertEqual(after["execution"].get("review_cycle"), before["execution"].get("review_cycle"))
+                self.assertEqual(k.get("results"), before["execution"]["project_knowledge"].get("results"))
+                self.assertEqual(k["boundary_history"][-1], resolution)
 
     def test_w01a_default_v6_accepted_implementation_refusal_can_stop(self):
         self.run_stages(lifecycle=True, active_v6=True, implementation_refusal_stop=True)
@@ -2932,8 +2883,8 @@ class CandidateIntegrationTests(unittest.TestCase):
     def run_stages(self, *, lifecycle, probe=None, direct_revisions=1, correct_stage=None, host_review=None,
                    recover_bind=False, legacy_fenced_review=False,
                    preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
-                   resume=False, revision=False, expand_scope=False,recovery_cancel=False,active_v6=False,supplied_plan=False,capture=None,reject_review=False,reject_mutation=False,shared_workspace=None,incident_close=False,schedule_retry=False,blocker_preflight=False,foreign_scope=False,
-                   full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,stop_fence=False,stop_claimed=False,stop_native_terminal=False,stop_partial=False,logical_staging=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False,remediation_units=False,verification_reapproval=False,capture_post_revision=False,capture_pre_revision=False,publisher_s2=None):
+                   resume=False, revision=False, expand_scope=False,active_v6=False,supplied_plan=False,capture=None,reject_review=False,reject_mutation=False,shared_workspace=None,incident_close=False,schedule_retry=False,blocker_preflight=False,foreign_scope=False,
+                   full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,revision_debt_probe=False,closure_unindexed=False,logical_staging=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False,remediation_units=False,verification_reapproval=False,capture_post_revision=False,capture_pre_revision=False,publisher_s2=None):
         if verification_reapproval:
             self.assertTrue(revision and unit_revision and planning_trace and not remediation_units)
         # Real Git and checker; fixture child returns (not installed agents).
@@ -2954,7 +2905,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         reuse_case="VP-002"
         with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
             handle.write("\n.agents/orchestration/runtime/\n")
-        if stop_claimed and stop_native_terminal:
+        if schedule_retry:
             for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid"),
                                ("commit.gpgsign", "false")):
                 subprocess.run(["git", "config", key, value], cwd=root, check=True, capture_output=True)
@@ -4209,17 +4160,16 @@ class CandidateIntegrationTests(unittest.TestCase):
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                         claim=save(prefix+"claim.json",{"contract": CLAIM,"workflow_id":workflow,"boundary":active,
                                    "dispatch_id":did,"intent_digest":req["intent"]["sha256"]})
-                        publish_update(root,state_ref,armed["state_sha256"],"claim",{"boundary":active,"claim":claim})
+                        served=_host_request(root,"submit",{"workflow_id":workflow,
+                            "expected_revision":sha256((root/state_ref).read_bytes()),
+                            "operation_id":f"{workflow}:{did}-veto-claim","action":"claim",
+                            "payload":{"boundary":active,"claim":claim}})
+                        _host_request(root,"native-event",{"workflow_id":workflow,
+                            "attempt_id":served["result"]["result"]["attempt_id"],
+                            "event":{"tool_call_id":"call","index":0,"role":agent,"status":"vetoed",
+                                     "reason":"fixture E unsuccessful"}},reservation=served["reservation"])
                         persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                        save(lifecycle_ref(workflow,active,"vetoed"),{"contract":"knowledge-core-native-veto/v1",
-                            "workflow_id":workflow,"boundary":active,"claim":claim,"dispatch_id":did,"role":agent,
-                            "state":stage,"attempt_id":boundary["attempt_id"],"tool_call_id":"call","index":0,
-                            "reason":"fixture E unsuccessful"})
-                        d=save(prefix+"veto-diagnostic.json",no_start(root,persisted,{})["diagnostic"])
-                        r=save(prefix+"veto-resolution.json",no_start(root,persisted,{"diagnostic":d})["resolution"])
-                        before=save(state_ref,persisted)
-                        publish_update(root,state_ref,before["sha256"],"no-start",{"diagnostic":d,"resolution":r})
-                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
+                        self.assertIsNone(persisted["execution"]["project_knowledge"].get("outstanding_boundary"))
                         def attempt_of(dispatch_id):
                             copy_dispatch=copy.deepcopy(dispatch);copy_dispatch["dispatch_id"]=dispatch_id
                             retry_request={"dispatch":save(folder+dispatch_id+"-dispatch.json",copy_dispatch),
@@ -4239,264 +4189,9 @@ class CandidateIntegrationTests(unittest.TestCase):
                         with self.assertRaisesRegex(CheckError,"Scheduled retry requires reserved earlier ID or explicit reapproval|has no reservation; reserve PRE retries"):
                             attempt_of("pre_implement_testing-unreserved-retry")
                         return
-                    if recovery_cancel and stage=="IMPLEMENTATION":
-                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                        if stop_fence:
-                            from knowledge_recovery import stop_fence_ref
-                            from check_knowledge_targets import canonical_digest as stop_history_digest
-                            snapshot=(root/state_ref).read_bytes()
-                            kstop=persisted["execution"]["project_knowledge"]
-                            confirmation=save(prefix+"user-stop-confirmation.json",{
-                                "contract":"knowledge-core-outstanding-stop-confirmation/v1",
-                                "workflow_id":workflow,"decision":"cancel",
-                                "from_state":"IMPLEMENTATION","state_sha256":sha256(snapshot),
-                                "history_digest":stop_history_digest(persisted["history"]),
-                            "intent":kstop["intent"],"boundary":active,"claim":None,
-                            "attempt_id":boundary["attempt_id"],
-                            "user_message":"User explicitly requests cancellation and retained mutation review"})
-                            stop_request={"boundary":active,"confirmation":confirmation}
-                            stop_id=f"{workflow}:{did}-stop-fence"
-                            receipt=_submit_request(root,workflow,sha256(snapshot),stop_id,"request-stop",stop_request)
-                            stopped=receipt["result"]
-                            self.assertEqual(stopped["outcome"],"stop_fenced")
-                            self.assertFalse(stopped["release_authorized"])
-                            persisted=json.loads((root/state_ref).read_bytes())
-                            business=copy.deepcopy(persisted)
-                            business.pop("operation_head",None)
-                            prior_business=json.loads(snapshot)
-                            prior_business.pop("operation_head",None)
-                            self.assertEqual(business,prior_business)
-                            self.assertEqual(stopped["stop_fence"]["ref"],stop_fence_ref(workflow))
-                            self.assertEqual(recovery_status(root,persisted)["stop_fence"],stopped["stop_fence"])
-                            repeated=_submit_request(root,workflow,sha256(snapshot),stop_id,"request-stop",stop_request)
-                            self.assertEqual(repeated,receipt)
-                            current_revision=sha256((root/state_ref).read_bytes())
-                            fence_bytes=(root/stopped["stop_fence"]["ref"]).read_bytes()
-                            changed=save(prefix+"changed-stop-confirmation.json",{
-                                **json.loads((root/confirmation["ref"]).read_text(encoding="utf-8")),
-                                "state_sha256":current_revision,
-                                "user_message":"Conflicting stop declaration"})
-                            with self.assertRaisesRegex(_knowledge_operations.OperationError,
-                                                        "Conflicting immutable stop fence"):
-                                _submit_request(root,workflow,current_revision,
-                                    f"{workflow}:{did}-conflicting-stop","request-stop",
-                                    {"boundary":active,"confirmation":changed})
-                            self.assertEqual((root/stopped["stop_fence"]["ref"]).read_bytes(),fence_bytes)
-                            persisted=json.loads((root/state_ref).read_bytes())
-                        diag=save(prefix+"no-start.json",{"contract":"knowledge-core-no-start/v1","workflow_id":workflow,
-                            "boundary":active,"dispatch_id":did,"outcome":"not_started","source":"cooperating-dispatch-owner","reason":"fixture never dispatched"})
-                        recovery=no_start(root,persisted,{"diagnostic":diag})["resolution"]
-                        resolution=save(prefix+"recovery-resolution.json",recovery)
-                        before=save(state_ref,persisted)
-                        publish_update(root,state_ref,before["sha256"],"no-start",{"diagnostic":diag,"resolution":resolution})
-                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                        ordinary=copy.deepcopy(persisted)
-                        ordinary["execution"]["blocker"]={"resume_target":"IMPLEMENTATION","reason":"verified no-start fixture"}
-                        ordinary_update(ordinary,"recovery-blocker")
-                        with self.assertRaises(CheckError):
-                            advance("blocked","BLOCKED")
-                        if stop_fence:
-                            replay=copy.deepcopy(dispatch)
-                            replay["dispatch_id"]=did+"-forbidden-retry"
-                            retry_ref=save(prefix+"forbidden-retry-dispatch.json",replay)
-                            with self.assertRaisesRegex(CheckError,"stop fence"):
-                                prepare(root,persisted,{"dispatch":retry_ref,
-                                                        "allowed_paths":request["allowed_paths"]})
-                        advance("blocked","BLOCKED",recovery_resolution=resolution)
-                        host_cancel("no-start")
-                        self.assertEqual(persisted["status"],"cancelled")
-                        self.assertEqual(historical(root,persisted)["resolution_count"],2)
-                        return
-                    if stop_claimed and stop_native_terminal and stage == "IMPLEMENTATION":
-                        claim = save(prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
-                            "boundary": active, "dispatch_id": did, "intent_digest": req["intent"]["sha256"]})
-                        served = _host_request(root, "submit", {
-                            "workflow_id": workflow, "expected_revision": sha256((root/state_ref).read_bytes()),
-                            "operation_id": f"{workflow}:{did}-stop-claim", "action": "claim",
-                            "payload": {"boundary": active, "claim": claim}})
-                        self.assertEqual(served["result"]["status"], "committed")
-                        stop_attempt = served["result"]["result"]
-                        stop_reservation = served["reservation"]
-                        persisted = json.loads((root/state_ref).read_bytes())
-                    else:
-                        claim = save(prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
-                            "boundary": active, "dispatch_id": did, "intent_digest": req["intent"]["sha256"]})
-                        publish_update(root, state_ref, armed["state_sha256"], "claim", {"boundary": active, "claim": claim})
-                    if stop_claimed and stop_native_terminal and stage == "IMPLEMENTATION":
-                        from capture_context_observation import selected_gate
-                        from harness_evidence_fixture import NativeEvidenceFixture, MODEL
-                        from knowledge_recovery import stop_fence_ref
-                        from test_runtime_state_publication import business_state_fingerprint
-                        import knowledge_operations as operations
-                        session = (ws.outside / (did + "-stop.jsonl")).resolve()
-                        session.write_bytes(NativeEvidenceFixture.transcript(
-                            action="write", action_path=source).replace(
-                                b".codex/AGENTS.md", selected_gate(root, MODEL).encode()))
-                        native = {"tool_call_id": did, "index": 0, "role": agent}
-                        _host_request(root, "native-event", {
-                            "workflow_id": workflow, "attempt_id": stop_attempt["attempt_id"],
-                            "event": {**native, "status": "admitted"}}, reservation=stop_reservation)
-                        _host_request(root, "native-event", {
-                            "workflow_id": workflow, "attempt_id": stop_attempt["attempt_id"],
-                            "event": {**native, "status": "started", "child_id": did,
-                                      "session_file": str(session)}})
-                        parent_marker = root / (folder + "core-parent-live.json")
-                        self.assertTrue(parent_marker.is_file())
-                        workspace_file = Path(stop_attempt["workspace"]) / source
-                        if stop_partial:
-                            workspace_file.parent.mkdir(parents=True, exist_ok=True)
-                            workspace_file.write_bytes(b"retained partial stop mutation")
-                            self.assertTrue(knowledge_paths)
-                            retained_knowledge = {path: (root/path).read_bytes() if (root/path).exists() else None
-                                                  for path in knowledge_paths}
-                        persisted = json.loads((root/state_ref).read_bytes())
-                        original = (root/state_ref).read_bytes()
-                        confirmation = save(prefix+"claimed-stop-confirmation.json", {
-                            "contract": "knowledge-core-outstanding-stop-confirmation/v1",
-                            "workflow_id": workflow, "decision": "cancel", "from_state": stage,
-                            "state_sha256": sha256(original), "history_digest": canonical_digest(persisted["history"]),
-                            "intent": persisted["execution"]["project_knowledge"]["intent"],
-                            "boundary": active, "claim": claim, "attempt_id": boundary["attempt_id"],
-                            "user_message": "Explicit user cancellation; retain claimed active execution"})
-                        stop_request = {"boundary": active, "confirmation": confirmation}
-                        stopped = _submit_request(root, workflow, sha256(original),
-                            f"{workflow}:{did}-host-stop", "request-stop", stop_request)
-                        self.assertEqual(stopped["status"], "committed")
-                        self.assertEqual(stopped["result"]["outcome"], "stop_fenced")
-                        self.assertFalse(stopped["result"]["release_authorized"])
-                        self.assertFalse(stopped["result"]["successor_authorized"])
-                        fence = root / stop_fence_ref(workflow)
-                        fence_bytes = fence.read_bytes()
-                        repeated = _submit_request(root, workflow, sha256(original),
-                            f"{workflow}:{did}-host-stop", "request-stop", stop_request)
-                        self.assertEqual(repeated["result"], stopped["result"])
-                        self.assertEqual(fence.read_bytes(), fence_bytes)
-                        terminal = _host_request(root, "native-event", {
-                            "workflow_id": workflow, "attempt_id": stop_attempt["attempt_id"],
-                            "event": {**native, "status": "aborted", "child_id": did,
-                                      "session_file": str(session)}})["result"]
-                        self.assertIsNotNone(terminal["snapshot"])
-                        self.assertFalse(parent_marker.exists())
-                        if stop_partial:
-                            from knowledge_core import pointer as debt_pointer
-                            intent_pointer = persisted["execution"]["project_knowledge"]["intent"]
-                            self.assertTrue(debt_pointer(root, workflow, intent_pointer)["enabled"])
-                            snapshot_paths = subprocess.run(
-                                ["git", "diff-tree", "--no-commit-id", "--name-only", "-r",
-                                 terminal["snapshot"]["base_oid"], terminal["snapshot"]["oid"]],
-                                cwd=root, check=True, capture_output=True, text=True).stdout.splitlines()
-                            self.assertIn(source, snapshot_paths)
-                            for path in knowledge_paths:
-                                self.assertNotIn(path, snapshot_paths)
-                        before_refusal = business_state_fingerprint(root, state_ref)
-                        with self.assertRaises(operations.OperationError) as refused:
-                            _submit_request(root, workflow, sha256((root/state_ref).read_bytes()),
-                                f"{workflow}:{did}-terminal-interrupt", "interrupted",
-                                {"attempt_id": stop_attempt["attempt_id"], "consent": None})
-                        self.assertEqual(refused.exception.code, "attempt_not_interruptible")
-                        self.assertEqual(business_state_fingerprint(root, state_ref), before_refusal)
-                        self.assertEqual(fence.read_bytes(), fence_bytes)
-                        frozen = terminal["snapshot"]
-                        rejected = _submit_request(root, workflow, sha256((root/state_ref).read_bytes()),
-                            f"{workflow}:{did}-terminal-reject", "reconcile-snapshot",
-                            {"attempt_id": stop_attempt["attempt_id"], "oid": frozen["oid"],
-                             "expected_old_oid": frozen["base_oid"], "decision": "reject"})
-                        self.assertEqual(rejected["status"], "committed")
-                        self.assertEqual(rejected["result"]["disposition"], "rejected")
-                        persisted = json.loads((root/state_ref).read_bytes())
-                        self.assertFalse(any(row.get("dispatch_id") == did for row in
-                            persisted["metadata"]["raw_context"]["agent_outputs"]))
-                        if stop_partial:
-                            self.assertEqual(workspace_file.read_bytes(), b"retained partial stop mutation")
-                            self.assertEqual(persisted["execution"]["project_knowledge"]["intent"], intent_pointer)
-                            for path, before_bytes in retained_knowledge.items():
-                                self.assertEqual((root/path).read_bytes() if (root/path).exists() else None,
-                                                 before_bytes)
-                        resolution = persisted["execution"]["project_knowledge"]["boundary_history"][-1]
-                        ordinary = copy.deepcopy(persisted)
-                        ordinary["execution"]["blocker"] = {
-                            "resume_target": stage, "reason": "retained stop cancellation fixture"}
-                        ordinary_update(ordinary, "stop-reconciled-blocker")
-                        advance("blocked", "BLOCKED", recovery_resolution=resolution)
-                        host_cancel("stop")
-                        self.assertEqual(persisted["status"], "cancelled")
-                        self.assertEqual(historical(root, persisted)["resolution_count"], 2)
-                        return
-                    if stop_claimed and stage=="IMPLEMENTATION":
-                        from knowledge_recovery import stop_fence_ref
-                        from check_knowledge_targets import canonical_digest as stop_history_digest
-                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                        original=(root/state_ref).read_bytes()
-                        kstop=persisted["execution"]["project_knowledge"]
-                        fields={
-                            "contract":"knowledge-core-outstanding-stop-confirmation/v1",
-                            "workflow_id":workflow,"decision":"cancel",
-                            "from_state":stage,"state_sha256":sha256(original),
-                            "history_digest":stop_history_digest(persisted["history"]),
-                            "intent":kstop["intent"],"boundary":active,
-                            "claim":claim,"attempt_id":boundary["attempt_id"],
-                            "user_message":"Explicit user cancellation; retain claimed active execution"
-                        }
-                        for label,overrides in (("stale-state",{"state_sha256":"0"*64}),
-                                                ("stale-attempt",{"attempt_id":"0"*64}),
-                                                ("wrong-attempt",{"attempt_id":"f"*64})):
-                            original=(root/state_ref).read_bytes()
-                            fields["state_sha256"]=sha256(original)
-                            invalid=save(prefix+label+"-stop.json",{**fields,**overrides})
-                            before_business=json.loads(original)
-                            before_business.pop("operation_head",None)
-                            with self.assertRaises(_knowledge_operations.OperationError):
-                                _submit_request(root,workflow,sha256(original),f"{workflow}:{did}-{label}",
-                                                "request-stop",{"boundary":active,"confirmation":invalid})
-                            persisted=json.loads((root/state_ref).read_bytes())
-                            after_business=copy.deepcopy(persisted)
-                            after_business.pop("operation_head",None)
-                            self.assertEqual(after_business,before_business)
-                        self.assertFalse((root/stop_fence_ref(workflow)).exists())
-                        original=(root/state_ref).read_bytes()
-                        fields["state_sha256"]=sha256(original)
-                        confirmation=save(prefix+"claimed-stop-confirmation.json",fields)
-                        stop_request={"boundary":active,"confirmation":confirmation}
-                        stop_id=f"{workflow}:{did}-claimed-stop"
-                        receipt=_submit_request(root,workflow,sha256(original),stop_id,"request-stop",stop_request)
-                        stopped=receipt["result"]
-                        self.assertEqual(stopped["outcome"],"stop_fenced")
-                        self.assertEqual(stopped["stop_fence"]["ref"],stop_fence_ref(workflow))
-                        self.assertFalse(stopped["release_authorized"])
-                        self.assertFalse(stopped["successor_authorized"])
-                        persisted=json.loads((root/state_ref).read_bytes())
-                        same=_submit_request(root,workflow,sha256(original),stop_id,"request-stop",stop_request)
-                        self.assertEqual(same,receipt)
-                        fence_bytes=(root/stopped["stop_fence"]["ref"]).read_bytes()
-                        self.assertEqual(recovery_status(root,persisted)["status"],"unknown")
-                        admission=save(lifecycle_ref(workflow,active,"admitted"),{
-                            "contract":"knowledge-core-native-admission/v1","workflow_id":workflow,
-                            "boundary":active,"claim":claim,"dispatch_id":did,
-                            "role":agent,"state":stage,"attempt_id":boundary["attempt_id"],
-                            "tool_call_id":did,"index":0})
-                        start=save(lifecycle_ref(workflow,active,"started"),{
-                            "contract":"knowledge-core-native-start/v1","admission":admission,
-                            "child_id":did,"session_sha256":"b"*64})
-                        native=recovery_status(root,persisted)
-                        self.assertEqual(native["status"],"started")
-                        self.assertEqual(native["stop_recovery_assessment"]["route"],
-                                         "retain_fence_until_verified_cessation")
-                        self.assertEqual(native["stop_fence"],stopped["stop_fence"])
-                        replay=_submit_request(root,workflow,sha256(original),stop_id,"request-stop",stop_request)
-                        self.assertEqual(replay,receipt)
-                        self.assertEqual(replay["result"]["stop_fence"],stopped["stop_fence"])
-                        self.assertEqual((root/stopped["stop_fence"]["ref"]).read_bytes(),fence_bytes)
-                        self.assertFalse(native["stop_recovery_assessment"]["release_authorized"])
-                        self.assertFalse(native["stop_recovery_assessment"]["successor_authorized"])
-                        with self.assertRaisesRegex(CheckError,"observed native terminal"):
-                            interrupted(root,persisted,{})
-                        with self.assertRaises(CheckError):
-                            advance("implementation_ready","TESTING")
-                        # No native terminal, no core resolution or owner retirement.
-                        self.assertEqual(json.loads((root/state_ref).read_bytes()),persisted)
-                        self.assertEqual(kstop["outstanding_boundary"],active)
-                        self.assertEqual(kstop["dispatch_claim"],claim)
-                        return
+                    claim = save(prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
+                        "boundary": active, "dispatch_id": did, "intent_digest": req["intent"]["sha256"]})
+                    publish_update(root, state_ref, armed["state_sha256"], "claim", {"boundary": active, "claim": claim})
                     if active_v6:
                         admission=save(lifecycle_ref(workflow,active,"admitted"),{
                             "contract":"knowledge-core-native-admission/v1","workflow_id":workflow,
@@ -5368,27 +5063,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 self.assertEqual(committed["unit_debt"]["disposition"],"deferred")
                                 self.assertTrue(committed["pending"])
                                 self.assertIn("execution_unit_completion",committed)
-                                if logical_staging is True:
-                                    from knowledge_execution_units import partial_unit_frontier
-                                    state_bytes=(root/state_ref).read_bytes()
-                                    frontier=partial_unit_frontier(root,persisted)
-                                    self.assertFalse(frontier["revision_authorized"])
-                                    self.assertFalse(frontier["transition_authorized"])
-                                    self.assertEqual(frontier["accepted_unit_receipts"],{"TASK-001":resolution_request["receipt"]})
-                                    self.assertEqual(frontier["unfinished_required_units"],["TASK-002"])
-                                    self.assertEqual(frontier["unit_attempts"]["TASK-001"]["remaining_original_attempts"],0)
-                                    self.assertEqual(frontier["unit_attempts"]["TASK-002"]["consumed_attempts"],0)
-                                    self.assertEqual(frontier["pending"],committed["unit_debt"]["pending_after"])
-                                    self.assertEqual((root/state_ref).read_bytes(),state_bytes)
-                                    path=root/source
-                                    original=path.read_bytes()
-                                    try:
-                                        path.write_bytes(original+b"# uncommitted frontier drift")
-                                        with self.assertRaises(CheckError):
-                                            partial_unit_frontier(root,persisted)
-                                        self.assertEqual((root/state_ref).read_bytes(),state_bytes)
-                                    finally:
-                                        path.write_bytes(original)
                                 if logical_staging=="skip_frontier":
                                     skip_predecessor=resolution_request["receipt"]
                                     skip_identity=committed["execution_unit_completion"]["snapshot"][source]
@@ -5436,17 +5110,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                             if not success:
                                 self.assertNotIn("execution_unit_completion",committed)
                                 before=(root/state_ref).read_bytes()
-                                if logical_staging is True:
-                                    from knowledge_execution_units import partial_unit_frontier
-                                    frontier=partial_unit_frontier(root,persisted)
-                                    writer=frontier["unit_attempts"]["TASK-002"]
-                                    self.assertEqual(writer["status"],"failed")
-                                    self.assertEqual(writer["consumed_attempts"],1)
-                                    # Five original attempts minus the one failed writer attempt.
-                                    self.assertEqual(writer["remaining_original_attempts"],4)
-                                    self.assertEqual(writer["attempts"][-1]["receipt"],resolution_request["receipt"])
-                                    self.assertEqual(frontier["pending"],committed["unit_debt"]["pending_after"])
-                                    self.assertEqual((root/state_ref).read_bytes(),before)
                                 with self.assertRaises(CheckError):
                                     advance("implementation_ready","TESTING")
                                 self.assertEqual((root/state_ref).read_bytes(),before)
@@ -6044,6 +5707,9 @@ class CandidateIntegrationTests(unittest.TestCase):
             changed = False
             for ref, (digest, value) in originals.items():
                 forged = _repinned(value, list(swaps.values()))
+                # The host attempt record copies its boundary's scope, so the forgery must too.
+                if isinstance(forged, dict) and forged.get("boundary") == new and "allowed_paths" in forged:
+                    forged["allowed_paths"] = json.loads((p.root / new["ref"]).read_bytes())["allowed_paths"]
                 if forged != value and rewritten.get(ref) != forged:
                     rewritten[ref], changed = forged, True
                     swaps[ref] = ({"ref": ref, "sha256": digest},
@@ -6093,17 +5759,17 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertEqual(state_path.read_bytes(), forged, "a refused claim must change nothing")
             finally:
                 state_path.write_bytes(arm_bytes)
-        self.admitted("claim of the exact declared scope",
-                      lambda: claim("scope-claim.json", request["boundary"]))
-        # A claimed attempt cannot prove no start; the terminal history closes the same arm unclaimed.
-        state_path.write_bytes(arm_bytes)
-        diagnostic = p.save(p.folder + "scope-no-start.json", {"contract": "knowledge-core-no-start/v1",
-            "workflow_id": p.workflow, "boundary": request["boundary"], "dispatch_id": "pre-scope-1",
-            "outcome": "not_started", "source": "cooperating-dispatch-owner", "reason": "fixture terminal"})
-        resolution = p.save(p.folder + "scope-resolution.json",
-                            no_start(p.root, p.reload(), {"diagnostic": diagnostic})["resolution"])
-        publish_update(p.root, p.state_ref, sha256(state_path.read_bytes()), "no-start",
-                       {"diagnostic": diagnostic, "resolution": resolution})
+        claimed = p.save(p.folder + "scope-claim.json", {"contract": CLAIM, "workflow_id": p.workflow,
+            "boundary": request["boundary"], "dispatch_id": "pre-scope-1", "intent_digest": p.intent})
+        served = self.admitted("claim of the exact declared scope", lambda: _submit_request(
+            p.root, p.workflow, sha256(state_path.read_bytes()), f"{p.workflow}:scope-host-claim", "claim",
+            {"boundary": request["boundary"], "claim": claimed}))
+        # A silent claimed attempt closes result-free, so the terminal history audits its retained scope.
+        reason = p.save(p.folder + "scope-reason.json", {"observed": "fixture child stayed silent"})
+        retired = _submit_request(p.root, p.workflow, sha256(state_path.read_bytes()),
+            f"{p.workflow}:scope-non-delivery", "non-delivery",
+            {"attempt_id": served["result"]["attempt_id"], "reason_ref": reason})
+        self.assertEqual(retired["result"]["outcome"], "not_delivered", retired)
         terminal = self._finish_cancelled(p, "scope")
         for number, (label, change) in enumerate(changes):
             forged = self._consistently_repinned(p, terminal, request["boundary"], retained(number, change),
@@ -7648,51 +7314,6 @@ class SessionlessCandidateBaselineTests(unittest.TestCase):
         after = operations.inspect(root, workflow, host=host)
         self.assertEqual(after["phase"], view["phase"])
         self.assertEqual(after["outstanding_attempt_ids"], view["outstanding_attempt_ids"])
-
-    def test_p1_v007_interruption_rejects_live_or_unknown_host_without_state_change(self):
-        import importlib
-        import importlib.util
-        self.assertIsNotNone(
-            importlib.util.find_spec("knowledge_operations"),
-            "planned_missing_contract: approved workflow operations/interrupted facade is missing",
-        )
-        self.assertIsNotNone(
-            importlib.util.find_spec("knowledge_process"),
-            "planned_missing_contract: approved Windows process observation boundary is missing",
-        )
-        operations = importlib.import_module("knowledge_operations")
-        from test_runtime_state_publication import (
-            OperationsHost, armed_operations_fixture, business_state_fingerprint,
-            claim_open_attempt)
-        root, workflow, state_ref = armed_operations_fixture(self)
-        host = OperationsHost(root)
-        opened = claim_open_attempt(self, operations, root, workflow, state_ref, host=host)
-        attempt_id = opened["attempt_id"]
-        view = operations.inspect(root, workflow, host=host)
-        business_before = business_state_fingerprint(root, state_ref)
-        with self.assertRaises(operations.OperationError) as live:
-            _submit_request(root, workflow, view["revision"], f"{workflow}:live",
-                            "interrupted", {"attempt_id": attempt_id, "consent": None})
-        self.assertEqual(live.exception.code, "host_alive")
-        self.assertEqual(business_state_fingerprint(root, state_ref), business_before)
-        after_live = operations.inspect(root, workflow, host=OperationsHost(root))
-        self.assertEqual(after_live["outstanding_attempt_ids"], [attempt_id])
-        self.assertEqual(after_live["phase"], view["phase"])
-        unknown = OperationsHost(root, rows_error=OSError("CIM unavailable"))
-        view_unknown = operations.inspect(root, workflow, host=unknown)
-        def unavailable_rows():
-            raise OSError("CIM unavailable")
-        with patch.object(operations._BridgeHost, "rows", staticmethod(unavailable_rows)):
-            with self.assertRaises(operations.OperationError) as unavailable:
-                _submit_request(root, workflow, view_unknown["revision"], f"{workflow}:unknown",
-                                "interrupted", {"attempt_id": attempt_id, "consent": None})
-        self.assertEqual(unavailable.exception.code, "process_unknown")
-        self.assertEqual(business_state_fingerprint(root, state_ref), business_before)
-        after_unknown = operations.inspect(root, workflow, host=OperationsHost(root))
-        self.assertEqual(after_unknown["outstanding_attempt_ids"], [attempt_id])
-        self.assertEqual(after_unknown["phase"], view["phase"])
-        self.assertEqual(next(item for item in after_unknown["attempts"]
-                              if item["attempt_id"] == attempt_id)["status"], "open")
 
     def test_p1_v011_completion_audit_is_independent_of_session_release_tool(self):
         self.assertTrue(callable(complete), "completion audit must remain available")

@@ -1003,7 +1003,7 @@ def preseal_parent(root, state, expected_state_sha256, phase):
     evidence_bytes(root, state_ref, expected_state_sha256)
     returned = state["execution"]["dispatch_return"]
     active = k.get("outstanding_boundary")
-    if state["current_state"] != phase or not active or k.get("partial_recovery"):
+    if state["current_state"] != phase or not active:
         _preseal_uncertain("Expected current unheld PRE mutation boundary")
     boundary = pointer(root, workflow, active)
     if (boundary.get("contract") != "knowledge-core-boundary/v1" or boundary.get("state") != state["current_state"]

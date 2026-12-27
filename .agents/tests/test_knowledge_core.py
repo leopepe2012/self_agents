@@ -95,68 +95,30 @@ class CanonicalStateModelTests(unittest.TestCase):
                 model(folder, name)
 
 
-class OutstandingStopAssessmentTests(unittest.TestCase):
-    def test_w01b_stop_routing_never_grants_release_or_successor(self):
-        from knowledge_recovery import stop_recovery_assessment
-        cases={
-            "unknown":"retain_fence_until_verified_cessation",
-            "admitted":"retain_fence_until_verified_cessation",
-            "started":"retain_fence_until_verified_cessation",
-            "unclaimed":"verify_explicit_no_start_and_unchanged_baseline",
-            "vetoed":"reconcile_exact_native_veto",
-            "completed":"reconcile_terminal_return_or_interrupted_delta",
-            "failed":"reconcile_terminal_return_or_interrupted_delta",
-            "aborted":"reconcile_terminal_return_or_interrupted_delta",
-        }
-        for phase,route in cases.items():
-            with self.subTest(phase=phase):
-                observed=stop_recovery_assessment({"status":phase,"boundary":{"ref":"b"},
-                     "claim":{"ref":"c"},"unreconciled_paths":None})
-                self.assertEqual(observed["route"],route)
-                self.assertFalse(observed["delta_observation_complete"])
-                for field in ("retry_safe","transition_authorized","release_authorized","successor_authorized"):
-                    self.assertIs(observed[field],False)
-
-    def test_w01b_nonterminal_native_overrides_index_journal_and_partial(self):
-        from knowledge_recovery import stop_recovery_assessment
-        for phase in ("unknown","admitted","started"):
-            with self.subTest(phase=phase):
-                observed=stop_recovery_assessment({"status":phase,
-                    "indexed_return_recovery":{"action":"reconcile_indexed_return"},
-                    "finalization":{"status":"prepared"},
-                    "partial_recovery":{"ref":"observed-only"},
-                    "unreconciled_paths":["src/retained.py"]})
-                self.assertEqual(observed["route"],"retain_fence_until_verified_cessation")
-                self.assertFalse(observed["release_authorized"])
-                self.assertFalse(observed["successor_authorized"])
-
-    def test_w01b_indexed_prepared_and_partial_are_never_resolution(self):
-        from knowledge_recovery import stop_recovery_assessment
-        for extra,route in (
-            ({"indexed_return_recovery":{"action":"reconcile_indexed_return"}},
-             "reconcile_original_indexed_return_or_retain"),
-            ({"finalization":{"status":"prepared"}},"replay_exact_finalization_or_retain"),
-            ({"partial_recovery":{"ref":"partial"}},"reconcile_recorded_partial_mutation"),
-        ):
-            with self.subTest(route=route):
-                observed=stop_recovery_assessment({"status":"completed",
-                    "unreconciled_paths":["src/retained.py"],
-                    "retained_markers":[{"ref":"marker"}],**extra})
-                self.assertEqual(observed["route"],route)
-                self.assertEqual(observed["observed_delta_paths"],["src/retained.py"])
-                self.assertTrue(observed["delta_observation_complete"])
-                self.assertFalse(observed["release_authorized"])
-                self.assertFalse(observed["successor_authorized"])
-
-
 class CoreBoundaryTests(unittest.TestCase):
     def test_outstanding_blocks_new_dispatch(self):
-        for key in ("outstanding_boundary", "expected_review"):
-            k = {key: {"ref": "x"}}
+        """An unclaimed boundary still refuses different work, in either slot key."""
+        for key, role, review in (("outstanding_boundary", "implementer", False),
+                                  ("expected_review", "code_reviewer", True)):
+            k = {key: {"ref": "x"}, "intent": {"sha256": "a" * 64}}
             state = {"workflow_id": "w", "execution": {"project_knowledge": k}}
-            with self.subTest(key=key), patch.object(core, "context", return_value=(k, {}, "w")):
-                with self.assertRaisesRegex(CheckError, "(?i)outstanding boundary"):
-                    core.prepare(Path("."), state, {})
+            held = {"attempt_id": "held", "slot_id": "held-work"}
+            with self.subTest(key=key), \
+                    patch("knowledge_operations._pending_integration", return_value=None), \
+                    patch("knowledge_operations.remediation_receipts", return_value=None), \
+                    patch("knowledge_execution_units.current_projection", return_value=None), \
+                    patch("knowledge_execution_units.dispatch_fields", return_value={}), \
+                    patch("knowledge_execution_units.slot_arguments", return_value={}), \
+                    patch.object(core.worktree, "require_parent_idle"), \
+                    patch.object(core, "context", return_value=(k, {}, "w")), \
+                    patch.object(core, "closed", return_value=[]), \
+                    patch.object(core, "pointer", return_value=held), \
+                    patch.object(core, "dispatch_identity",
+                                 return_value=({"dispatch_id": "d-2"}, role, "production")), \
+                    patch.object(core, "logical_slot", return_value="other-work"):
+                with self.assertRaisesRegex(CheckError, "same work") as busy:
+                    core.prepare(Path("."), state, {}, review=review)
+                self.assertEqual(busy.exception.code, "slot_busy")
 
     def test_history_cannot_drop_accepted_result(self):
         with self.assertRaises(CheckError):
@@ -1226,45 +1188,22 @@ execution_units:
         self.assertFalse(deferral_allowed(legacy,early))
         self.assertTrue(deferral_allowed(legacy,retry))
 
-    def test_w06_partial_unit_attempts_preserve_consumed_budget(self):
-        from knowledge_execution_units import partial_unit_attempts
+    def test_w06_sixth_attempt_needs_a_user_grant(self):
         from check_knowledge_targets import canonical_digest
-        units={"TASK-001":{"paths":["src/a.py"]},"TASK-002":{"paths":["src/b.py"]},
-               "TASK-003":{"paths":["src/c.py"]}}
-        slots={uid:"slot-"+uid for uid in units}
-        digest="a"*64
-        projection="b"*64
-        def record(uid,attempt,outcome):
-            did=uid+"-"+str(attempt)
-            b={"state":"IMPLEMENTATION","role":"implementer","execution_unit_id":uid,
-               "intent_digest":digest,"slot_id":slots[uid],"attempt":attempt,"dispatch_id":did,
-               "execution_unit_projection_digest":projection,
-               "execution_unit_scope_digest":canonical_digest(units[uid]["paths"]),
-               "allowed_paths":units[uid]["paths"]}
-            e={"dispatch_id":did,"outcome":outcome,"receipt":{"ref":did+"-receipt"},
+        def record(attempt):
+            did="TASK-002-"+str(attempt)
+            b={"state":"IMPLEMENTATION","role":"implementer","execution_unit_id":"TASK-002",
+               "intent_digest":"a"*64,"slot_id":"slot-TASK-002","attempt":attempt,"dispatch_id":did,
+               "execution_unit_projection_digest":"b"*64,
+               "execution_unit_scope_digest":canonical_digest(["src/b.py"]),"allowed_paths":["src/b.py"]}
+            e={"dispatch_id":did,"outcome":"failed","receipt":{"ref":did+"-receipt"},
                "return":{"ref":did+"-return"},"boundary":{"ref":did+"-boundary"}}
             return b,e
         # REQ-002 / VP-018 (PRE-O-020): every work has a budget of five attempts and no grant is implied.
-        accepted=record("TASK-001",1,"accepted")
-        failed=record("TASK-002",1,"failed")
-        ledger=partial_unit_attempts(units,slots,[accepted,failed],digest,projection)
-        self.assertEqual(ledger["TASK-001"]["remaining_original_attempts"],0,
-                         "fresh accepted work stays closed")
-        self.assertEqual(ledger["TASK-002"]["remaining_original_attempts"],4,
-                         "one failed attempt leaves four of the five")
-        self.assertEqual(ledger["TASK-003"]["remaining_original_attempts"],5,
-                         "untouched work keeps the whole budget of five")
-        spent=[record("TASK-002",n,"failed") for n in range(1,6)]
-        def remaining(count):
-            return partial_unit_attempts(units,slots,[accepted]+spent[:count],digest,projection
-                                         )["TASK-002"]["remaining_original_attempts"]
-        self.assertEqual([remaining(n) for n in (1,2,3,4,5)],[4,3,2,1,0],
-                         "the fifth failure exhausts the work without any grant")
-        # The ledger and admission read one budget: remaining 1 admits attempt five, 0 refuses attempt six.
+        spent=[record(n) for n in range(1,6)]
         def refusal(attempt,prior,historical):
-            boundary={**record("TASK-002",attempt,"failed")[0]}
             try:
-                core.check_retry_predecessor({},boundary,[(b,e) for b,e in prior],historical=historical)
+                core.check_retry_predecessor({},record(attempt)[0],prior,historical=historical)
             except CheckError as caught:
                 return caught.code
             return None
@@ -1273,16 +1212,6 @@ execution_units:
                               f"attempt five must be admitted after four failures (historical={historical})")
             self.assertEqual(refusal(6,spent,historical),"slot_attempts_exhausted",
                              f"the sixth attempt needs a user grant (historical={historical})")
-        for bad in ([accepted,record("TASK-001",2,"failed")],
-                    [accepted]+spent+[record("TASK-002",6,"failed")],
-                    [record("TASK-002",2,"failed")],
-                    [failed,failed],
-                    [({**failed[0],"intent_digest":"c"*64},failed[1])],
-                    [({**failed[0],"slot_id":"forged"},failed[1])],
-                    [({**failed[0],"allowed_paths":["src/a.py"]},failed[1])],
-                    [(failed[0],{**failed[1],"receipt":None})]):
-            with self.assertRaises(CheckError):
-                partial_unit_attempts(units,slots,bad,digest,projection)
 
     def test_w06_migrated_repair_eligibility_is_not_generic_cross_intent_authority(self):
         from knowledge_execution_units import repair_intent_eligible, UNIT_REVISION_CONTRACT

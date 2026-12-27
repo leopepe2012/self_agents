@@ -5,9 +5,8 @@ from check_knowledge_targets import CheckError, digest_bytes, evidence_bytes
 
 # Public activation operations.
 PUBLISH_OPERATIONS=(
-    "amend-staging-schedule","finalize-return","request-stop",
-    "bind","arm","review-arm","no-start","interrupted","record-partial",
-    "recover-parent","recover-writer","recover-lease","claim","complete",
+    "amend-staging-schedule","finalize-return",
+    "bind","arm","review-arm","claim","complete",
     "grant-attempt","non-delivery","successor",
 )
 # Every host submit action (CR-001): its request carries exactly the declared fields, so an
@@ -16,7 +15,7 @@ EXACT_OPERATIONS=frozenset(PUBLISH_OPERATIONS)|{"bootstrap-publish","ordinary-pu
                                                 "reconcile-snapshot","cancel"}
 # Declared optional fields of those actions (keyed like `fields`); their shape is checked below.
 _OPTIONAL={"core-arm":{"debt_refs","consent"},
-           "bind":{"revision_decision"},"transition-publish":{"completion"},"interrupted":{"consent"},
+           "bind":{"revision_decision"},"transition-publish":{"completion"},
            "finalize-return":{"review_report"}}
 # Command (3), design §5.1: every correction kind shares one payload and one validation.
 SUCCESSOR_KINDS=("invalidate","revert","accept-as-is")
@@ -51,7 +50,6 @@ def validate_request(operation,request):
         "core-admission-refusal":{"dispatch":"EvidencePointer","allowed_paths":"path list"},
         "amend-staging-schedule":{"amendment":"EvidencePointer"},
         "finalize-return":{"boundary":"EvidencePointer","return":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
-        "request-stop":{"boundary":"EvidencePointer","confirmation":"EvidencePointer"},
         "bind":{"plan_check":"EvidencePointer","baseline":"EvidencePointer","intent":"EvidencePointer"},
         "claim":{"boundary":"EvidencePointer","claim":"EvidencePointer"},
         "complete":{"completion":"EvidencePointer"},
@@ -62,14 +60,8 @@ def validate_request(operation,request):
         "core-review-arm":{"dispatch":"EvidencePointer","boundary":"EvidencePointer","readiness":"EvidencePointer"},
         "core-resolve":{"return":"EvidencePointer","acceptance":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
         "core-review-resolve":{"return":"EvidencePointer","acceptance":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
-        "no-start":{"diagnostic":"EvidencePointer","resolution":"EvidencePointer"},
-        "interrupted":{"attempt_id":"nonblank string"},
         "reconcile-snapshot":{"attempt_id":"nonblank string","oid":"nonblank string",
                               "expected_old_oid":"nonblank string","decision":"nonblank string"},
-        "record-partial":{"diagnostic":"EvidencePointer"},
-        "recover-lease":{"boundary":"EvidencePointer"},
-        "recover-parent":{"diagnostic":"EvidencePointer"},
-        "recover-writer":{"diagnostic":"EvidencePointer"},
         "grant-attempt":{"work_id":"work identity","user_decision_ref":"EvidencePointer"},
         "non-delivery":{"attempt_id":"nonblank string","reason_ref":"EvidencePointer"},
         "successor":{"kind":"successor kind","target":"successor target","reason":"nonblank string",
@@ -77,8 +69,6 @@ def validate_request(operation,request):
         "cancel":{"user_decision_ref":"EvidencePointer"},
     }
     aliases={"arm":"core-arm","review-arm":"core-review-arm"}
-    # Read-only recovery proposals may generate rather than consume a
-    # diagnostic; the existing guards retain conditional requirements.
     declared=aliases.get(operation,operation)
     fields=fields.get(declared,{})
 
@@ -97,11 +87,6 @@ def validate_request(operation,request):
         if not required<=set(request) or set(request)-required-optional:
             reject("request_field_invalid","request","boundary, return, ordinary_evidence and optional review_report only","inspect_operation_request")
         fields={**fields,**{key:"EvidencePointer" for key in optional if key in request}}
-    if operation=="interrupted":
-        if set(request)!={"attempt_id","consent"}:
-            reject("request_field_invalid","request","attempt_id and consent only","inspect_operation_request")
-        if request["consent"] is not None:
-            fields={**fields,"consent":"EvidencePointer"}
     if operation=="reconcile-snapshot" and (set(request)!=set(fields) or request.get("decision") not in ("integrate","reject")):
         reject("request_field_invalid","request","exact snapshot and disposition","inspect_operation_request")
     # Exact fields: an unknown key such as a `replace` request is refused, never ignored.
@@ -122,8 +107,6 @@ def validate_request(operation,request):
             reject("request_field_invalid",unknown[0],"absent: not a declared "+operation+" field","remove_undeclared_request_field")
         if operation=="bind" and "revision_decision" in request:
             fields={**fields,"revision_decision":"EvidencePointer"}
-    if operation=="core-interrupted" and "retained_disposition" in request:
-        fields={**fields,"retained_disposition":"EvidencePointer"}
     if operation=="amend-staging-schedule" and set(request)-{"amendment"}:
         reject("request_field_invalid","request","amendment only","remove_extra_schedule_fields")
     if operation=="activation-plan" and "verification_revision" in request:
