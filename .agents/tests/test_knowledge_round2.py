@@ -958,8 +958,8 @@ class SessionlessSuccessorTests(unittest.TestCase):
         self.assertIsInstance(entries, list, "successor must report stale[]")
         return {entry["publication_seq"] if isinstance(entry, dict) else entry for entry in entries}
 
-    # Fact kinds the cutoff never stales (design 5.4: control, provenance, grant, user decision, budget).
-    UNSTALED_KINDS = frozenset({"control", "provenance", "grant", "user_decision", "decision", "budget"})
+    # Fact kinds the cutoff never stales (design 5.4: control, provenance, user decision).
+    UNSTALED_KINDS = frozenset({"control", "provenance", "user_decision", "decision"})
 
     def decision(self, fx, text):
         """user_decision_ref: an immutable put-evidence pointer quoting the user's decision."""

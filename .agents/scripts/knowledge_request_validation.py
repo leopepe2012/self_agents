@@ -7,7 +7,7 @@ from check_knowledge_targets import CheckError, digest_bytes, evidence_bytes
 PUBLISH_OPERATIONS=(
     "amend-staging-schedule","finalize-return",
     "bind","arm","review-arm","claim","complete",
-    "grant-attempt","non-delivery","successor",
+    "non-delivery","successor",
 )
 # Every host submit action (CR-001): its request carries exactly the declared fields, so an
 # unknown field is refused before any lookup or write and never reaches the publication log.
@@ -62,7 +62,6 @@ def validate_request(operation,request):
         "core-review-resolve":{"return":"EvidencePointer","acceptance":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
         "reconcile-snapshot":{"attempt_id":"nonblank string","oid":"nonblank string",
                               "expected_old_oid":"nonblank string","decision":"nonblank string"},
-        "grant-attempt":{"work_id":"work identity","user_decision_ref":"EvidencePointer"},
         "non-delivery":{"attempt_id":"nonblank string","reason_ref":"EvidencePointer"},
         "successor":{"kind":"successor kind","target":"successor target","reason":"nonblank string",
                      "user_decision_ref":"EvidencePointer"},
@@ -90,7 +89,7 @@ def validate_request(operation,request):
     if operation=="reconcile-snapshot" and (set(request)!=set(fields) or request.get("decision") not in ("integrate","reject")):
         reject("request_field_invalid","request","exact snapshot and disposition","inspect_operation_request")
     # Exact fields: an unknown key such as a `replace` request is refused, never ignored.
-    if operation in ("claim","bootstrap-publish","ordinary-publish","grant-attempt","non-delivery","successor","cancel") and set(request)!=set(fields):
+    if operation in ("claim","bootstrap-publish","ordinary-publish","non-delivery","successor","cancel") and set(request)!=set(fields):
         reject("request_field_invalid","request","exact operation fields","inspect_operation_request")
     if operation=="transition-publish":
         # Only the user-consented host `cancel` action reaches CANCELLED.
@@ -123,12 +122,6 @@ def validate_request(operation,request):
             valid=_is_pointer(value)
         elif expected=="path list":
             valid=isinstance(value,list) and all(isinstance(x,str) and x.strip() for x in value)
-        elif expected=="work identity":
-            # [workflow_id, role, phase, unit_id|null, generation], as inspect exposes it.
-            valid=(isinstance(value,list) and len(value)==5
-                   and all(isinstance(x,str) and x.strip() for x in value[:3])
-                   and (value[3] is None or (isinstance(value[3],str) and bool(value[3].strip())))
-                   and type(value[4]) is int and value[4]>=1)
         elif expected=="receipt ID list":
             valid=(isinstance(value,list) and bool(value)
                    and all(isinstance(x,str) and x.strip() for x in value) and len(set(value))==len(value))

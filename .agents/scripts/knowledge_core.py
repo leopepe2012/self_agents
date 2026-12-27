@@ -17,7 +17,7 @@ from check_knowledge_targets import (
     no_classification, reconcile_intent, scope_matches_intent, strict_v6_git_boundary, strict_json,
 )
 from knowledge_bootstrap import verify_default_policy
-from knowledge_projection import (RECEIPT_CONTRACT, SETTLEMENT_CONTRACT, SUCCESSOR_CONTRACT, attempt_budget,
+from knowledge_projection import (RECEIPT_CONTRACT, SETTLEMENT_CONTRACT, SUCCESSOR_CONTRACT, DEFAULT_SLOT_ATTEMPTS,
                                   corrected_records, effective_works, fold, has_envelope, progress_blockers,
                                   publication_frontier, recompute_correction, spent, transition_seqs)
 import knowledge_worktree as worktree
@@ -429,7 +429,7 @@ def logical_slot(state, intent_digest, *, execution_unit_id=None, role=None, pre
 
     The work is `[workflow_id, role, phase, unit_id|null, generation]`; the unit is an execution
     unit or a named PRE unit. A phase re-entry (failure route, BLOCKED resume) or an intent revision
-    keeps the same work and therefore its consumed budget. `intent_digest` is pinned separately in
+    keeps the same work and attempt count. `intent_digest` is pinned separately in
     the boundary. The current stage must still have a persisted entry; ordinary
     topology/approval validation remains independently required.
     """
@@ -491,7 +491,7 @@ def work_generation(state, role, phase, unit_id):
     """Generation the approval declares for one work; 1 when it declares none.
 
     Only an entry flagged `new_generation` may open a later generation; a replacement
-    approval that keeps the declared generation keeps the work and its budget.
+    approval that keeps the declared generation keeps the work and attempt count.
     """
     works = (state.get("approval") or {}).get("works")
     if works is None:
@@ -771,29 +771,17 @@ def _pre_unit_stale(root, state, boundary, records, frontier):
     return True
 
 
-def check_retry_predecessor(k, boundary, prior, *, historical=False, budget=True, read=None,
-                            reopened=None):
+def check_retry_predecessor(boundary, prior, *, historical=False, reopened=None):
     """Same derived attempt and predecessor rules for live and retained lineage.
 
-    The ordinal and predecessor come from the closed history of the work, never the
-    caller. The ordinal follows the charged spend, so a native veto keeps it. The
-    budget is checked before the predecessor rules so an intent revision or a re-entry
-    still reports the spend the work already consumed. `budget=False` only lets a
-    non-admitting builder prepare evidence the admission will refuse. `read(pointer)`
-    is the caller's verified evidence reader; a logged grant counts only once its record verifies
-    and fails closed without one. `reopened()` supplies the verified effective-work facts
-    (`reopened_work`); without it an accepted result stays fresh and no intent may change.
+    The ordinal follows charged spend, so a native veto keeps it. `reopened()` supplies
+    verified effective-work facts (`reopened_work`); without it an accepted result stays
+    fresh and no intent may change.
     """
     attempt = boundary["attempt"]
     if type(attempt) is not int or attempt != spent(prior) + 1:
         raise CheckError("retry_predecessor_invalid", "Historical slot attempt or retry lineage differs" if historical
                          else "Caller cannot substitute the derived slot or attempt")
-    # Retained history is judged at its own frontier: the arm publication, the first to carry
-    # the boundary's dispatch pointer. Live admission reads every grant published so far.
-    frontier = publication_frontier(k, boundary.get("dispatch")) if historical else None
-    if budget and attempt > attempt_budget(k, boundary.get("slot_id"), frontier, read):
-        raise CheckError("slot_attempts_exhausted", "Historical work exceeded its attempt budget" if historical
-                         else "Work exhausted its attempt budget")
     if prior:
         previous, resolution = prior[-1]
         fresh = resolution["outcome"] == "accepted"
@@ -989,8 +977,7 @@ def receipt_paths(root, workflow, k, receipt_refs, *, historical=False):
     return sorted({path for rid in receipt_refs for path in receipts[rid]["paths"]})
 
 
-def _admission_frontier(root, state, intent, plan, schedule, allocation, records, prior, *, boundary_ref=None,
-                        admit=True):
+def _admission_frontier(root, state, intent, plan, schedule, allocation, records, prior, *, boundary_ref=None):
     from knowledge_staging_schedule import require_writer_frontier
     workflow = state["workflow_id"]
     k = state["execution"]["project_knowledge"]
@@ -1002,8 +989,7 @@ def _admission_frontier(root, state, intent, plan, schedule, allocation, records
         # Claim checks the pinned writer scope here; prepare derives it after admission.
         if boundary_ref is not None:
             require_writer_scope(schedule, preflight, did, stage, allocation["allowed_paths"], boundary=allocation)
-    check_retry_predecessor(k, allocation, prior, read=lambda ref: pointer(root, workflow, ref),
-                            budget=admit,
+    check_retry_predecessor(allocation, prior,
                             reopened=lambda: reopened_work(root, state, allocation, records, prior))
     check_dispatch_schedule(k, schedule, allocation, records, prior, plan=plan, root=root, workflow=workflow)
     require_writer_frontier(root, state, plan, schedule, allocation, records)
@@ -1023,13 +1009,8 @@ def same_work(boundary, held):
         raise CheckError("slot_busy", "A replacement must keep the PRE unit declaration and identity")
 
 
-def prepare(root, state, request, *, review=False, admit=False, retiring=()):
-    """Pre-dispatch evidence of the next attempt; no state change.
-
-    The attempt budget is an admission rule (design §4.2): only `admit=True` (arm and the
-    refusal reproduction) refuses `slot_attempts_exhausted`, so evidence for an exhausted
-    work can still be built and the arm itself reports the refusal.
-    """
+def prepare(root, state, request, *, review=False, retiring=()):
+    """Pre-dispatch evidence of the next attempt; no state change."""
     k, intent, workflow = context(root, state)
     from knowledge_operations import _active, _markers, _pending_integration
     if _pending_integration(root, state):
@@ -1068,16 +1049,13 @@ def prepare(root, state, request, *, review=False, admit=False, retiring=()):
         raise CheckError("slot_busy", "A held claim can only be replaced for the same work")
     prior = [(b, e) for b, e in records if b["slot_id"] == slot]
     attempt = spent(prior) + 1
-    if admit and attempt > attempt_budget(k, slot, read=lambda ref: pointer(root, workflow, ref)):
-        raise CheckError("slot_attempts_exhausted", "Work exhausted its attempt budget")
     if request.get("slot_id", slot) != slot or type(request.get("attempt", attempt)) is not int or request.get("attempt", attempt) != attempt:
         reject("Caller cannot substitute the derived slot or attempt")
     from knowledge_staging_schedule import effective_schedule, staging_slot, writer_accepted
     schedule,_ = effective_schedule(root,state,intent)
-    # The work identity is part of the allocation so the admission budget counts that work's grants.
     allocation = {"dispatch_id": did, "slot_id": slot, "attempt": attempt, "state": state["current_state"],
                   "role": role, "intent_digest": k["intent"]["sha256"],"entry_sequence":len(state["history"]), **unit_fields}
-    preflight = _admission_frontier(root, state, intent, plan, schedule, allocation, records, prior, admit=admit)
+    preflight = _admission_frontier(root, state, intent, plan, schedule, allocation, records, prior)
     provenance = _live_authority(root, state, intent, refusal="Dispatch differs from approved intent")
     common = {"workflow_id": workflow, "dispatch_id": did, "slot_id": slot, "attempt": attempt,
               "role": role, "state": state["current_state"], "intent_digest": k["intent"]["sha256"],
@@ -1105,8 +1083,8 @@ def prepare(root, state, request, *, review=False, admit=False, retiring=()):
         if type(cycle) is not int or cycle < 0:
             reject("Invalid existing review cycle")
         limit=state["execution"].get("max_review_cycles",3)
-        if type(limit) is not int or limit<1 or cycle>=limit:
-            reject("Review cycle limit exhausted")
+        if type(limit) is not int or limit<1:
+            reject("Invalid review cycle limit")
         boundary = {**common, "contract": REVIEW, "cycle": cycle,
                     "latest_result_sha256": last["sha256"],
                     "snapshot_digest": readiness["snapshot_digest"]}
@@ -1141,12 +1119,33 @@ def prepare(root, state, request, *, review=False, admit=False, retiring=()):
     return {"boundary": boundary, "preflight": preflight, "baseline": baseline}
 
 
+def ceiling_warnings(state, boundary=None):
+    """Result-only diagnostics from validated state; never part of retained evidence."""
+    warnings = []
+    if boundary is None:
+        testing = state["testing"]
+        cycle, limit = testing["cycle"], testing["max_cycles"]
+        if cycle > limit:
+            warnings.append(f"Testing cycle {cycle} exceeds testing.max_cycles={limit}.")
+    else:
+        execution = state["execution"]
+        k = execution.get("project_knowledge") or {}
+        attempt, limit = boundary["attempt"], k.get("slot_attempts", DEFAULT_SLOT_ATTEMPTS)
+        if attempt > limit:
+            warnings.append(f"Attempt {attempt} exceeds slot_attempts={limit}.")
+        if boundary["role"] == "code_reviewer":
+            cycle, limit = boundary["cycle"] + 1, execution.get("max_review_cycles", 3)
+            if type(limit) is int and 0 < limit < cycle:
+                warnings.append(f"Review cycle {cycle} exceeds max_review_cycles={limit}.")
+    return {"warnings": warnings} if warnings else {}
+
+
 def arm(root, state, request, *, review=False, retiring=()):
     # Recompute pre-dispatch evidence before accepting pointers; no caller-selected baseline.
     k = state["execution"]["project_knowledge"]
     if k.get("dispatch_claim"):
         raise CheckError("slot_busy", "Replace a claimed boundary through claim")
-    proposal = prepare(root, state, request, review=review, admit=True, retiring=retiring)
+    proposal = prepare(root, state, request, review=review, retiring=retiring)
     k, intent, workflow = context(root, state)
     candidate = dict(proposal["boundary"])
     for name in (("readiness",) if review else ("preflight", "baseline")):
@@ -1167,7 +1166,7 @@ def arm(root, state, request, *, review=False, retiring=()):
     updated = copy.deepcopy(k)
     updated["expected_review" if review else "outstanding_boundary"] = request["boundary"]
     updated["review"] = updated["completion"] = None
-    return {"project_knowledge": updated, "outcome": "armed"}
+    return {"project_knowledge": updated, "outcome": "armed", **ceiling_warnings(state, candidate)}
 
 
 CLAIM = "knowledge-core-dispatch-claim/v1"
@@ -1248,7 +1247,8 @@ def claim_dispatch(root, state, request):
         reject("Claim evidence differs from original boundary")
     updated = copy.deepcopy(k)
     updated["dispatch_claim"] = request["claim"]
-    return {"outcome": "claimed", "project_knowledge": updated, "dispatch_authorized": False}
+    return {"outcome": "claimed", "project_knowledge": updated, "dispatch_authorized": False,
+            **ceiling_warnings(state, boundary)}
 
 
 def require_claim(root, workflow, k, active, boundary):
@@ -1617,7 +1617,7 @@ def _resolution_fragment(root, state, request, proposal, *, review):
     updated.pop("dispatch_claim", None)
     closed(root, workflow, updated)
     result = {"outcome": "resolved", "project_knowledge": updated,
-              "ordinary_success": resolution["outcome"] == "accepted"}
+              "ordinary_success": resolution["outcome"] == "accepted", **ceiling_warnings(state, boundary)}
     if links:
         # Consumed by the publisher; never part of the stored operation result.
         result["publication_facts"] = links

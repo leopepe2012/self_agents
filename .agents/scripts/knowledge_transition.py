@@ -11,7 +11,7 @@ from check_knowledge_targets import CheckError, digest_bytes, evidence_bytes, ig
 from knowledge_bootstrap import canonical_bytes, _temporary, _sync_dir
 from knowledge_candidate_validation import candidate_errors
 from knowledge_core import (context, closed, pointer, logical_slot, ROLES, PASS, complete, same_reconciliation,
-                            require_progress, quarantine_scope, QUARANTINED, current_delivery)
+                            require_progress, quarantine_scope, QUARANTINED, current_delivery, ceiling_warnings)
 from workflow_definition import (requires_default, TERMINAL, default_live_enabled, reject_retired_knowledge,
                                  state_model_name, state_model_states, state_model_edges)
 from runtime_state_publication import (state_lock, replace_locked, read_expected_state,
@@ -530,8 +530,6 @@ def proposal(root, state, request, *, audit=None):
     elif target == "TESTING" and source in ("CODE_REVIEW","REMEDIATION_APPROVAL"):
         result["testing"]["source_state"] = "TEST_REMEDIATION"
     if target=="TESTING" and source!="BLOCKED":
-        if result["testing"]["cycle"]>=result["testing"]["max_cycles"]:
-            reject("Testing cycle limit exhausted")
         result["testing"]["cycle"]+=1
     if source == "TESTING":
         result["testing"]["last_result"] = "passed" if event == "tests_passed" else (
@@ -788,6 +786,8 @@ def _publish(root, ref, expected, request, *, update=False):
                 historical(root, updated)
             result = {"outcome": "ordinary_updated" if update else "transition_published",
                       "current_state": updated["current_state"], "transition_authorized": False}
+            if not update and updated["current_state"] == "TESTING" and state["current_state"] != "BLOCKED":
+                result.update(ceiling_warnings(updated))
             if update and updated["approval"] != state["approval"]:
                 from knowledge_operations import publish_approval
                 expected = publish_approval(root, updated, expected, result)
@@ -812,9 +812,7 @@ def _publish(root, ref, expected, request, *, update=False):
                 _sync_dir(target.parent)
             finally:
                 staged.unlink(missing_ok=True)
-            return {"outcome":"ordinary_updated" if update else "transition_published","current_state":updated["current_state"],
-                    "state_sha256":digest_bytes(committed_bytes),"publication_status":"committed",
-                    "transition_authorized":False}
+            return {**result, "state_sha256":digest_bytes(committed_bytes),"publication_status":"committed"}
     except StateConflictError as conflict:
         # Only the shared CAS checks at read, lock entry or pre-replacement
         # may establish a pre-commit refusal. A validator or cleanup error

@@ -399,27 +399,15 @@ def parse_interruptions(values: list[str]) -> list[dict[str, Any]]:
     return reported
 
 
-def tester_work(
-    root: Path, state: dict[str, Any], workflow_id: str, phase: str
-) -> tuple[str | None, int | None]:
-    """Work identity of the stage's tester work and its attempt budget; ``None`` when unknowable.
-
-    Uses ``knowledge_core.work_id`` (design §4.2) with no unit for a whole-stage tester
-    dispatch, so a phase re-entry keeps the same work. Grants count only once their record
-    verifies through the workflow's evidence reader.
-    """
+def tester_work(state: dict[str, Any], workflow_id: str, phase: str) -> str | None:
+    """Digest of the stage's tester work, retained across phase re-entry; ``None`` when unknowable."""
     from check_knowledge_targets import CheckError, canonical_digest
-    from knowledge_core import pointer, work_generation, work_id
-    from knowledge_projection import attempt_budget
-    execution = state.get("execution")
-    k = execution.get("project_knowledge") if isinstance(execution, dict) else None
+    from knowledge_core import work_generation, work_id
     try:
-        work = canonical_digest(work_id(workflow_id, "tester", phase, None,
+        return canonical_digest(work_id(workflow_id, "tester", phase, None,
                                         work_generation(state, "tester", phase, None)))
-        return work, attempt_budget(k if isinstance(k, dict) else {}, work,
-                                    read=lambda ref: pointer(root, workflow_id, ref))
     except (CheckError, ValueError):
-        return None, None
+        return None
 
 
 def attempt_record(
@@ -435,12 +423,12 @@ def attempt_record(
     """Fields shared by delivered and superseded records; delivery-only values start as ``null``.
 
     ``attempt`` counts this work's earlier records, not entries into the phase: a re-entry keeps
-    the work and its consumed budget. ``cycle`` remains the phase-entry label only.
+    the work. ``cycle`` remains the phase-entry label only.
     """
     stage_clock, dispatch_return = block(state, "stage_clock"), block(state, "dispatch_return")
     token = dispatch_return.get("cycle_token")
     cycle = cycle_of(state, phase)
-    slot_id, budget = tester_work(root, state, workflow_id, phase)
+    slot_id = tester_work(state, workflow_id, phase)
     attempt_id = dispatch_return.get("attempt_id")
     attempt = None if slot_id is None else 1 + sum(
         1 for record in existing
@@ -462,7 +450,6 @@ def attempt_record(
         "cycle": cycle,
         "slot_id": slot_id,
         "attempt": attempt,
-        "attempt_budget": budget,
         "cycle_token": token,
         "attempt_id": attempt_id,
         "handle": dispatch_return.get("handle"),

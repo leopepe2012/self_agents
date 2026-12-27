@@ -149,14 +149,22 @@ A remediation re-arm repeats exactly its `debt_refs` and consent, or needs a new
 **C-05d — host loss and terminal reconciliation.** Only the operator stops the disposable host.
 Main must inspect the old workspace and `git diff`; old children or independent jobs may still write.
 A silent attempt can be replaced by a same-work claim or closed by `non-delivery` with `attempt_id` and
-`reason_ref`, without a terminal. Include closure at the limit followed by a genuine user grant.
+`reason_ref`, without a terminal. Include closure followed by an eligible attempt above `slot_attempts`.
+Check the exact warning, original-operation replay and unchanged revision on re-read.
+Main relays each new warning verbatim with the affected work and continues without waiting.
 After a crash behind terminal CAS use `reconcile-snapshot` for the exact retained snapshot and markers,
 then finalize. Keep pin-recovery checks and refusal of live delegated writers, foreign markers and
 wrong OIDs. A reviewer releases its exact parent marker after retaining terminal evidence and before
 `integrated/no_delta` CAS: finalize directly after CAS, reconcile the retained terminal before CAS.
 Check `recovery_resolution` on legal BLOCKED edges after `not_started` and `not_delivered`, review included.
 For everything else use user-consented `cancel`, preserving workspace, delta, evidence and pending Git.
-Record attempt charges, exhaustion, grants, operation replay and unobserved branches separately.
+Record spent attempts, warnings, operation replay and unobserved branches separately.
+Also open a real review and a new TESTING cycle above their ceilings. Check the
+[warning contract](../../orchestration/contracts/RUNTIME_CONTRACT.md#ceiling-warnings):
+attempt before review, TESTING only on the opening transition, and no `warnings` key at or below
+a ceiling. Replay preserves the result without another write. BLOCKED resume neither increases
+`testing.cycle` nor repeats its warning. Check that main does not repeat warnings when re-reading
+the same attempt or transition, but reports a new over-ceiling attempt of the same work again.
 
 **C-06a — historical audit and version separation.** Inventory a terminal v6 workflow after ordinary
 verification. In a private no-Git copy preserve exact scripts, contracts, templates, referenced paths,

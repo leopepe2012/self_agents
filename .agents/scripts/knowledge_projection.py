@@ -9,18 +9,16 @@ from __future__ import annotations
 import copy
 import re
 
-from check_knowledge_targets import CheckError, canonical_digest, evidence_bytes, strict_json
+from check_knowledge_targets import CheckError, evidence_bytes, strict_json
 
 PROJECTION_VERSION = 1
 CONFIG_REF = ".agents/orchestration/orchestration.config.json"
-# Budget of a workflow whose envelope is not installed yet; equals the shipped configuration.
+# Warning ceiling without an installed workflow envelope; equals the shipped configuration.
 DEFAULT_SLOT_ATTEMPTS = 5
 ENVELOPE_FIELDS = ("projection_version", "slot_attempts", "publication_seq", "publications")
 PUBLICATION_FIELDS = frozenset({"publication_seq", "operation_id", "request_digest", "phase", "facts"})
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _KIND = re.compile(r"[a-z][a-z0-9_-]*")
-GRANT_KIND = "grant"
-GRANT_CONTRACT = "knowledge-attempt-grant/v1"
 # Integration receipt, its settlement and the replayable equal-tree proof of an `empty` settlement (§4.4).
 RECEIPT_CONTRACT = "knowledge-integration-receipt/v1"
 SETTLEMENT_CONTRACT = "knowledge-integration-settlement/v1"
@@ -35,16 +33,14 @@ _DELIVERY_SETTLEMENTS = frozenset({"delivered", "remediated"})
 HEAD_KINDS = ("receipt", "evidence", "delivery")
 # Authority-bearing kinds only the host links explicitly (CR-001). A request field of the same
 # name is caller data: it is published as `request_<kind>`, which the fold never interprets.
-HOST_KINDS = frozenset({"grant", "settlement", "successor", "receipt", "attempt", "control", "user_decision"})
+HOST_KINDS = frozenset({"settlement", "successor", "receipt", "attempt", "control", "user_decision"})
 REQUEST_KIND_PREFIX = "request_"
 # Fact kinds that are never a business use (§5.4): they neither seal a correctable evidence head
 # nor turn stale behind a correction. `native_*` lifecycle facts are controls too, and so are
 # the renamed request kinds, exactly as before their rename.
-UNSTALED_KINDS = frozenset({"control", "provenance", "grant", "user_decision", "decision", "budget", "successor",
+UNSTALED_KINDS = frozenset({"control", "provenance", "user_decision", "decision", "successor",
                             "settlement", "attempt", "receipt", "proof", "consent", "claim", "lifecycle",
                             "operation"} | {REQUEST_KIND_PREFIX + kind for kind in HOST_KINDS})
-# Store name of a grant record; only a consistency check against the verified record, never authority.
-_GRANT_REF = re.compile(r"/core-grant-([0-9a-f]{64})-[0-9a-f]{64}\.json")
 
 
 class ProjectionError(ValueError):
@@ -63,7 +59,7 @@ def configured_slot_attempts(root):
 
 
 def envelope(slot_attempts):
-    """Initial projection fields of a fresh workflow: pinned budget, no publication yet."""
+    """Initial projection fields of a fresh workflow: pinned ceiling, no publication yet."""
     if not _positive(slot_attempts):
         raise ProjectionError("slot_attempts must be a positive integer")
     return {"projection_version": PROJECTION_VERSION, "slot_attempts": slot_attempts,
@@ -74,28 +70,10 @@ def has_envelope(k):
     return any(field in k for field in ENVELOPE_FIELDS)
 
 
-def attempt_budget(k, work_id, before_seq=None, read=None):
-    """Attempts one work may spend (design §4.2): pinned `slot_attempts` plus its grants.
-
-    Allocation, live admission and historical replay all read this one value, so an
-    occurrence change or intent revision never resets it. `before_seq` judges a recorded
-    attempt at its publication frontier: only grants published before that sequence
-    count, so a later grant never makes earlier over-budget history valid. `read(pointer)`
-    returns verified retained JSON; a grant counts only once its record verifies (`_budget`).
-    """
-    if not has_envelope(k):
-        return DEFAULT_SLOT_ATTEMPTS
-    issues = envelope_errors(k)
-    if issues:
-        raise ProjectionError("; ".join(issues))
-    budget = _budget(k, before_seq, read)
-    return budget["slot_attempts"] + budget["grants"].get(work_id, 0)
-
-
 def publication_frontier(k, ref):
     """Sequence of the first publication carrying the exact evidence pointer `ref`; None without a log.
 
-    0 means no publication carries it, so it predates the log and every grant in it.
+    0 means no publication carries it, so it predates the log.
     """
     if not has_envelope(k):
         return None
@@ -108,59 +86,8 @@ def publication_frontier(k, ref):
     return 0
 
 
-def grant_store_kind(work_id):
-    """Evidence kind of a grant record for one work digest (see `_GRANT_REF`)."""
-    return GRANT_KIND + "-" + work_id
-
-
-def _budget(k, before_seq=None, read=None):
-    """Pinned budget plus one per verified `grant` fact; grants only ever add from their publication on.
-
-    The log holds committed groups only. A grant counts once, after its record is read and
-    proven to be the host's grant publication (`_grant_work`); without a reader any grant
-    fact fails closed instead of being trusted by its file name.
-    """
-    grants, seen = {}, set()
-    for group in k["publications"]:
-        if before_seq is not None and group["publication_seq"] >= before_seq:
-            break
-        for fact in group["facts"]:
-            if fact["kind"] != GRANT_KIND:
-                continue
-            if read is None:
-                raise ProjectionError(f"Publication {group['publication_seq']} grant needs its verified record")
-            work = _grant_work(group, fact, read)
-            if (fact["ref"]["ref"], fact["ref"]["sha256"]) in seen:
-                continue
-            seen.add((fact["ref"]["ref"], fact["ref"]["sha256"]))
-            grants[work] = grants.get(work, 0) + 1
-    return {"slot_attempts": k["slot_attempts"], "grants": grants}
-
-
-def _grant_work(group, fact, read):
-    """Work digest of one verified host grant; refuses any grant fact the host did not publish.
-
-    The record must be a grant of a work of its workflow, published by the operation that
-    created it, in the exact host group `[grant, user_decision]` that binds its decision.
-    """
-    record = read(fact["ref"])
-    work = record.get("work_id") if isinstance(record, dict) else None
-    match = _GRANT_REF.search(fact["ref"]["ref"])
-    valid = (isinstance(record, dict) and record.get("contract") == GRANT_CONTRACT
-             and isinstance(work, list) and len(work) == 5 and isinstance(record.get("workflow_id"), str)
-             and work[0] == record["workflow_id"] and record.get("slot_id") == canonical_digest(work)
-             and match is not None and match[1] == record["slot_id"]
-             and record.get("operation_id") == group["operation_id"]
-             and group["operation_id"].startswith(record["workflow_id"] + ":")
-             and group["facts"] == [{"kind": GRANT_KIND, "ref": fact["ref"]},
-                                    {"kind": "user_decision", "ref": record.get("user_decision_ref")}])
-    if not valid:
-        raise ProjectionError(f"Publication {group['publication_seq']} grant is not a verified host grant")
-    return record["slot_id"]
-
-
 def spent(records):
-    """Attempts of one work that consumed its budget (design §4.2).
+    """Charged attempts of one work (design §4.2).
 
     A claimed attempt is charged once unless its exact native chain was vetoed.
     A proven `not_started` costs nothing and keeps its ordinal in admission and replay.
@@ -265,7 +192,6 @@ def fold(k, read=None):
     settled_ids = {receipts[rid]["attempt_id"] for rid in settlements if rid in receipts}
     heads = _heads(k, evidence, receipts, receipt_refs, settlements, invalidated, read)
     return {"projection_version": PROJECTION_VERSION, "publication_seq": k["publication_seq"],
-            "budget": _budget(k, read=read),
             "heads": heads, "occurrences": occurrences, "spend": spend,
             "debt": open_debt(attempts.values(), outcomes, settled_ids),
             "receipts": receipts, "settlements": settlements, "settled": sorted(settled_ids),
@@ -736,7 +662,7 @@ def append(root, k, operation_id, request_digest, phase, facts):
 
     A workflow created through the template/fragment path carries no projection field: its
     first committed publication installs the pristine envelope, so the group is publication 1.
-    Only real creation pins the configured budget; this lazy install pins the shipped
+    Only real creation pins the configured warning ceiling; this lazy install pins the shipped
     `DEFAULT_SLOT_ATTEMPTS` and never reads configuration, so `root` is unused here.
     A partial envelope is malformed and refused; `k` changes only on success.
     """
@@ -772,7 +698,7 @@ def request_facts(payload):
     """Evidence pointers a request already carries, in request order; kind names the holding field.
 
     A field named like a host kind yields the neutral `request_<kind>`: only the host's explicit
-    facts (links) carry grant, settlement, successor, receipt, attempt, control or user_decision.
+    facts (links) carry settlement, successor, receipt, attempt, control or user_decision.
     """
     facts = []
     _collect(payload, None, facts)
