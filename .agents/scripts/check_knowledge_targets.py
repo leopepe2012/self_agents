@@ -21,7 +21,6 @@ sys.dont_write_bytecode = True
 
 DOMAIN = ".agents/domain/"
 INDEX = DOMAIN + "index.md"
-UNIT_SCHEDULE_CONTRACT = "knowledge-staging-schedule/v2"
 TARGETS = "knowledge_targets"
 RATIONALES = "no_knowledge_rationale"
 UNMAPPED = "unmapped"
@@ -511,37 +510,6 @@ def strict_candidates(root: Path, head: str) -> set[str]:
     candidates.update(git_paths(git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout))
     return candidates
 
-def no_classification(path: str | None = None):
-    """Inactive classifier: every error keeps its raw type and identity."""
-    return contextlib.nullcontext()
-
-def live_observation(output: dict | None = None):
-    """Classifier for the live workspace reads of a verified S observation (core opt-in only).
-
-    Wrap only an operation that reads the live workspace. A checker error keeps its code, detail, path, exit
-    code and cause; a raw `OSError`/`UnicodeDecodeError` becomes `input_unreadable` with the original detail and
-    cause. Either way `observation` copies the findings/pending rows collected so far from `output` (empty
-    before any), unless an inner classification already set it. Origin comes from this call site, never from
-    the error's code, text or traceback; request, authority and evidence-admission reads stay outside it.
-    """
-    def attach(error: CheckError) -> None:
-        if getattr(error, "observation", None) is None:
-            facts = output or {}
-            error.observation = {"findings": list(facts.get("findings", ())), "pending": list(facts.get("pending", ()))}
-
-    @contextlib.contextmanager
-    def classify(path: str | None = None):
-        try:
-            yield
-        except CheckError as exc:
-            attach(exc)
-            raise
-        except (OSError, UnicodeDecodeError) as exc:
-            error = CheckError("input_unreadable", str(exc), path)
-            attach(error)
-            raise error from exc
-
-    return classify
 
 def baseline_entry(root: Path, path: str) -> dict | None:
     # Nonregular entries (including symlinks, gitlinks/nested worktrees and
@@ -599,8 +567,8 @@ def baseline_matches(root: Path, baseline: dict, controls: dict | None = None) -
     return current==baseline
 
 
-def changed_paths_v2(root: Path, ref: str, *, controls: dict | None = None, live=no_classification) -> set[str]:
-    """Paths whose live bytes/mode differ from the v2 baseline; `live` classifies only the non-control candidate reads."""
+def changed_paths_v2(root: Path, ref: str, *, controls: dict | None = None) -> set[str]:
+    """Paths whose live bytes/mode differ from the v2 baseline."""
     raw = evidence_bytes(root, ref)
     data = strict_json(raw, ref, "baseline_unusable")
     if (not isinstance(data, dict) or set(data) != {"contract", "head", "entries"}
@@ -623,9 +591,7 @@ def changed_paths_v2(root: Path, ref: str, *, controls: dict | None = None, live
     candidates = strict_candidates(root, head)
     changed = set()
     for path in candidates | entries.keys():
-        # Verified controls are admission evidence, not a live candidate observation.
-        with (no_classification if controls and path in controls else live)(path):
-            actual = baseline_entry(root, path)
+        actual = baseline_entry(root, path)
         if path not in entries or actual != entries[path]:
             if (controls and path in controls and path not in entries
                     and actual == controls[path].get("entry")):
@@ -1225,13 +1191,17 @@ def prospective_preview(root: Path, args: argparse.Namespace, output: dict, *,
 # and pins the hashes externally. No helper can establish user approval by itself.
 INTENT_CONTRACT = "knowledge-intent/v2"
 RECONCILE_CONTRACT = "knowledge-reconcile/v2"
+# Approved work still missing at `complete`, by the file that has to change.
+DOC_OBLIGATIONS = frozenset({"target_doc_pending", "target_doc_missing", "target_doc_empty",
+                             "history_reference_missing"})
+INDEX_OBLIGATIONS = frozenset({"registry_operation_pending", "index_delta_missing"})
 INTENT_FIELDS = {"contract", "workflow_id", "approval_ref", "plan_ref", "plan_digest",
                  "planned_paths", "declaration", "declaration_digest", "policy_snapshot",
                  "enabled", "initial_registry_digest", "baseline_registry", "prospective_registry",
-                 "baseline_ref", "baseline_digest", "accuracy_docs", "staging_ref", "staging_digest",
+                 "baseline_ref", "baseline_digest", "accuracy_docs",
                  "previous_intent_digest", "control_paths", "previous_intent_ref", "previous_result_ref",
                  "previous_result_digest", "transition_registry", "transition_registry_digest",
-                 "fulfilled_docs", "superseded_rationales", "staging_schedule"}
+                 "superseded_rationales"}
 
 
 def digest_bytes(data: bytes) -> str:
@@ -1351,8 +1321,7 @@ def valid_workflow_id(value: str) -> None:
 # B02 staged v6 scope evidence. Legacy v5 receipts retain their exact shape.
 SCOPE_CHECK = "knowledge-scope-check/v1"
 SCOPE_FIELDS = {"contract", "workflow_id", "plan_ref", "plan_digest",
-                "policy_digest", "planned_paths", "scope_digest", "controls",
-                "staging_ref", "staging_digest", "staging_schedule"}
+                "policy_digest", "planned_paths", "scope_digest", "controls"}
 STRICT_INTENT_FIELDS = INTENT_FIELDS | {"scope_check_ref", "scope_check_digest"}
 CONTROL_SLOTS = ("implementation_plan", "spec", "tasks")
 RUNTIME_PREFIX = ".agents/orchestration/runtime/"
@@ -1568,29 +1537,9 @@ def scope_controls(root: Path, workflow: str, paths: set[str], artifacts: dict,
     return controls
 
 
-def unit_schedule(value):
-    """Pure format discriminator; the standalone checker needs no runtime import."""
-    return isinstance(value, dict) and value.get("contract") == UNIT_SCHEDULE_CONTRACT
-
-
-def schedule_identity(root: Path, workflow: str, ref: str | None) -> dict:
-    if ref is None:
-        return {"staging_ref": None, "staging_digest": None, "staging_schedule": None}
-    ignored_runtime_ref(root, workflow, ref)
-    if not ref.startswith(RUNTIME_PREFIX + workflow + "-evidence/") or not ref.endswith(".json"):
-        scope_error("Schedule must be canonical workflow JSON evidence", ref)
-    digest = digest_bytes(evidence_bytes(root, ref))
-    schedule = read_staging_schedule(root, ref, digest, planning_only=True)
-    if not unit_schedule(schedule):
-        ids = [schedule["writer_dispatch_id"], *schedule["before_writer_dispatch_ids"]]
-        if any(i != i.strip() or re.search(r"[\x00-\x1f\x7f]", i) for i in ids):
-            scope_error("Schedule IDs must be exact nonblank logical dispatch identities", ref)
-    return {"staging_ref": ref, "staging_digest": digest, "staging_schedule": schedule}
-
-
 def make_scope_check(root: Path, workflow: str, plan: str, policy_digest: str,
                      paths: list[str], artifacts: dict, controls: list[str],
-                     staging: str | None, *, retained_controls=None, registration=None,
+                     *, retained_controls=None, registration=None,
                      verification_revision=None,revision_state=None) -> dict:
     if registration is not None:
         scope_error("Planning registration is not supported")
@@ -1631,8 +1580,7 @@ def make_scope_check(root: Path, workflow: str, plan: str, policy_digest: str,
             "workflow_id": workflow, "plan_ref": plan,
             "plan_digest": digest_bytes(evidence_bytes(root, plan)), "policy_digest": sha_arg(policy_digest),
             "planned_paths": sorted(approved), "scope_digest": canonical_digest(sorted(approved)),
-            "controls": pinned,
-            **schedule_identity(root, workflow, staging)}
+            "controls": pinned}
 
 
 def read_scope_check(root: Path, workflow: str, ref: str, digest: str) -> dict:
@@ -1652,9 +1600,6 @@ def read_scope_check(root: Path, workflow: str, ref: str, digest: str) -> dict:
     sha_arg(value["plan_digest"])
     sha_arg(value["policy_digest"])
     workspace_path(root, value["plan_ref"], "Checked plan")
-    schedule = schedule_identity(root, workflow, value["staging_ref"])
-    if any(value[key] != item for key, item in schedule.items()):
-        scope_error("Approved staging evidence changed", ref)
     folded = {p.casefold() for p in paths}
     seen = set()
     revision_path=None
@@ -1697,7 +1642,7 @@ def scope_matches_intent(root: Path, receipt: dict, *, current: bool = False) ->
         return None
     checked = read_scope_check(root, receipt["workflow_id"], receipt["scope_check_ref"],
                                receipt["scope_check_digest"])
-    for key in ("plan_ref", "plan_digest", "planned_paths", "staging_ref", "staging_digest", "staging_schedule"):
+    for key in ("plan_ref", "plan_digest", "planned_paths"):
         if checked[key] != receipt[key]:
             scope_error("Intent differs from approved scope check: " + key)
     if set(checked["controls"]) != set(receipt["control_paths"]):
@@ -1722,14 +1667,12 @@ def load_intent(root: Path, ref: str, expected: str, workflow: str) -> dict:
             raise ValueError("Intent identity or shape mismatch")
         for key in ("plan_digest", "baseline_digest", "declaration_digest"):
             sha_arg(receipt[key])
-        for key in ("initial_registry_digest", "staging_digest", "previous_intent_digest",
+        for key in ("initial_registry_digest", "previous_intent_digest",
                     "previous_result_digest", "transition_registry_digest"):
             if receipt[key] is not None:
                 sha_arg(receipt[key])
-        if ((receipt["staging_ref"] is None) != (receipt["staging_digest"] is None)
-                or (receipt["staging_ref"] is not None and not isinstance(receipt["staging_ref"], str))
-                or canonical_digest(receipt["declaration"]) != receipt["declaration_digest"]):
-            raise ValueError("Intent declaration or staging digest mismatch")
+        if canonical_digest(receipt["declaration"]) != receipt["declaration_digest"]:
+            raise ValueError("Intent declaration digest mismatch")
         if not all(isinstance(path, str) and isinstance(digest, str)
                    and re.fullmatch(r"[0-9a-f]{64}", digest)
                    for path, digest in receipt["accuracy_docs"].items()):
@@ -1743,14 +1686,9 @@ def load_intent(root: Path, ref: str, expected: str, workflow: str) -> dict:
                 raise ValueError("Invalid lineage pointer")
             if pointer is not None:
                 evidence_bytes(root, pointer, digest)
-        if (not isinstance(receipt["fulfilled_docs"], list) or not all(isinstance(p, str) for p in receipt["fulfilled_docs"])
-                or not isinstance(receipt["superseded_rationales"], list)
+        if (not isinstance(receipt["superseded_rationales"], list)
                 or not all(isinstance(d, str) and re.fullmatch(r"[0-9a-f]{64}", d) for d in receipt["superseded_rationales"])):
-            raise ValueError("Invalid carried obligations")
-        if receipt["staging_ref"] is None and receipt["staging_schedule"] is not None:
-            raise ValueError("Unexpected staging schedule")
-        if receipt["staging_ref"] is not None and not isinstance(receipt["staging_schedule"], dict):
-            raise ValueError("Missing staging schedule")
+            raise ValueError("Invalid superseded rationales")
         planned = checked_paths(root, receipt["planned_paths"])
         if set(receipt) == STRICT_INTENT_FIELDS:
             scope_matches_intent(root, receipt)
@@ -1761,7 +1699,7 @@ def load_intent(root: Path, ref: str, expected: str, workflow: str) -> dict:
         transition, transition_digest = transition_for(root, receipt)
         if receipt["previous_intent_ref"] is None and (registry_identity(transition) != registry_identity(before)
                 or transition_digest != receipt["initial_registry_digest"] or receipt["previous_result_ref"] is not None
-                or receipt["fulfilled_docs"] or receipt["superseded_rationales"]):
+                or receipt["superseded_rationales"]):
             raise ValueError("Initial intent cannot carry revision evidence")
         if not receipt["enabled"]:
             if snapshot_enabled(snapshot) or receipt["declaration"] is not None or before or after:
@@ -1817,37 +1755,9 @@ def accepted_result(root: Path, ref: str, digest: str, workflow: str, intent_dig
     value = evidence_json(root, ref, digest)
     if (value.get("reconcile_contract") != RECONCILE_CONTRACT or value.get("phase") != "result"
             or value.get("workflow_id") != workflow or value.get("intent_digest") != intent_digest
-            or value.get("outcome") not in ("pending", "passed", "enabled_no_capture_required", "not_enabled")
-            or value.get("findings") != [] or not isinstance(value.get("pending"), list)):
+            or value.get("outcome") not in ("passed", "enabled_no_capture_required", "not_enabled")
+            or value.get("findings") != []):
         raise CheckError("evidence_unusable", "Expected accepted result for previous intent", ref)
-    return value
-
-
-def pending_keys(items: list) -> set:
-    try:
-        return {(item["code"], item["capability"], item["path"]) for item in items}
-    except (TypeError, KeyError) as exc:
-        raise CheckError("evidence_unusable", "Malformed pending obligations") from exc
-
-
-def read_staging_schedule(root: Path, ref: str, digest: str | None = None, *, planning_only=False) -> dict:
-    raw = evidence_bytes(root, ref, digest)
-    value = strict_json(raw, ref, "staging_invalid")
-    if unit_schedule(value):
-        if not planning_only:
-            raise CheckError("unit_staging_not_enabled",
-                             "Logical schedule v2 requires an explicit read-only validation or checked core context", ref)
-        # Explicit read-only format validation is also used during historical
-        # verification; it does not authorize binding, dispatch or deferral.
-        from knowledge_staging_schedule import validate_unit_schedule
-        return validate_unit_schedule(value)
-    if (not isinstance(value, dict) or set(value) != {"writer_dispatch_id", "before_writer_dispatch_ids"}
-            or not isinstance(value["writer_dispatch_id"], str) or not value["writer_dispatch_id"].strip()
-            or not isinstance(value["before_writer_dispatch_ids"], list)
-            or not all(isinstance(item, str) and item.strip() for item in value["before_writer_dispatch_ids"])
-            or len(set(value["before_writer_dispatch_ids"])) != len(value["before_writer_dispatch_ids"])
-            or value["writer_dispatch_id"] in value["before_writer_dispatch_ids"]):
-        raise CheckError("staging_invalid", "Expected unique earlier dispatch IDs and one writer deadline", ref)
     return value
 
 
@@ -1897,11 +1807,10 @@ def revision_preserves(old: dict, new: dict, after: dict[str, Row], superseded: 
 def direct_plan_content_only(old_check, scope_check):
     """Only raw bytes of the same authoritative plan may differ.
 
-    Scope, schedule, control membership, ownership and mode stay exact.
+    Scope, control membership, ownership and mode stay exact.
     This predicate alone is not ordinary revision authorization.
     """
-    identity_fields = ("planned_paths", "staging_ref", "staging_digest", "staging_schedule",
-                       "plan_ref", "policy_digest")
+    identity_fields = ("planned_paths", "plan_ref", "policy_digest")
     if any(old_check[key] != scope_check[key] for key in identity_fields):
         return False
     old_controls, new_controls = old_check["controls"], scope_check["controls"]
@@ -1921,8 +1830,7 @@ def direct_plan_content_only(old_check, scope_check):
             and after["entry"]["sha256"] == scope_check["plan_digest"])
 
 
-def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_revision=False, logical_plan=None,
-                logical_preview=False, unit_chain=False) -> None:
+def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_revision=False) -> None:
     valid_workflow_id(args.workflow_id)
     paths = checked_paths(root, args.planned_path)
     plan_bytes = evidence_bytes(root, args.implementation_plan, args.approved_plan_sha256)
@@ -1943,9 +1851,8 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
                 or scope_check["plan_digest"] != digest_bytes(plan_bytes)
                 or scope_check["policy_digest"] != args.policy_snapshot_sha256
                 or scope_check["planned_paths"] != sorted(paths)
-                or scope_check["staging_ref"] != args.staging_ref
                 or set(scope_check["controls"]) != set(args.control_path)):
-            scope_error("Intent arguments differ from checked scope, policy, plan or staging")
+            scope_error("Intent arguments differ from checked scope, policy or plan")
         verify_scope_controls(root, scope_check)
         strict_v6_git_boundary(root,scope_check["controls"])
         controls = set(scope_check["controls"])
@@ -1970,11 +1877,10 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
             old_check = scope_matches_intent(root, prior)
             if old_check.get("contract")!=scope_check.get("contract"):
                 scope_error("Revision cannot change checked scope contract")
-            changed_identity = any(old_check[key] != scope_check[key] for key in
-                                   ("planned_paths", "controls", "staging_ref", "staging_digest", "staging_schedule"))
+            changed_identity = any(old_check[key] != scope_check[key] for key in ("planned_paths", "controls"))
             if args.approval_ref == prior["approval_ref"] and changed_identity:
                 if not direct_revision or not direct_plan_content_only(old_check, scope_check):
-                    scope_error("Changed scope, controls or schedule requires new explicit approval")
+                    scope_error("Changed scope or controls requires new explicit approval")
         if (prior["baseline_ref"] != args.baseline or prior["baseline_digest"] != digest_bytes(baseline)
                 or prior["plan_ref"] != args.implementation_plan or prior["policy_snapshot"] != snapshot
                 or not set(prior["planned_paths"]).issubset(paths)
@@ -2031,7 +1937,6 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
     declaration = None
     after = before
     accuracy_docs = {}
-    fulfilled_docs = set(prior["fulfilled_docs"]) if prior else set()
     if enabled:
         bootstrap, targets, changes, rationales = parse_v2_declaration(
             plan_bytes.decode("utf-8-sig"), args.implementation_plan)
@@ -2058,12 +1963,6 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
                 if (previous.get("actual_registry") != registry_data(rows)
                         or previous.get("registry_digest") != output["registry_digest"]):
                     raise CheckError("revision_conflict", "Registry differs from last accepted result", INDEX, exit_code=1)
-                pending = pending_keys(previous["pending"])
-                fulfilled_docs.update(target["doc"] for cap, target in old["targets"].items()
-                                      if ("target_doc_pending", cap, target["doc"]) not in pending)
-            for doc in fulfilled_docs:
-                if doc not in delta or not (read_optional_bytes(root, doc) or b"").strip():
-                    raise CheckError("completed_obligation_rolled_back", "Previously completed doc is no longer fulfilled", doc, exit_code=1)
         output["findings"].extend(prospective_findings(
             root, before, after, targets, changes, rationales, paths, bootstrap,
             initial_digest is None, prior["declaration"]["targets"] if prior else None))
@@ -2081,27 +1980,6 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
         before = after = {}
         if snapshot["policy_mode"] == "opt_in" and output["registry_status"] != "missing":
             raise CheckError("registry_conflict", "Inactive opt-in cannot silently acquire a registry", INDEX, exit_code=1)
-    staging_digest = None
-    staging_schedule = None
-    if args.staging_ref:
-        staging_digest = digest_bytes(evidence_bytes(root, args.staging_ref))
-        staging_schedule = read_staging_schedule(root, args.staging_ref, staging_digest,
-                                                 planning_only=logical_plan is not None)
-        if unit_schedule(staging_schedule):
-            from knowledge_staging_schedule import logical_migration
-            migration=logical_migration(logical_plan)
-            if (logical_plan is None or scope_check is None or not enabled
-                    or (prior is not None and (migration is None or direct_revision or args.approval_ref==prior["approval_ref"]))
-                    or (prior is None and migration is not None)
-                    or logical_plan.get("plan_digest") != digest_bytes(plan_bytes)
-                    or logical_plan.get("scope_check") != {"ref":scope_ref,"sha256":scope_digest}
-                    or (args.approval_ref == "candidate-only") != logical_preview
-                    or (logical_preview and migration is None)):
-                raise CheckError("unit_staging_not_enabled", "Logical staging requires checked fresh or migrated core binding")
-            from knowledge_execution_units import verify_source, verify_staging_plan
-            # `unit_chain` comes only from the checked core binding's verified S profile.
-            verify_source(logical_plan, plan_bytes, chain=unit_chain)
-            verify_staging_plan(logical_plan, scope_check, plan_bytes)
     receipt = {"contract": INTENT_CONTRACT, "workflow_id": args.workflow_id,
                "approval_ref": args.approval_ref, "plan_ref": args.implementation_plan,
                "plan_digest": digest_bytes(plan_bytes), "planned_paths": sorted(paths),
@@ -2109,34 +1987,27 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
                "policy_snapshot": snapshot, "enabled": enabled, "initial_registry_digest": initial_digest,
                "baseline_registry": registry_data(before), "prospective_registry": registry_data(after),
                "baseline_ref": args.baseline, "baseline_digest": digest_bytes(baseline),
-               "accuracy_docs": accuracy_docs, "staging_ref": args.staging_ref,
-               "staging_digest": staging_digest, "previous_intent_digest": args.previous_intent_sha256,
+               "accuracy_docs": accuracy_docs, "previous_intent_digest": args.previous_intent_sha256,
                "control_paths": sorted(controls), "previous_intent_ref": args.previous_intent,
                "previous_result_ref": previous_ref, "previous_result_digest": previous_digest,
                "transition_registry": registry_data(rows if enabled else {}),
                "transition_registry_digest": output["registry_digest"],
-               "fulfilled_docs": sorted(fulfilled_docs), "superseded_rationales": sorted(superseded),
-               "staging_schedule": staging_schedule}
+               "superseded_rationales": sorted(superseded)}
     if scope_check:
         receipt.update(scope_check_ref=scope_ref, scope_check_digest=scope_digest)
         scope_matches_intent(root, receipt, current=True)
-    if prior and unit_schedule(staging_schedule):
-        from knowledge_execution_units import verify_pre_migration_intent
-        verify_pre_migration_intent(prior,receipt,logical_plan)
     output.update(knowledge_intent=receipt, enabled=enabled, outcome="passed" if enabled else "not_enabled")
 
 
-def review_snapshot(root: Path, changed: set[str], raw_registry: str | None, accuracy: dict, *, overrides=None,
-                    live=no_classification) -> str:
+def review_snapshot(root: Path, changed: set[str], raw_registry: str | None, accuracy: dict, *, overrides=None) -> str:
     files = {}
     for path in sorted(changed):
         if overrides and path in overrides:
             files[path]=overrides[path]
             continue
-        with live(path):
-            data = read_optional_bytes(root, path)
-            files[path] = None if data is None else {
-                "sha256": digest_bytes(data), "mode": stat.S_IMODE((root / path).lstat().st_mode)}
+        data = read_optional_bytes(root, path)
+        files[path] = None if data is None else {
+            "sha256": digest_bytes(data), "mode": stat.S_IMODE((root / path).lstat().st_mode)}
     return canonical_digest({"files": files, "registry": raw_registry, "accuracy_docs": accuracy})
 
 
@@ -2147,8 +2018,20 @@ def compare_review_receipt(root: Path, args: argparse.Namespace, output: dict, o
     if (reviewed.get("reconcile_contract") != RECONCILE_CONTRACT or reviewed.get("phase") != "review"
             or reviewed.get("workflow_id") != args.workflow_id or reviewed.get("intent_digest") != args.intent_sha256
             or reviewed.get("outcome") != outcome or reviewed.get("findings") != []
-            or reviewed.get("pending") != [] or reviewed.get("snapshot_digest") != output["snapshot_digest"]):
+            or reviewed.get("snapshot_digest") != output["snapshot_digest"]):
         output["findings"].append(finding("review_snapshot_mismatch", "Accepted review must cover the final relevant delta"))
+
+
+def registry_bytes_drifted(earlier: dict, current: dict) -> bool:
+    """Same rows, different index bytes; a receipt that captured no registry never matches."""
+    return ("actual_registry" in current and earlier.get("actual_registry") == current["actual_registry"]
+            and earlier.get("registry_digest") != current.get("registry_digest"))
+
+
+def verify_dispatch_registry(preflight: dict, result: dict) -> None:
+    """A retry may start from rows the previous result never saw, so its own preflight must hold too."""
+    if registry_bytes_drifted(preflight, result):
+        raise CheckError("registry_conflict", "Registry bytes changed after preflight without a semantic operation", INDEX)
 
 
 def compare_previous_result(root: Path, args: argparse.Namespace, output: dict) -> None:
@@ -2157,80 +2040,54 @@ def compare_previous_result(root: Path, args: argparse.Namespace, output: dict) 
     previous = evidence_json(root, args.previous_result, args.previous_result_sha256)
     if (previous.get("reconcile_contract") != RECONCILE_CONTRACT or previous.get("phase") != "result"
             or previous.get("workflow_id") != args.workflow_id or previous.get("intent_digest") != args.intent_sha256
-            or previous.get("outcome") not in ("pending", "passed", "enabled_no_capture_required", "not_enabled")
-            or previous.get("findings") != [] or not isinstance(previous.get("pending"), list)):
+            or previous.get("outcome") not in ("passed", "enabled_no_capture_required", "not_enabled")
+            or previous.get("findings") != []):
         raise CheckError("evidence_unusable", "Previous result is not an accepted checkpoint for this intent")
-    schedule = output.get("staging_schedule") or {}
-    if output["pending"] and previous.get("dispatch_id") == schedule.get("writer_dispatch_id"):
-        if schedule.get("writer_dispatch_id"):
-            output["findings"].append(finding("staging_deadline_reached", "Writer deadline has already been reached"))
-    if pending_keys(output["pending"]) - pending_keys(previous["pending"]):
-        output["findings"].append(finding("completed_obligation_rolled_back", "Previously fulfilled obligation is pending again"))
-    if ("actual_registry" in output and previous.get("actual_registry") == output["actual_registry"]
-            and previous.get("registry_digest") != output["registry_digest"]):
+    if registry_bytes_drifted(previous, output):
         output["findings"].append(finding("registry_conflict", "Registry bytes changed since prior accepted result without a semantic operation", path=INDEX))
 
 
-def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, observe_policy_drift: bool = True,
-                     logical_context=None, observe_live: bool = False) -> None:
-    # observe_live is supplied only by core for verified S logical preflight/result: it classifies the live reads
-    # (candidate delta, registry, accuracy/target docs, final snapshot) as observation failures. No CLI field sets it.
+def missing_obligations(root: Path, args: argparse.Namespace, plan: str, targets: dict, changes: dict,
+                        pending: list[dict], aggregate: set[str], touched: set[str]) -> list[dict]:
+    """Approved knowledge the final aggregate still lacks; judged only at `complete`.
+
+    A target is owed when a changed source maps to it or its registry operation was declared.
+    A target document that did change must be valid even when it was not owed.
+    """
+    findings = list(pending)
+    if changes and not pending and INDEX not in aggregate:
+        findings.extend(finding("index_delta_missing", "Approved registry mutation absent from aggregate delta", cap, INDEX)
+                        for cap in sorted(changes))
+    folder = workspace_path(root, plan, "Implementation plan").parent
+    ignored = bool(targets) and git(root, "check-ignore", "-q", "--", plan, allowed=(0, 1)).returncode == 0
+    for cap, target in sorted(targets.items()):
+        doc = target["doc"]
+        if doc not in aggregate:
+            if cap in touched or cap in changes:
+                findings.append(finding("target_doc_pending", "Approved doc is absent from aggregate delta", cap, doc))
+            continue
+        data = read_optional_bytes(root, doc)
+        if data is None or not data.strip():
+            findings.append(finding("target_doc_missing" if data is None else "target_doc_empty",
+                                    "Changed target requires nonempty content", cap, doc))
+            continue
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = ""  # Undecodable text proves no history; report it so the document can be repaired.
+        history_ok = (re.search(rf"(?<![\w-]){re.escape(args.workflow_id)}(?![\w-])", text)
+                      if ignored else history_link(text, root / doc, folder))
+        if not history_ok:
+            findings.append(finding("history_reference_missing", "Changed target lacks approved plan/workflow history", cap, doc))
+    return findings
+
+
+def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, observe_policy_drift: bool = True) -> None:
     valid_workflow_id(args.workflow_id)
     receipt = getattr(args, "loaded_intent", None) or load_intent(root, args.intent, args.intent_sha256, args.workflow_id)
-    schedule,amendment_head=getattr(args,"verified_schedule",(receipt["staging_schedule"],None))
-    state_ref=getattr(args,"schedule_state",None)
-    state_sha=getattr(args,"schedule_state_sha256",None)
-    if bool(state_ref)!=bool(state_sha):
-        raise CheckError("evidence_unusable","Schedule state and SHA-256 required together")
-    if state_ref:
-        if state_ref!=f"{RUNTIME_PREFIX}{args.workflow_id}.json":
-            scope_error("Schedule state must be canonical runtime")
-        ignored_runtime_ref(root,args.workflow_id,state_ref)
-        state=evidence_json(root,state_ref,state_sha)
-        from knowledge_core import context,pointer
-        k,bound,workflow=context(root,state)
-        if k["intent"]!={"ref":args.intent,"sha256":args.intent_sha256} or bound!=receipt:
-            scope_error("Schedule state differs from bound intent")
-        from knowledge_staging_schedule import effective_schedule
-        schedule,amendment_head=effective_schedule(root,state,receipt)
-        if args.phase=="result":
-            boundary=pointer(root,workflow,k["outstanding_boundary"])
-            if (boundary["dispatch_id"]!=args.dispatch_id or boundary["state"]=="TESTING" and args.allow_pending
-                    or boundary["baseline"]!={"ref":args.dispatch_baseline,"sha256":args.dispatch_baseline_sha256}):
-                scope_error("Schedule state differs from actual armed dispatch baseline")
-    logical = unit_schedule(receipt["staging_schedule"]) or unit_schedule(schedule)
-    migration_anchor=None
-    if logical:
-        # No CLI switch or Namespace field authorizes this adapter. The core
-        # facade supplies a verified runtime context and ordinary outcome.
-        if (logical_context is None or not unit_schedule(schedule)
-                or receipt["staging_schedule"] != schedule or amendment_head is not None
-                or receipt.get("enabled") is not True):
-            raise CheckError("unit_staging_not_enabled", "Logical staging requires verified core context")
-        from knowledge_staging_schedule import dispatch_authority,validate_migration
-        boundary, ordinary_success = logical_context[:2]
-        migration_anchor=validate_migration(receipt,schedule,logical_context[2] if len(logical_context)==3 else None)
-        if args.phase == "result":
-            if (not isinstance(boundary, dict) or type(ordinary_success) is not bool
-                    or boundary.get("workflow_id") != args.workflow_id
-                    or boundary.get("intent_digest") != args.intent_sha256
-                    or boundary.get("dispatch_id") != args.dispatch_id
-                    or boundary.get("baseline") != {"ref":args.dispatch_baseline,"sha256":args.dispatch_baseline_sha256}):
-                raise CheckError("unit_staging_invalid", "Logical reconciliation boundary differs")
-            kind, identity = dispatch_authority(schedule, boundary)
-            if boundary.get("staging_slot") != identity:
-                raise CheckError("unit_staging_invalid", "Logical reconciliation reservation differs")
-            allowed = kind == "earlier" or (kind == "writer" and not ordinary_success)
-            if args.allow_pending != allowed:
-                raise CheckError("unit_staging_invalid", "Pending permission differs from checked ordinary outcome")
-        elif boundary is not None or ordinary_success is not None or args.allow_pending:
-            raise CheckError("unit_staging_invalid", "Only a checked result may leave logical debt")
     output.update(reconcile_contract=RECONCILE_CONTRACT, phase=args.phase, workflow_id=args.workflow_id,
-                  intent_digest=args.intent_sha256, enabled=receipt["enabled"], pending=[], snapshot_digest=None,
-                  dispatch_id=getattr(args, "dispatch_id", None), staging_schedule=schedule)
-    if amendment_head is not None:
-        output["staging_amendment"]=amendment_head
-    live = live_observation(output) if observe_live else no_classification
+                  intent_digest=args.intent_sha256, enabled=receipt["enabled"], snapshot_digest=None,
+                  dispatch_id=getattr(args, "dispatch_id", None))
     plan = receipt["plan_ref"]
     plan_data = evidence_bytes(root, plan, receipt["plan_digest"])
     evidence_bytes(root, receipt["baseline_ref"], receipt["baseline_digest"])
@@ -2238,8 +2095,8 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
         if not args.dispatch_baseline or not args.dispatch_baseline_sha256:
             raise CheckError("evidence_unusable", "Result requires verified dispatch baseline and digest")
         evidence_bytes(root, args.dispatch_baseline, args.dispatch_baseline_sha256)
-    elif args.dispatch_baseline or args.dispatch_baseline_sha256 or args.allow_pending:
-        raise CheckError("evidence_unusable", "Dispatch baseline and pending apply only to result")
+    elif args.dispatch_baseline or args.dispatch_baseline_sha256:
+        raise CheckError("evidence_unusable", "Dispatch baseline applies only to result")
     if args.phase == "complete":
         if not args.review_receipt or not args.review_receipt_sha256:
             raise CheckError("evidence_unusable", "Completion requires the accepted review-readiness receipt")
@@ -2247,15 +2104,6 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
         raise CheckError("evidence_unusable", "Review receipt applies only to completion")
     if bool(args.previous_result) != bool(args.previous_result_sha256):
         raise CheckError("evidence_unusable", "Previous result ref and digest must be supplied together")
-    if args.allow_pending:
-        if not receipt["staging_ref"]:
-            raise CheckError("evidence_unusable", "Pending requires approved staging evidence")
-        pinned = read_staging_schedule(root, receipt["staging_ref"], receipt["staging_digest"],
-                                       planning_only=logical)
-        if logical and pinned != schedule:
-            raise CheckError("unit_staging_invalid", "Logical staging differs from pinned evidence")
-        if not logical and (not schedule or getattr(args, "dispatch_id", None) not in schedule["before_writer_dispatch_ids"]):
-            raise CheckError("staging_deadline_reached", "Dispatch is not approved to leave knowledge pending", exit_code=1)
     snapshot = receipt["policy_snapshot"]
     # Bound core enforcement consumes the immutable approved policy; the
     # live project configuration is only used for optional drift telemetry.
@@ -2275,9 +2123,9 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
     if controls != set(receipt["control_paths"]):
         raise CheckError("evidence_unusable", "Control artifact scope differs from approved intent")
     trusted=checked["controls"] if checked else None
-    aggregate = changed_paths_v2(root, receipt["baseline_ref"],controls=trusted,live=live) - controls
+    aggregate = changed_paths_v2(root, receipt["baseline_ref"],controls=trusted) - controls
     dispatch = (aggregate if args.dispatch_baseline == receipt["baseline_ref"] else
-                changed_paths_v2(root, args.dispatch_baseline,controls=trusted,live=live) - controls) if args.phase == "result" else set()
+                changed_paths_v2(root, args.dispatch_baseline,controls=trusted) - controls) if args.phase == "result" else set()
     delta = aggregate | dispatch
     output["changed_paths"] = sorted(delta)
     for path in sorted(delta - paths):
@@ -2297,20 +2145,19 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
         raise CheckError("evidence_unusable", "Normalized declaration differs from approved intent", plan)
     before = registry_from_data(root, receipt["baseline_registry"])
     after = registry_from_data(root, receipt["prospective_registry"])
-    with live(INDEX):
-        current, raw_digest = current_registry(root)
+    current, raw_digest = current_registry(root)
     transition, transition_digest = transition_for(root, receipt)
     conflicts, pending = registry_reconciliation(transition, after, current, transition_digest, raw_digest)
     if receipt["initial_registry_digest"] is not None and raw_digest is None:
         if not any(item["code"] == "registry_removed" for item in conflicts):
             conflicts.append(finding("registry_removed", "Original registry is missing", path=INDEX))
     output["findings"].extend(conflicts)
-    output["pending"].extend(pending)
     output["actual_registry"] = registry_data(current)
     output["registry_digest"] = raw_digest
 
     covered = {(item["capability"], path) for item in rationales for path in item["paths"]}
     declared_docs = {target["doc"] for target in targets.values()}
+    touched = set()
     for path in sorted(delta):
         if path == INDEX:
             if not changes:
@@ -2322,61 +2169,27 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
             continue
         caps = {cap for cap, row in before.items() if row.matches(path)} | {
             cap for cap, row in after.items() if row.matches(path)}
+        touched |= caps
         for cap in sorted(caps or {UNMAPPED}):
             if cap not in targets and (cap, path) not in covered:
                 output["findings"].append(finding("actual_capability_uncovered", "Actual path lacks an approved decision", cap, path))
 
     for doc, digest in receipt["accuracy_docs"].items():
-        with live(doc):
-            data = read_optional_bytes(root, doc)
+        data = read_optional_bytes(root, doc)
         if data is None or digest_bytes(data) != digest:
             output["findings"].append(finding("accuracy_doc_changed", "Verified register-only/accuracy doc changed", path=doc))
-    # Reuse history and aggregate-delta semantics from v1. Only not-yet-written
-    # obligations can be pending; deletion/empty or invalid written docs are findings.
-    plan_path = workspace_path(root, plan, "Implementation plan")
-    for cap, target in targets.items():
-        doc = target["doc"]
-        with live(doc):
-            data = read_optional_bytes(root, doc)
-        if doc not in aggregate:
-            if doc in receipt["fulfilled_docs"]:
-                output["findings"].append(finding("completed_obligation_rolled_back", "Previously fulfilled doc reverted across revision", cap, doc))
-            output["pending"].append(finding("target_doc_pending", "Approved doc is absent from aggregate delta", cap, doc))
-            if target["operation"] == "update" and data is None:
-                output["findings"].append(finding("target_doc_missing", "Existing approved doc disappeared", cap, doc))
-            continue
-        if data is None or not data.strip():
-            output["findings"].append(finding("target_doc_missing" if data is None else "target_doc_empty",
-                                               "Changed target requires nonempty content", cap, doc))
-            continue
-        ignored = git(root, "check-ignore", "-q", "--", plan, allowed=(0, 1)).returncode == 0
-        with live(doc):
-            text = data.decode("utf-8-sig")
-        history_ok = (re.search(rf"(?<![\w-]){re.escape(args.workflow_id)}(?![\w-])", text)
-                      if ignored else history_link(text, root / doc, plan_path.parent))
-        if not history_ok:
-            output["findings"].append(finding("history_reference_missing", "Changed target lacks approved plan/workflow history", cap, doc))
-    if changes and registry_identity(current) == registry_identity(after) and INDEX not in aggregate:
-        output["findings"].append(finding("index_delta_missing", "Approved registry mutation absent from aggregate delta", path=INDEX))
     compare_previous_result(root, args, output)
-    if output["pending"] and not args.allow_pending and args.phase != "preflight":
-        output["findings"].extend(output["pending"])
     if output["findings"]:
         return
     if args.phase == "preflight":
-        if migration_anchor is not None and not args.previous_result:
-            from knowledge_staging_schedule import verify_migration_preflight
-            verify_migration_preflight(migration_anchor,output,
-                snapshot=review_snapshot(root,aggregate,raw_digest,receipt["accuracy_docs"]))
         output["outcome"] = "ready"
         return
-    output["snapshot_digest"] = review_snapshot(root, aggregate, raw_digest, receipt["accuracy_docs"], live=live)
-    if output["pending"]:
-        output["outcome"] = "pending"
-        return
+    output["snapshot_digest"] = review_snapshot(root, aggregate, raw_digest, receipt["accuracy_docs"])
     outcome = "passed" if targets or changes else "enabled_no_capture_required"
     compare_review_receipt(root, args, output, outcome)
     output["outcome"] = outcome
+    if args.phase == "complete":
+        output["findings"].extend(missing_obligations(root, args, plan, targets, changes, pending, aggregate, touched))
 
 
 
@@ -2403,7 +2216,6 @@ def arguments(argv: list[str]) -> argparse.Namespace:
                 command.add_argument("--policy-snapshot", required=True)
                 command.add_argument("--policy-snapshot-sha256", required=True, type=sha_arg)
                 command.add_argument("--propose-opt-in-bootstrap", action="store_true")
-                command.add_argument("--staging-ref")
                 command.add_argument("--scope-check")
                 command.add_argument("--scope-check-sha256", type=sha_arg)
                 command.add_argument("--previous-intent")
@@ -2417,14 +2229,11 @@ def arguments(argv: list[str]) -> argparse.Namespace:
                 command.add_argument("--intent-sha256", required=True, type=sha_arg)
                 command.add_argument("--dispatch-baseline")
                 command.add_argument("--dispatch-baseline-sha256", type=sha_arg)
-                command.add_argument("--allow-pending", action="store_true")
                 command.add_argument("--dispatch-id")
                 command.add_argument("--previous-result")
                 command.add_argument("--previous-result-sha256", type=sha_arg)
                 command.add_argument("--review-receipt")
                 command.add_argument("--review-receipt-sha256", type=sha_arg)
-                command.add_argument("--schedule-state")
-                command.add_argument("--schedule-state-sha256", type=sha_arg)
             continue
         if mode in ("status", "prospective"):
             command.add_argument("--contract", choices=("v2",), required=True)

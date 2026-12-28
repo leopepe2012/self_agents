@@ -40,9 +40,6 @@ class ScopeEvidenceTests(unittest.TestCase):
         # Fixture may ignore plan artifacts: force-add exactly these controls.
         self.git("add", "-f", "--", self.plan, self.spec, self.verification)
         self.ws.commit("tracked planning controls")
-        self.schedule = self.folder + "schedule.json"
-        self.save(self.schedule, {"writer_dispatch_id": "writer",
-                                  "before_writer_dispatch_ids": ["prep", "pre"]})
 
     def git(self, *args):
         subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
@@ -51,11 +48,10 @@ class ScopeEvidenceTests(unittest.TestCase):
         self.ws.write(path, json.dumps(obj, sort_keys=True))
         return sha256((self.root / path).read_bytes())
 
-    def check(self, *, controls=None, paths=None, staging=True):
+    def check(self, *, controls=None, paths=None):
         return make_scope_check(self.root, self.workflow, self.plan, "a"*64,
                                 paths if paths is not None else [self.source],
-                                self.artifacts, controls if controls is not None else [self.plan],
-                                self.schedule if staging else None)
+                                self.artifacts, controls if controls is not None else [self.plan])
 
     def pin(self, checked):
         ref = self.folder + "scope.json"
@@ -68,12 +64,11 @@ class ScopeEvidenceTests(unittest.TestCase):
         except CheckError as exc:
             self.fail(f"{description} was refused: {exc}")
 
-    def test_exact_controls_and_schedule(self):
+    def test_exact_controls(self):
         checked = self.kgf_accept("committed control scope", self.check, controls=[self.plan, self.spec])
         ref, digest = self.pin(checked)
         self.assertEqual(read_scope_check(self.root, self.workflow, ref, digest), checked)
         self.kgf_accept("committed control verification", verify_scope_controls, self.root, checked)
-        self.assertEqual(checked["staging_schedule"]["before_writer_dispatch_ids"], ["prep", "pre"])
         control = checked["controls"][self.plan]
         self.assertEqual(control["kind"], "worktree_plan")
         self.assertIsNone(control["index_entry"])
@@ -116,21 +111,16 @@ class ScopeEvidenceTests(unittest.TestCase):
                     self.check(controls=[],paths=[self.source,candidate])
         self.assertEqual(self.check(controls=[self.plan])["planned_paths"],[self.source])
 
-    def test_control_mutation_and_schedule_substitution(self):
+    def test_control_mutation_is_refused(self):
         checked = self.check()
-        ref, digest = self.pin(checked)
         self.ws.write(self.plan, "# changed")
         with self.assertRaises(CheckError):
             verify_scope_controls(self.root, checked)
-        self.save(self.schedule, {"writer_dispatch_id": "different", "before_writer_dispatch_ids": ["prep"]})
-        with self.assertRaises(CheckError):
-            read_scope_check(self.root, self.workflow, ref, digest)
 
-    def test_schedule_absent_and_intent_mismatch(self):
-        checked = self.check(staging=False)
+    def test_intent_mismatch(self):
+        checked = self.check()
         ref, digest = self.pin(checked)
-        intent = {key: checked[key] for key in ("plan_ref", "plan_digest", "planned_paths",
-                                               "staging_ref", "staging_digest", "staging_schedule")}
+        intent = {key: checked[key] for key in ("plan_ref", "plan_digest", "planned_paths")}
         intent.update(workflow_id=self.workflow, control_paths=[self.plan],
                       scope_check_ref=ref, scope_check_digest=digest)
         self.assertEqual(scope_matches_intent(self.root, intent, current=True), checked)
@@ -390,7 +380,6 @@ class ScopeEvidenceTests(unittest.TestCase):
     def test_linked_evidence_folder_does_not_break_workflow_state_ref_in_pass(self):
         state = f".agents/orchestration/runtime/{self.workflow}.json"
         self.save(state, {})
-        shutil.rmtree(self.root / self.folder)
         (self.root / "elsewhere").mkdir()
         (self.root / "elsewhere/x.json").write_text("{}", encoding="utf-8")
         self.link(self.root / "elsewhere", self.root / self.folder.rstrip("/"))
@@ -400,11 +389,11 @@ class ScopeEvidenceTests(unittest.TestCase):
     def test_sparse_and_hidden_index_block_even_without_capture(self):
         self.git("config", "core.sparseCheckout", "true")
         with self.assertRaises(CheckError):
-            self.check(staging=False)
+            self.check()
         self.git("config", "core.sparseCheckout", "false")
         self.git("update-index", "--assume-unchanged", self.plan)
         with self.assertRaises(CheckError):
-            self.check(staging=False)
+            self.check()
 
     def run_cli(self, script, *args, success=True):
         result = subprocess.run([sys.executable, str(script), *args, "--root", str(self.root)],
@@ -433,7 +422,7 @@ class ScopeEvidenceTests(unittest.TestCase):
         adapter = REPO_ROOT / ".agents/scripts/knowledge_runtime.py"
         scope = self.run_cli(adapter, "--state", state_ref, "--phase", "scope-plan",
                              "--implementation-plan", self.plan, "--planned-path", self.source,
-                             "--control-path", self.plan, "--staging-ref", self.schedule)
+                             "--control-path", self.plan)
         self.assertFalse(scope["transition_authorized"])
         scope_ref, scope_hash = self.pin(scope["scope_check"])
         baseline = self.folder + "aggregate.json"
@@ -446,9 +435,7 @@ class ScopeEvidenceTests(unittest.TestCase):
                 "--policy-snapshot-sha256", policy_hash, "--planned-path", self.source,
                 "--control-path", self.plan, "--scope-check", scope_ref,
                 "--scope-check-sha256", scope_hash]
-        # Omitting the approved schedule must fail, even if the policy is inactive.
-        self.run_cli(SCRIPT, *args, success=False)
-        result = self.run_cli(SCRIPT, *args, "--staging-ref", self.schedule)
+        result = self.run_cli(SCRIPT, *args)
         self.assertEqual(result["outcome"], "not_enabled")
         intent = self.folder + "intent.json"
         intent_hash = self.save(intent, result["knowledge_intent"])
@@ -459,9 +446,6 @@ class ScopeEvidenceTests(unittest.TestCase):
         self.ws.write(self.source, "approved delivery")
         self.assertEqual(self.run_cli(SCRIPT, *reconcile)["outcome"], "not_enabled")
         self.ws.write(self.verification, "# unauthorized verification edit")
-        self.run_cli(SCRIPT, *reconcile, success=False)
-        self.ws.write(self.verification, "# initial\n")
-        self.save(self.schedule, {"writer_dispatch_id": "substituted", "before_writer_dispatch_ids": []})
         self.run_cli(SCRIPT, *reconcile, success=False)
 
     def test_index_only_control_change_blocks(self):
@@ -484,7 +468,7 @@ class ScopeEvidenceTests(unittest.TestCase):
         self.ws.write(plan, "# draft control\n")
         artifacts = dict(self.artifacts, implementation_plan=plan)
         checked = self.kgf_accept("untracked control scope", make_scope_check, self.root, self.workflow,
-                                  plan, "a" * 64, [self.source], artifacts, [plan], self.schedule)
+                                  plan, "a" * 64, [self.source], artifacts, [plan])
         control = checked["controls"][plan]
         self.assertEqual(control["kind"], "worktree_plan")
         self.assertIsNone(control["index_entry"])

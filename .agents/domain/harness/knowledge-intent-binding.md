@@ -9,7 +9,8 @@ Bind approved capability obligations to the registry snapshot actually pinned at
 - Initial activation-plan and bind compare the current registry status and bytes with the verified initialization snapshot, including null when the pinned registry was missing. The conflict is detected during the existing registry inspection, before prospective interpretation, stale plan comparison or aggregate baseline rejection can obscure it. Disabled policy still does not inspect the registry; malformed or unsafe registry input keeps its original refusal.
 - A mismatch returns exit 1 and `registry_conflict`, with `expected_registry_digest`, `expected_registry_status`, `observed_registry_digest`, `observed_registry_status`, the exact `policy_snapshot` ref/digest, `path: .agents/domain/index.md` and `recovery: successor_reapproval`.
 - The failure writes no intent and never rewrites, re-pins or deletes the policy snapshot. The runtime adapter preserves the exact conflict fields and exposes `operation_outcome.action: successor_reapproval`, `retry_safe: false` and `successor_requires_explicit_approval: true`; diagnostics do not authorize a new workflow or establish prior publication status.
-- With any bound schedule, pending unscheduled PRE admission outside IMPLEMENTATION/REMEDIATION is refused before baseline capture; `pending_schedule_missing` names the dispatch and reservation/amendment recovery. Existing no-schedule semantics remain. Effective schedule replay and ordering live in core admission; final TESTING/review/completion never accept pending.
+- Bind refuses an approval under which no implementer could write every declared document and, with registry changes, the index (`verify_knowledge_writer`). Whether they are written is judged only at [completion](../../orchestration/contracts/RUNTIME_CONTRACT.md#knowledge-completeness).
+- Registry conflicts refuse at once; only unfinished approved rows wait. `verify_dispatch_registry` also compares a result with its own preflight, because a retry may start from rows that the previous result never saw. Replay repeats this check.
 - New exact controls pin `worktree_plan` SHA-256/mode with null index metadata, regardless of tracking or partial staging. Only declared/pinned safe controls may be staged. Old control and receipt shapes retain their serialized metadata; current verification checks content, not today's index. HEAD and non-control changes remain significant.
 - Default v6 delivery uses `knowledge-plan-check/v2` and ordinary scope controls. Planner registration, window recovery and bound planner snapshots grant no authority. Protected paths, exact slot ownership, case/symlink/ignore checks and ignored-runtime exception remain.
 - VP control exemption requires the exact authoritative verification-plan path, a deterministic visible diff and separate exact user revision approval, followed by ordinary new plan approval. Drafts are `verification_revision_approval_required`, not successful receipts. Bind rechecks presented bytes/mode; unrelated prior deltas remain unapproved.
@@ -43,7 +44,7 @@ Content-stable stage/unstage is not a scope change, but a control byte/mode edit
 - `.agents/scripts/check_knowledge_targets.py`: `bind_intent`, structured finding serialization.
 - `.agents/scripts/knowledge_activation.py`: `plan_check` and binding publication.
 - `.agents/scripts/knowledge_operations.py`: `publish_approval`, `_advance_direct_plan`; `knowledge_provenance.verify` and `_direct_package` replay the derived manifest.
-- `.agents/scripts/knowledge_core.py`: pending admission preflight.
+- `.agents/scripts/knowledge_core.py`: reconciliation at preflight, result, review and completion.
 - `.agents/tests/test_check_knowledge_targets.py`: initial-bind conflict assertions.
 - `.agents/scripts/knowledge_plan_controls.py`: ordinary path and content identity. `knowledge_diagnostics.py` reports unsafe paths without a planner-window recovery route.
 - `knowledge_stage_evidence.verify_preparation_accounting(..., profiled=True)` retains standalone strict checks only. It does not select a runtime profile.
@@ -55,6 +56,8 @@ Content-stable stage/unstage is not a scope change, but a control byte/mode edit
 Unrelated registry revisions, capability migrations and general knowledge capture semantics are not changed here.
 
 ## Change history
+
+- [Declared knowledge judged at completion, writer check at bind, registry drift within a dispatch](../../plans/2026-12-26-guard-simplification-s4/).
 
 - [Direct packages rebuilt from checked slots and dated binds](../../plans/2026-12-22-review-remediation/).
 

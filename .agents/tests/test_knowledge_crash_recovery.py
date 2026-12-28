@@ -397,7 +397,7 @@ def _plan_review_fixture(case):
     (root / state_ref).write_bytes(canonical_bytes(state))
     scope = pointer_file(root, folder + "scope.json", make_scope_check(
         root, workflow, plan_paths[0], policy["sha256"], [source, verification],
-        artifacts, [plan_paths[0]], None))
+        artifacts, [plan_paths[0]]))
     semantic = plan_check(root, state, {"scope_check": scope})
     assert semantic["outcome"] == "not_enabled" and semantic["findings"] == [], semantic
     checked = pointer_file(root, folder + "plan-check.json", semantic)

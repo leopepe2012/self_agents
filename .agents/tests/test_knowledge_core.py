@@ -58,13 +58,10 @@ class CanonicalStateModelTests(unittest.TestCase):
                 self.assertEqual(model(root, name), (expected_states, expected_edges))
                 for source, event, guard, target in expected_edges:
                     state = {"workflow_name": name, "current_state": source}
-                    matches = [edge for edge in expected_edges
-                               if (edge[0], edge[1], edge[3]) == (source, event, target)]
-                    if len(matches) == 1:
+                    with self.subTest(edge=(source, event, target)):
+                        self.assertEqual(sum((e[0], e[1], e[3]) == (source, event, target)
+                                             for e in expected_edges), 1, "edge is not uniquely defined")
                         self.assertEqual(transition_edge(root, state, event, target), (states, guard))
-                    else:
-                        with self.assertRaisesRegex(CheckError, "not uniquely defined"):
-                            transition_edge(root, state, event, target)
                 with self.assertRaisesRegex(CheckError, "not uniquely defined"):
                     transition_edge(root, {"workflow_name": name,
                         "current_state": next(iter(states))}, "invalid-event", "COMPLETED")
@@ -190,31 +187,6 @@ class CoreBoundaryTests(unittest.TestCase):
                         core.check_retry_predecessor(boundary, prior, historical=historical)
                     self.assertEqual(caught.exception.code, "retry_predecessor_invalid", name)
 
-    def test_vp002_dispatch_schedule_order_and_writer_role_do_not_depend_on_a_profile(self):
-        """VP-002 (generic part of the retired Harness admission suite): approved schedule order, the
-        writer deadline and the designated writer role hold live and historically with no profile pin."""
-        schedule = {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["P1", "P2"]}
-        intent = "a" * 64
-        def boundary(did, role="tester", state="PRE_IMPLEMENT_TESTING"):
-            return {"dispatch_id": did, "role": role, "state": state, "attempt": 1,
-                    "intent_digest": intent, "slot_id": "slot-" + did}
-        p1, p2 = boundary("P1"), boundary("P2")
-        writer = boundary("W", "implementer", "IMPLEMENTATION")
-        done = {"outcome": "accepted"}
-        for historical in (False, True):
-            with self.subTest(historical=historical):
-                core.check_dispatch_schedule({}, schedule, p1, [], [], historical=historical)
-                core.check_dispatch_schedule({}, schedule, p2, [(p1, done)], [], historical=historical)
-                core.check_dispatch_schedule({}, schedule, writer, [(p1, done)], [], historical=historical)
-                for code, candidate, records in (
-                        ("schedule_order_violation", p1, [(p2, done)]),
-                        ("earlier_after_writer_deadline", p2, [(writer, done)]),
-                        ("writer_role_invalid", boundary("W", "tester", "TESTING"), [])):
-                    with self.assertRaises(CheckError, msg=code) as caught:
-                        core.check_dispatch_schedule({}, schedule, candidate, records, [],
-                                                     historical=historical)
-                    self.assertEqual(caught.exception.code, code)
-
     def test_vp002_case_evidence_refs_must_be_existing_regular_workspace_files(self):
         """VP-002 (strict pinned evidence retained from the retired correction suite): a final report
         is delivered only when every case evidence reference is an existing regular workspace file."""
@@ -264,11 +236,11 @@ class CoreBoundaryTests(unittest.TestCase):
 
     def test_reconciliation_comparison_excludes_only_unobserved_drift(self):
         current = {"policy_drift": None, "outcome": "ready", "findings": [],
-                   "intent_digest": "a"*64, "pending": [], "snapshot_digest": "b"*64}
+                   "intent_digest": "a"*64, "snapshot_digest": "b"*64}
         for drift in (True, False, None):
             self.assertTrue(core.same_reconciliation(current, {**current, "policy_drift": drift}))
         for key, value in (("intent_digest", "c"*64), ("outcome", "passed"),
-                           ("findings", [{"code": "scope"}]), ("pending", [{"code": "doc"}]),
+                           ("findings", [{"code": "scope"}]),
                            ("snapshot_digest", None), ("policy_drift", 0)):
             self.assertFalse(core.same_reconciliation(current, {**current, key: value}))
         self.assertFalse(core.same_reconciliation(current, {k:v for k,v in current.items() if k!="policy_drift"}))
@@ -367,50 +339,6 @@ class Incident20261208CharacterizationTests(unittest.TestCase):
     guards. They do not claim a full replay of the original private workflow.
     """
 
-    def test_w02_pending_reservation_matches_stage_and_result_deferral(self):
-        preflight={"outcome":"ready","pending":[{"code":"registry_operation_pending"},
-                                                   {"code":"target_doc_pending"}]}
-        schedule={"writer_dispatch_id":"impl-03","before_writer_dispatch_ids":["prep-01","pre-01"]}
-        for k in ({},):
-            for stage,did in (("PREPARE_CODEBASE","prep-01"),("PRE_IMPLEMENT_TESTING","pre-01")):
-                with self.subTest(profile=k,stage=stage):
-                    for missing,denied in ((None,did),(schedule,"unreserved"),(schedule,"impl-03")):
-                        with self.assertRaises(CheckError) as failure:
-                            core.require_pending_reservation(k,missing,preflight,denied,stage)
-                        self.assertEqual(failure.exception.code,"pending_schedule_missing")
-                    core.require_pending_reservation(k,schedule,preflight,did,stage)
-                    core.require_pending_reservation(k,None,{"outcome":"ready","pending":[]},did,stage)
-            for did in ("impl-03","pre-01","post-01"):
-                with self.assertRaises(CheckError) as failure:
-                    core.require_pending_reservation(k,schedule,preflight,did,"TESTING")
-                self.assertEqual(failure.exception.code,"pending_schedule_missing")
-            core.require_pending_reservation(k,None,preflight,"impl-03","IMPLEMENTATION")
-
-    def test_w02_plan_reservation_requires_pre_for_targets_or_registry_changes(self):
-        from knowledge_staging_schedule import plan_reservation_issue
-        schedule={"writer_dispatch_id":"writer","before_writer_dispatch_ids":["pre"]}
-        for targets,changes in (({"cap":{}},{}),({},{"cap":{}}),({"cap":{}},{"cap":{}})):
-            self.assertIsNotNone(plan_reservation_issue(targets,changes,None,fresh=True))
-            self.assertIsNotNone(plan_reservation_issue(targets,changes,{**schedule,"before_writer_dispatch_ids":[]},fresh=True))
-            self.assertIsNone(plan_reservation_issue(targets,changes,schedule,fresh=True))
-        self.assertIsNone(plan_reservation_issue({}, {}, None, fresh=True))
-        self.assertIsNone(plan_reservation_issue({"fulfilled":{}}, {}, None, fresh=False))
-        self.assertIsNotNone(plan_reservation_issue({"cap":{}},{},schedule,fresh=True,before_writer_count=2))
-        self.assertIsNone(plan_reservation_issue({"cap":{}},{},
-            {**schedule,"before_writer_dispatch_ids":["prep","pre"]},fresh=True,before_writer_count=2))
-
-    def test_w02_revision_reservation_uses_unconsumed_ordered_capacity(self):
-        from knowledge_staging_schedule import revision_reservation_issue
-        schedule={"writer_dispatch_id":"writer","before_writer_dispatch_ids":["p1","p2","p3"]}
-        debt=[{"code":"target_doc_pending","path":".agents/domain/cap.md"}]
-        self.assertIsNone(revision_reservation_issue(None,[],["writer"],before_writer_count=2))
-        self.assertIsNotNone(revision_reservation_issue(None,debt,[],before_writer_count=1))
-        self.assertIsNone(revision_reservation_issue(None,debt,[],before_writer_count=0))
-        self.assertIsNotNone(revision_reservation_issue(schedule,debt,["writer"],before_writer_count=0))
-        self.assertIsNotNone(revision_reservation_issue(schedule,debt,["p2"],before_writer_count=2))
-        self.assertIsNone(revision_reservation_issue(schedule,debt,["p2"],before_writer_count=1))
-        self.assertIsNone(revision_reservation_issue(schedule,debt,[],before_writer_count=2))
-
     def test_w02_stage_artifact_projection_cannot_repoint_inputs_or_other_outputs(self):
         import copy
         from knowledge_stage_evidence import verify_stage_artifact_update
@@ -432,25 +360,6 @@ class Incident20261208CharacterizationTests(unittest.TestCase):
             verify_stage_artifact_update(Path("."),state,changed,boundary)
         with self.assertRaisesRegex(CheckError,"outstanding dispatch identity"):
             verify_stage_artifact_update(Path("."),state,changed,{**boundary,"role":"tester"})
-
-    def test_w02_writer_must_cover_all_actual_pending_paths(self):
-        pending={"outcome":"ready","pending":[
-            {"code":"registry_operation_pending","path":".agents/domain/index.md"},
-            {"code":"target_doc_pending","path":".agents/domain/cap.md"}]}
-        schedule={"writer_dispatch_id":"writer","before_writer_dispatch_ids":["early"]}
-        complete=[".agents/domain/index.md",".agents/domain/cap.md"]
-        for stage in ("IMPLEMENTATION","REMEDIATION"):
-            for current_schedule,did in ((schedule,"writer"),(None,"immediate"),(schedule,"other")):
-                with self.subTest(stage=stage,did=did):
-                    with self.assertRaises(CheckError) as failure:
-                        core.require_writer_scope(current_schedule,pending,did,stage,complete[:1])
-                    self.assertEqual(failure.exception.code,"pending_writer_scope_incomplete")
-                    self.assertIn(complete[1],str(failure.exception))
-                    core.require_writer_scope(current_schedule,pending,did,stage,complete)
-            core.require_writer_scope(schedule,pending,"early",stage,[])
-        core.require_writer_scope(None,{"outcome":"ready","pending":[]},"writer","IMPLEMENTATION",[])
-        with self.assertRaises(CheckError):
-            core.require_writer_scope(None,{"outcome":"ready","pending":[{}]},"writer","IMPLEMENTATION",complete)
 
     def test_w00_second_successful_unit_is_treated_as_retry(self):
         state = {"workflow_id": "synthetic-w00", "current_state": "IMPLEMENTATION",
@@ -621,7 +530,7 @@ execution_units:
 """
 
     def test_w04a_projection_is_deterministic_and_legacy_absent(self):
-        from knowledge_execution_units import projection, require_legacy_execution
+        from knowledge_execution_units import projection
         from check_knowledge_targets import canonical_digest, digest_bytes
         raw = self.declaration().encode()
         paths = ["src/A.java", "src/B.java", "test/Test.java"]
@@ -633,10 +542,6 @@ execution_units:
         self.assertEqual(value["units"][1]["dependencies"], ["TASK-001"])
         self.assertEqual(value["units"][1]["paths"], ["src/B.java"])
         self.assertIsNone(projection(b"# Legacy plan\nNo structured declaration.", paths))
-        require_legacy_execution({})
-        with self.assertRaises(CheckError) as failure:
-            require_legacy_execution({"execution_unit_projection": value})
-        self.assertEqual(failure.exception.code, "execution_units_not_enabled")
 
     def test_w04a_invalid_declaration_fails_closed(self):
         from knowledge_execution_units import projection
@@ -767,12 +672,11 @@ execution_units:
         b2=record("TASK-002",3,"accepted",{"ref":"b2"},{"TASK-001":a2[1]["receipt"]})
         verify_dependency_lineage(units,{"TASK-001":a2[0],"TASK-002":b2[0]},
                                   {"TASK-001":a2[1]["receipt"],"TASK-002":b2[1]["receipt"]})
-        for unsupported in ({**plan,"unit_staging_candidate":{"diagnostic":True}},
-            {"execution_unit_projection":projection(self.declaration().replace("paths: [src/B.java]",
-                "paths: [src/A.java, src/B.java]\n    handover_paths: [src/A.java]").encode(),
-                ["src/A.java","src/B.java"])}):
-            with self.assertRaises(CheckError):
-                completion_record(state,unsupported,records,digest,"TASK-001")
+        unsupported={"execution_unit_projection":projection(self.declaration().replace("paths: [src/B.java]",
+            "paths: [src/A.java, src/B.java]\n    handover_paths: [src/A.java]").encode(),
+            ["src/A.java","src/B.java"])}
+        with self.assertRaises(CheckError):
+            completion_record(state,unsupported,records,digest,"TASK-001")
         with self.assertRaises(CheckError):
             completion_record(state,plan,records,"b"*64,"TASK-001")
         wrong_route={**state,"history":[*history[:2],{**history[2],"event":"unapproved"}]}
@@ -809,8 +713,8 @@ execution_units:
         completion={"unit_id":uid,"scope_digest":base["execution_unit_scope_digest"],
                     "projection_digest":base["execution_unit_projection_digest"],
                     "actual_paths":paths,"snapshot":snapshot}
-        prior={"intent_digest":digest,"ordinary_success":True,"pending":[],"findings":[],
-               "staging_schedule":None,"execution_unit_completion":completion}
+        prior={"intent_digest":digest,"ordinary_success":True,"findings":[],
+               "execution_unit_completion":completion}
         evidence={"previous":prior,"baseline":{"entries":snapshot}}
         def read(root, workflow, ref, **kwargs):
             return evidence[ref["ref"]]
@@ -853,8 +757,7 @@ execution_units:
                       "projection_digest": boundary["execution_unit_projection_digest"],
                       "actual_paths": paths, "snapshot": snapshot}
         receipt = {"outcome": "not_enabled", "ordinary_success": True,
-                   "pending": [], "findings": [], "staging_schedule": None,
-                   "execution_unit_completion": completion}
+                   "findings": [], "execution_unit_completion": completion}
         payload = {"result": {"compile_validation": {"result": "passed"}},
                    "gaps": [{"blocking": False}]}
         for historical in (False, True):
@@ -871,35 +774,23 @@ execution_units:
     def test_w04_unsupported_revalidation_and_allocated_revision_admission(self):
         from knowledge_execution_units import (projection, require_supported_execution,
                                                 pre_unit_revision, make_completion)
-        from knowledge_staging_schedule import UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE
         paths=["src/A.java","src/B.java"]
         raw=self.declaration().replace("paths: [src/B.java]",
             "paths: [src/B.java]\n    allow_dependency_revalidation: true")
         plan={"workflow_id":"w","plan_digest":"a"*64,"outcome":"not_enabled",
               "previous_intent_digest":None,"execution_unit_projection":projection(raw.encode(),paths)}
-        require_supported_execution({},plan,{"staging_schedule":None})
-        schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-002",
-                  "allowed_before_writer_units":["TASK-001"],
-                  "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
-                  "must_reconcile_by":UNIT_DEADLINE}
+        require_supported_execution(plan)
         shared={**plan,"execution_unit_projection":projection(raw.replace(
             "paths: [src/B.java]","paths: [src/A.java, src/B.java]\n    handover_paths: [src/A.java]").encode(),paths)}
-        require_supported_execution({},shared,{"staging_schedule":None})
-        for k,p,scope,code in (
-            ({},plan,{"staging_schedule":schedule},"execution_unit_revalidation_unsupported"),
-            ({},shared,{"staging_schedule":schedule},"execution_unit_revalidation_unsupported")):
-            with self.subTest(code=code),self.assertRaises(CheckError) as failure:
-                require_supported_execution(k,p,scope)
-            self.assertEqual(failure.exception.code,code)
+        require_supported_execution(shared)
         prior={"sha256":"b"*64,"ref":"old-intent"}
         revised={**plan,"previous_intent_digest":prior["sha256"]}
         # Explicit revisions after allocation cannot create retry credit or
         # silently migrate a previously accepted completion.
         with self.assertRaises(CheckError) as failure:
             pre_unit_revision(Path("."),"w",prior,{"ref":"old-plan"},
-                {"plan_digest":plan["plan_digest"],"staging_schedule":None},plan,revised,
-                {"staging_schedule":None},[({"state":"IMPLEMENTATION","execution_unit_id":"TASK-001"},
-                                            {"outcome":"accepted"})])
+                {"plan_digest":plan["plan_digest"]},plan,revised,
+                [({"state":"IMPLEMENTATION","execution_unit_id":"TASK-001"},{"outcome":"accepted"})])
         self.assertEqual(failure.exception.code,"execution_unit_revision_unsupported")
         with patch("knowledge_execution_units.unit_snapshot",return_value={}):
             with self.assertRaises(CheckError):
@@ -1037,322 +928,6 @@ execution_units:
             core.logical_slot(state, intent, execution_unit_id="TASK-001", role="tester")
 
 
-    def test_w04d_logical_schedule_candidate_feasibility_and_legacy_reader(self):
-        import json
-        from copy import deepcopy
-        from check_knowledge_targets import INDEX, read_staging_schedule
-        from knowledge_execution_units import projection, require_supported_execution
-        from knowledge_staging_schedule import (UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE,
-            validate_unit_schedule, unit_plan_feasibility, validate_schedule)
-        doc = ".agents/knowledge/domain/refund.md"
-        raw = self.declaration().replace("paths: [src/B.java]",
-                                          "paths: [src/B.java, " + doc + ", " + INDEX + "]").encode()
-        value = projection(raw, ["src/A.java", "src/B.java", doc, INDEX])
-        schedule = {"contract": UNIT_SCHEDULE_CONTRACT, "writer_unit_id": "TASK-002",
-                    "allowed_before_writer_units": ["TASK-001"],
-                    "allowed_before_writer_checkpoints": ["PRE_IMPLEMENT_TESTING"],
-                    "must_reconcile_by": UNIT_DEADLINE}
-        targets = {"cap": {"doc": doc}}
-        changes = {"cap": {"operation": "register"}}
-        proof = unit_plan_feasibility(schedule, value, targets, changes, preparation_required=False)
-        self.assertEqual(proof["required_writer_paths"], sorted([doc, INDEX]))
-        self.assertFalse(proof["activation_authorized"])
-        self.assertEqual(validate_unit_schedule(schedule), schedule)
-        for candidate in (
-            {**schedule, "writer_unit_id":"TASK-999"},
-            {**schedule, "allowed_before_writer_units":[]},
-            {**schedule, "allowed_before_writer_units":["TASK-001", "TASK-999"]},
-            {**schedule, "allowed_before_writer_units":["TASK-001", "task-001"]},
-            {**schedule, "allowed_before_writer_checkpoints":[]},
-            {**schedule, "must_reconcile_by":"COMPLETED"},
-            {**schedule, "writer_dispatch_id":"physical-attempt"},
-        ):
-            with self.subTest(candidate=candidate), self.assertRaises(CheckError):
-                unit_plan_feasibility(candidate, value, targets, changes, preparation_required=False)
-        for changed in (None, {**value, "units": [{**u, "required":False} if u["unit_id"]=="TASK-002" else u
-                                                   for u in value["units"]]},
-                        {**value, "units":[{**u, "paths":["src/B.java"]} if u["unit_id"]=="TASK-002" else u
-                                           for u in value["units"]]}):
-            with self.assertRaises(CheckError):
-                unit_plan_feasibility(schedule, changed, targets, changes, preparation_required=False)
-        with self.assertRaises(CheckError):
-            unit_plan_feasibility(schedule, value, targets, changes, preparation_required=True)
-        prep = {**schedule, "allowed_before_writer_checkpoints":["PREPARE_CODEBASE", "PRE_IMPLEMENT_TESTING"]}
-        self.assertFalse(unit_plan_feasibility(prep, value, targets, changes,
-                                               preparation_required=True)["activation_authorized"])
-        with self.assertRaises(CheckError):
-            unit_plan_feasibility(schedule, value, {}, {}, preparation_required=False)
-        with patch("check_knowledge_targets.evidence_bytes", return_value=json.dumps(schedule).encode()):
-            self.assertEqual(read_staging_schedule(Path("."), "schedule.json", planning_only=True), schedule)
-            with self.assertRaises(CheckError) as caught:
-                read_staging_schedule(Path("."), "schedule.json")
-            self.assertEqual(caught.exception.code, "unit_staging_not_enabled")
-        with self.assertRaises(CheckError):
-            require_supported_execution({}, {}, {"staging_schedule":schedule})
-        legacy={"writer_dispatch_id":"writer-1","before_writer_dispatch_ids":["pre-1"]}
-        with patch("check_knowledge_targets.evidence_bytes", return_value=json.dumps(legacy).encode()):
-            self.assertEqual(read_staging_schedule(Path("."), "schedule.json"), legacy)
-            self.assertEqual(read_staging_schedule(Path("."), "schedule.json", planning_only=True), legacy)
-        self.assertEqual(validate_schedule(legacy), legacy)
-
-
-    def test_w04d_logical_frontier_uses_unit_not_physical_attempt(self):
-        from knowledge_staging_schedule import (UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE,
-            staging_slot, deferral_allowed, writer_accepted)
-        schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-002",
-                  "allowed_before_writer_units":["TASK-001"],
-                  "allowed_before_writer_checkpoints":["PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING"],
-                  "must_reconcile_by":UNIT_DEADLINE}
-        digest="a"*64
-        def unit(uid,did,attempt=1):
-            return {"dispatch_id":did,"execution_unit_id":uid,"state":"IMPLEMENTATION",
-                    "role":"implementer","slot_version":2,"attempt":attempt,"intent_digest":digest}
-        def checkpoint(stage,role,did,attempt=1):
-            return {"dispatch_id":did,"state":stage,"role":role,"attempt":attempt,"intent_digest":digest}
-        early=unit("TASK-001","try-1")
-        retry=unit("TASK-001","try-2",2)
-        writer=unit("TASK-002","try-3")
-        writer_retry=unit("TASK-002","try-4",2)
-        later=unit("TASK-003","TASK-001")
-        prep=checkpoint("PREPARE_CODEBASE","implementer","prep-1")
-        pre=checkpoint("PRE_IMPLEMENT_TESTING","tester","pre-1")
-        pre_retry=checkpoint("PRE_IMPLEMENT_TESTING","tester","pre-2",2)
-        post=checkpoint("TESTING","tester","TASK-001")
-        failed={"outcome":"failed"}
-        accepted={"outcome":"accepted"}
-        self.assertEqual(staging_slot(schedule,early),staging_slot(schedule,retry))
-        self.assertEqual(staging_slot(schedule,writer),staging_slot(schedule,writer_retry))
-        self.assertEqual(staging_slot(schedule,pre),staging_slot(schedule,pre_retry))
-        self.assertTrue(deferral_allowed(schedule,early))
-        self.assertTrue(deferral_allowed(schedule,retry))
-        self.assertTrue(deferral_allowed(schedule,pre_retry))
-        for boundary in (writer,writer_retry,later,post):
-            self.assertFalse(deferral_allowed(schedule,boundary))
-        for historical in (False,True):
-            core.check_dispatch_schedule({},schedule,retry,[(early,failed)],[(early,failed)],historical=historical)
-            core.check_dispatch_schedule({},schedule,pre_retry,[(prep,accepted),(pre,failed)],
-                                         [(pre,failed)],historical=historical)
-            records=[(early,accepted),(writer,failed)]
-            core.check_dispatch_schedule({},schedule,writer_retry,records,[(writer,failed)],historical=historical)
-            self.assertFalse(writer_accepted(schedule,records,digest))
-            for boundary in (retry,later,post,pre_retry):
-                with self.assertRaises(CheckError):
-                    core.check_dispatch_schedule({},schedule,boundary,records,[],historical=historical)
-            records.append((writer_retry,accepted))
-            self.assertTrue(writer_accepted(schedule,records,digest))
-            self.assertFalse(writer_accepted(schedule,records,"b"*64))
-            core.check_dispatch_schedule({},schedule,later,records,[],historical=historical)
-            core.check_dispatch_schedule({},schedule,post,records,[],historical=historical)
-            with self.assertRaises(CheckError):
-                core.check_dispatch_schedule({},schedule,early,records,[],historical=historical)
-            with self.assertRaises(CheckError):
-                core.check_dispatch_schedule({},schedule,prep,[(pre,failed)],[],historical=historical)
-            with self.assertRaises(CheckError):
-                core.check_dispatch_schedule({},schedule,{**writer_retry,"intent_digest":"b"*64},
-                                             records,[],historical=historical)
-        for bad in ({**early,"role":"tester"},{**early,"slot_version":1},
-                    {**post,"execution_unit_id":"TASK-001"},{**pre,"role":"implementer"}):
-            with self.assertRaises(CheckError):
-                staging_slot(schedule,bad)
-        debt={"outcome":"ready","pending":[{"code":"target_doc_pending","path":"doc.md"}]}
-        core.require_pending_reservation({},schedule,debt,retry["dispatch_id"],retry["state"],boundary=retry)
-        core.require_writer_scope(schedule,debt,retry["dispatch_id"],retry["state"],[],boundary=retry)
-        for boundary in (writer,writer_retry):
-            with self.assertRaises(CheckError):
-                core.require_writer_scope(schedule,debt,boundary["dispatch_id"],boundary["state"],[],boundary=boundary)
-            core.require_writer_scope(schedule,debt,boundary["dispatch_id"],boundary["state"],["doc.md"],boundary=boundary)
-        with self.assertRaises(CheckError):
-            core.require_pending_reservation({},schedule,debt,later["dispatch_id"],later["state"],boundary=later)
-        repair={**writer,"entry_sequence":5,"unit_post_repair":{
-            "contract":"knowledge-unit-post-repair/v1","entry_sequence":5,"failure_receipt":{"ref":"forged"}}}
-        self.assertEqual(staging_slot(schedule,repair),"repair:unit:TASK-002")
-        self.assertFalse(deferral_allowed(schedule,repair))
-        self.assertFalse(writer_accepted(schedule,[(repair,accepted)],digest))
-        with self.assertRaises(CheckError):
-            core.check_dispatch_schedule({},schedule,repair,[(writer,accepted)],[])
-        with self.assertRaises(CheckError):
-            core.require_pending_reservation({},schedule,debt,repair["dispatch_id"],repair["state"],boundary=repair)
-        legacy={"writer_dispatch_id":"try-1","before_writer_dispatch_ids":["try-2"]}
-        self.assertEqual(staging_slot(legacy,early),"try-1")
-        self.assertFalse(deferral_allowed(legacy,early))
-        self.assertTrue(deferral_allowed(legacy,retry))
-
-    def test_w06_migrated_repair_eligibility_is_not_generic_cross_intent_authority(self):
-        from knowledge_execution_units import repair_intent_eligible, UNIT_REVISION_CONTRACT
-        from knowledge_staging_schedule import LOGICAL_MIGRATION_CONTRACT
-        previous="a"*64
-        projection="b"*64
-        schedule="c"*64
-        fresh={"previous_intent_digest":None}
-        self.assertTrue(repair_intent_eligible(fresh))
-        self.assertFalse(repair_intent_eligible({**fresh,"unit_revision":{}}))
-        proof={"contract":UNIT_REVISION_CONTRACT,"previous_intent":{"sha256":previous},
-               "projection_digest":projection,"logical_debt_migration":{
-                   "contract":LOGICAL_MIGRATION_CONTRACT,"schedule_digest":schedule}}
-        plan={"previous_intent_digest":previous,"unit_revision":proof,
-              "unit_staging_candidate":{"projection_digest":projection,"schedule_digest":schedule},
-              "execution_unit_projection":{"units_digest":projection}}
-        self.assertTrue(repair_intent_eligible(plan))
-        for bad in ({**plan,"unit_revision":None},{**plan,"previous_intent_digest":"d"*64},
-                    {**plan,"unit_revision":{**proof,"contract":"knowledge-post-unit-remediation/v1"}},
-                    {**plan,"unit_revision":{**proof,"projection_digest":"d"*64}},
-                    {**plan,"unit_revision":{**proof,"logical_debt_migration":None}},
-                    {**plan,"unit_staging_candidate":{**plan["unit_staging_candidate"],"schedule_digest":"d"*64}},
-                    {**plan,"execution_unit_projection":{},"unit_staging_candidate":{},
-                     "unit_revision":{**proof,"projection_digest":None,"logical_debt_migration":{
-                         "contract":LOGICAL_MIGRATION_CONTRACT}}},
-                    {**plan,"previous_intent_digest":"invalid"}):
-            self.assertFalse(repair_intent_eligible(bad))
-
-    def test_w06_repeated_migration_prefix_refuses_reorder_or_allocation(self):
-        from knowledge_staging_schedule import split_migration_prefix
-        from check_knowledge_targets import canonical_digest
-        a,b,c="a"*64,"b"*64,"c"*64
-        def record(digest):
-            return ({"intent_digest":digest,"state":"PRE_IMPLEMENT_TESTING"},{"outcome":"failed"})
-        prefix=[record(a),record(b)]
-        proof={"closed_count":2,"closed_digest":canonical_digest(prefix),
-               "previous_intent":{"sha256":b},"previous_migration_digest":"d"*64}
-        self.assertEqual(split_migration_prefix(proof,prefix+[record(c)],c),(prefix,[record(c)]))
-        for bad in ([record(b),record(a)], [record(a),record(c)], [record(b),record(b)],
-                    [record(a),({**record(b)[0],"execution_unit_id":"TASK-001"},record(b)[1])]):
-            # Even a repinned prefix is not permission to reorder, revisit or
-            # import a consumed implementation allocation.
-            with self.assertRaises(CheckError):
-                split_migration_prefix({**proof,"closed_digest":canonical_digest(bad)},bad,c)
-        revisit=prefix+[record(a),record(b)]
-        with self.assertRaises(CheckError):
-            split_migration_prefix({**proof,"closed_count":4,"closed_digest":canonical_digest(revisit)},revisit,c)
-        missing={key:value for key,value in proof.items() if key!="previous_migration_digest"}
-        with self.assertRaises(CheckError):
-            split_migration_prefix(missing,prefix,c)
-
-    def test_w04d_low_level_reconciliation_keeps_activation_hold(self):
-        import argparse
-        from check_knowledge_targets import reconcile_intent
-        from knowledge_staging_schedule import UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE
-        schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-002",
-                  "allowed_before_writer_units":[],
-                  "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
-                  "must_reconcile_by":UNIT_DEADLINE}
-        args=argparse.Namespace(workflow_id="fixture", loaded_intent={"staging_schedule":schedule},
-                                verified_schedule=(schedule,None))
-        output={}
-        with self.assertRaises(CheckError) as caught:
-            reconcile_intent(Path("."),args,output)
-        self.assertEqual(caught.exception.code,"unit_staging_not_enabled")
-        self.assertEqual(output,{})
-
-
-    def test_w04d_writer_frontier_requires_mandatory_earlier_dependency_closure(self):
-        from knowledge_staging_schedule import (UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE,
-            required_earlier_units, require_writer_frontier)
-        schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-003",
-                  "allowed_before_writer_units":["TASK-001","TASK-002","TASK-004"],
-                  "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
-                  "must_reconcile_by":UNIT_DEADLINE}
-        def unit(uid,required,deps):
-            return {"unit_id":uid,"required":required,"dependencies":deps}
-        plan={"execution_unit_projection":{"units":[
-            unit("TASK-001",False,[]),unit("TASK-002",True,["TASK-001"]),
-            unit("TASK-003",True,[]),unit("TASK-004",False,[]),
-            unit("TASK-005",True,["TASK-001"])]}}
-        writer={"dispatch_id":"writer-1","execution_unit_id":"TASK-003","state":"IMPLEMENTATION",
-                "role":"implementer","slot_version":2,"intent_digest":"a"*64}
-        self.assertEqual(required_earlier_units(plan,schedule),["TASK-001","TASK-002"])
-        for historical,settling in ((False,False),(False,True),(True,False)):
-            with self.subTest(historical=historical,settling=settling):
-                expected={"historical":historical,"target_unit":"TASK-003",
-                          "active_boundary":writer if historical or settling else None}
-                with patch("knowledge_execution_units.satisfied_receipts",
-                           side_effect=CheckError("execution_unit_projection_invalid","unsatisfied")) as gate:
-                    with self.assertRaises(CheckError):
-                        require_writer_frontier(Path("."),{},plan,schedule,writer,[],
-                                                historical=historical,settling=settling)
-                    gate.assert_called_once_with(Path("."),{},plan,[],"a"*64,["TASK-001","TASK-002"],
-                                                 **expected)
-                with patch("knowledge_execution_units.satisfied_receipts") as gate:
-                    require_writer_frontier(Path("."),{},plan,schedule,writer,[],
-                                            historical=historical,settling=settling)
-                    gate.assert_called_once_with(Path("."),{},plan,[],"a"*64,["TASK-001","TASK-002"],
-                                                 **expected)
-                    gate.reset_mock()
-                    require_writer_frontier(Path("."),{},plan,schedule,{**writer,"execution_unit_id":"TASK-002"},
-                                            [],historical=historical,settling=settling)
-                    gate.assert_not_called()
-
-    def test_w04d_debt_checkpoint_retains_failed_writer_and_rejects_rollback(self):
-        from knowledge_staging_schedule import (UNIT_SCHEDULE_CONTRACT, UNIT_DEADLINE,
-                                               unit_debt_checkpoint, staging_slot)
-        from check_knowledge_targets import RECONCILE_CONTRACT, INDEX, finding
-        schedule={"contract":UNIT_SCHEDULE_CONTRACT,"writer_unit_id":"TASK-002",
-                  "allowed_before_writer_units":["TASK-001"],
-                  "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],
-                  "must_reconcile_by":UNIT_DEADLINE}
-        doc=".agents/domain/shop/refund.md"
-        debt=finding("target_doc_pending","outstanding","shop.refund",doc)
-        registry=finding("registry_operation_pending","outstanding","shop.refund",INDEX)
-        intent={"enabled":True,"staging_schedule":schedule,"planned_paths":[doc,INDEX]}
-        digest="a"*64
-        ptr={"ref":"evidence/earlier.json","sha256":"b"*64}
-        ptr2={"ref":"evidence/failed-writer.json","sha256":"c"*64}
-        preptr={"ref":"evidence/preflight.json","sha256":"d"*64}
-        def boundary(uid,did,attempt=1):
-            b={"workflow_id":"fixture","dispatch_id":did,"execution_unit_id":uid,
-               "state":"IMPLEMENTATION","role":"implementer","slot_version":2,
-               "intent_digest":digest,"slot_id":uid,"attempt":attempt,"preflight":preptr,
-               "allowed_paths":[doc,INDEX] if uid=="TASK-002" else []}
-            b["staging_slot"]=staging_slot(schedule,b)
-            return b
-        def checkpoint(phase,pending,previous=None,did=None,success=True):
-            value={"reconcile_contract":RECONCILE_CONTRACT,"runtime_gate":"knowledge-runtime-gate/v1",
-                   "phase":phase,"workflow_id":"fixture","intent_digest":digest,"enabled":True,
-                   "staging_schedule":schedule,"findings":[],"transition_authorized":False,
-                   "pending":pending,"dispatch_id":did,"latest_result_sha256":previous,
-                   "outcome":"ready" if phase=="preflight" else ("pending" if pending else "passed")}
-            if phase=="result":
-                value["ordinary_success"]=success
-            return value
-        early=boundary("TASK-001","early-1")
-        writer=boundary("TASK-002","writer-1")
-        retry=boundary("TASK-002","writer-2",2)
-        pre=checkpoint("preflight",[debt,registry])
-        accepted=checkpoint("result",[debt],did="early-1")
-        proof=unit_debt_checkpoint(intent,schedule,early,pre,accepted,None,None,ordinary_success=True)
-        self.assertEqual(proof["disposition"],"deferred")
-        self.assertEqual(proof["pending_after"],[["target_doc_pending","shop.refund",doc]])
-        wpre=checkpoint("preflight",[debt],ptr["sha256"])
-        failed=checkpoint("result",[debt],ptr["sha256"],"writer-1",False)
-        proof=unit_debt_checkpoint(intent,schedule,writer,wpre,failed,ptr,accepted,ordinary_success=False)
-        self.assertEqual(proof["disposition"],"writer_failed_pending")
-        self.assertEqual(proof["previous_result"],ptr)
-        self.assertFalse(proof["ordinary_success"])
-        rpre=checkpoint("preflight",[debt],ptr2["sha256"])
-        done=checkpoint("result",[],ptr2["sha256"],"writer-2")
-        proof=unit_debt_checkpoint(intent,schedule,retry,rpre,done,ptr2,failed,ordinary_success=True)
-        self.assertEqual(proof["disposition"],"reconciled")
-        self.assertEqual(proof["pending_after"],[])
-        self.assertEqual(proof["attempt"],2)
-        for bad_pre,bad_result,bad_boundary,ref,prior,success in (
-            (wpre,{**failed,"ordinary_success":True},writer,ptr,accepted,True),
-            ({**wpre,"pending":[debt,registry]},failed,writer,ptr,accepted,False),
-            (wpre,{**failed,"pending":[debt,registry]},writer,ptr,accepted,False),
-            (wpre,failed,{**writer,"allowed_paths":[]},ptr,accepted,False),
-            (wpre,failed,writer,None,None,False),
-            (wpre,{**failed,"findings":[finding("registry_conflict","bad")]},writer,ptr,accepted,False),
-            (wpre,{**failed,"pending":[{**debt,"code":"target_doc_missing"}]},writer,ptr,accepted,False),
-            (wpre,{**failed,"pending":[debt,debt]},writer,ptr,accepted,False),
-            (wpre,{**failed,"intent_digest":"e"*64},writer,ptr,accepted,False),
-            (wpre,{**failed,"dispatch_id":"other"},writer,ptr,accepted,False),
-            (wpre,failed,{**writer,"staging_slot":"unit:TASK-001"},ptr,accepted,False),
-        ):
-            with self.subTest(bad_pre=bad_pre,bad_result=bad_result,bad_boundary=bad_boundary):
-                with self.assertRaises(CheckError):
-                    unit_debt_checkpoint(intent,schedule,bad_boundary,bad_pre,bad_result,ref,prior,
-                                         ordinary_success=success)
-
-
-
 # ---------------------------------------------------------------------------
 # Generic default-v6 admission (no contract profile). Transferred from the
 # retired Harness admission suite. Real prepare/arm/claim, slot derivation, Git
@@ -1402,8 +977,7 @@ class DefaultV6AdmissionFixture(NativeEvidenceFixture):
         model = ".agents/orchestration/wf_feature_development/state-model.md"
         (self.root / model).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(SCRIPTS.parents[1] / model, self.root / model)
-        self.intent = {"approval_ref": "fixture-approval", "planned_paths": [],
-                       "staging_schedule": {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["P"]}}
+        self.intent = {"approval_ref": "fixture-approval", "planned_paths": []}
         self.intent_ref = self.store("fixture-intent", self.intent)
         self.records = []
         self.preflight = {"outcome": "passed"}
@@ -1456,7 +1030,7 @@ class DefaultV6AdmissionFixture(NativeEvidenceFixture):
         if self.provenance_ref is not None:
             boundary.update(intent_provenance=self.provenance_ref,
                             approval_snapshot=copy.deepcopy(state["approval"]))
-        resolution = {"outcome": outcome}
+        resolution = {"outcome": outcome, "dispatch_id": did}
         if outcome in ("accepted", "failed"):
             # closed() is stubbed: represent an already validated ordinary settlement.
             for field in ("return", "acceptance", "receipt", "claim"):
@@ -1489,7 +1063,7 @@ class DefaultV6AdmissionFixture(NativeEvidenceFixture):
         plan_body = {source_key: source["ref"],
                      "verification_plan_ref": state["artifacts"]["verification_plan"]}
         if phase == "PRE_IMPLEMENT_TESTING":
-            plan_body.update(obligations=[], zero_obligation_rationale="Schedule admission fixture has no PRE checks")
+            plan_body.update(obligations=[], zero_obligation_rationale="Admission fixture has no PRE checks")
         plan = self.store("fixture-tester-plan", plan_body)
         state["artifacts"][PLAN_SLOT[phase]] = plan["ref"]
         state["execution"]["stage_clock"] = {
@@ -1533,7 +1107,7 @@ class DefaultV6AdmissionFixture(NativeEvidenceFixture):
 class DefaultV6AdmissionTests(DefaultV6AdmissionFixture):
     def test_vp002_claim_rechecks_armed_allocation_after_drift_and_arm_keeps_slot_and_cycle(self):
         """VP-002 (generic part of the retired Harness admission suite): an armed boundary keeps the
-        derived slot, attempt and tester cycle; the claim re-derives slot and schedule authority."""
+        derived slot, attempt and tester cycle; the claim re-derives slot authority."""
         self.change_phase("PRE_IMPLEMENT_TESTING", "tester")
         entry_state = self.state()
         token = entry_state["execution"]["dispatch_return"]["cycle_token"]
@@ -1542,7 +1116,6 @@ class DefaultV6AdmissionTests(DefaultV6AdmissionFixture):
         boundary = proposal["boundary"]
         self.assertEqual(boundary["attempt"], 1)
         self.assertEqual(boundary["slot_id"], core.logical_slot(entry_state, self.intent_ref["sha256"]))
-        self.assertEqual(boundary["staging_slot"], "P")
         for field in ("baseline", "preflight"):
             request[field] = self.store("fixture-" + field, proposal[field])
             boundary[field] = request[field]
@@ -1564,33 +1137,8 @@ class DefaultV6AdmissionTests(DefaultV6AdmissionFixture):
                                {"sequence": 3, "from_state": "BLOCKED", "to_state": "PRE_IMPLEMENT_TESTING"}]
         with self.assertRaisesRegex(CheckError, "current logical slot"):
             core.claim_dispatch(self.root, drifted, claim_request)
-        writer = {"dispatch_id": "W", "state": "IMPLEMENTATION", "role": "implementer",
-                  "intent_digest": self.intent_ref["sha256"], "slot_id": "writer-slot"}
-        self.records.append((writer, {"outcome": "accepted"}))
-        try:
-            self.assert_code("earlier_after_writer_deadline", core.claim_dispatch, self.root, state, claim_request)
-        finally:
-            self.records.pop()
         self.assertEqual((self.root / STATE_REF).read_bytes(), before)
         self.assertIsNone(self.knowledge().get("dispatch_claim"))
-
-    def test_vp002_scheduled_pending_refusal_precedes_baseline_capture_and_arm_retains_state(self):
-        """VP-002/VP-007: the universal scheduled-pending guard precedes baseline capture, in prepare and arm."""
-        self.change_phase("PRE_IMPLEMENT_TESTING", "tester")
-        self.preflight = {"outcome": "ready", "pending": [{"code": "target_doc_pending"}]}
-        request = self.request("unreserved-P")
-        for name in ("boundary", "baseline", "preflight"):
-            request[name] = self.store("fixture-placeholder-" + name, {})
-        before = (self.root / STATE_REF).read_bytes()
-        with patch("knowledge_core.capture_v2_baseline") as capture:
-            self.assert_code("pending_schedule_missing", core.prepare, self.root, self.state(), request)
-            with self.assertRaises(Exception) as caught:
-                admission_publish_update(self.root, STATE_REF, digest_bytes(before), "arm", request)
-            self.assertEqual(getattr(caught.exception, "code", None), "pending_schedule_missing",
-                             str(caught.exception))
-            capture.assert_not_called()
-        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
-        self.assertIsNone(self.knowledge().get("outstanding_boundary"))
 
     def test_vp002_arm_mismatch_reports_only_sorted_top_level_keys(self):
         """VP-002/VP-014: the arm refusal names the differing keys, never their values."""
@@ -1616,31 +1164,6 @@ class DefaultV6AdmissionTests(DefaultV6AdmissionFixture):
         self.assertNotIn("SENTINEL-VALUE", message)
         self.assertEqual((self.root / STATE_REF).read_bytes(), before)
         self.assertIsNone(self.knowledge().get("outstanding_boundary"))
-
-    def test_vp002_retry_needs_a_reserved_earlier_id_unless_a_qualified_post_retry(self):
-        """VP-002 (generic part of the retired Harness admission suite): without the qualified POST
-        exception a retry is admitted only under a reserved earlier ID, live and historically."""
-        schedule = {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["P1", "P2"]}
-        intent = "a" * 64
-
-        def boundary(did, role, state, attempt=1):
-            return {"dispatch_id": did, "role": role, "state": state, "attempt": attempt,
-                    "intent_digest": intent, "slot_id": "slot-" + state}
-        failed = {"outcome": "failed"}
-        first = boundary("P1", "tester", "PRE_IMPLEMENT_TESTING")
-        prior = [(first, failed)]
-        for historical in (False, True):
-            with self.subTest(historical=historical):
-                core.check_dispatch_schedule({}, schedule, boundary("P2", "tester", "PRE_IMPLEMENT_TESTING", 2),
-                                             prior, prior, historical=historical)
-                for name, candidate, records in (
-                        ("unreserved PRE retry", boundary("P3", "tester", "PRE_IMPLEMENT_TESTING", 2), prior),
-                        ("unreserved implementer retry", boundary("W2", "implementer", "IMPLEMENTATION", 2),
-                         [(boundary("W1", "implementer", "IMPLEMENTATION"), failed)])):
-                    with self.assertRaises(CheckError, msg=name) as caught:
-                        core.check_dispatch_schedule({}, schedule, candidate, records, records,
-                                                     historical=historical)
-                    self.assertEqual(caught.exception.code, "retry_not_eligible", name)
 
 
 if __name__ == "__main__":

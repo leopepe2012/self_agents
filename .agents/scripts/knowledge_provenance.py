@@ -238,19 +238,15 @@ def verify(root,state,intents,intent_refs,ordered,records):
         from knowledge_plan_contract import verify_plan_contract,retained_revision_identity
         scope=pointer(root,workflow,plan["scope_check"],historical=True)
         verify_plan_contract(k,plan,scope)
-        from knowledge_execution_units import verify_retained, verify_staging_plan, require_supported_execution
-        from knowledge_staging_schedule import unit_schedule
+        from knowledge_execution_units import verify_retained, require_supported_execution
         verify_retained(root, plan, approval, historical=True)
-        require_supported_execution(k,plan,scope)
-        if unit_schedule(scope.get("staging_schedule")):
-            raw=pointer(root,workflow,plan["execution_unit_projection"]["source_snapshot"],json=False,historical=True)
-            verify_staging_plan(plan,scope,raw)
+        require_supported_execution(plan)
         retained_revision_identity(root,workflow,plan,historical=True)
         from knowledge_plan_trace import verify_retained as verify_planning_trace
         trace_graph=verify_planning_trace(root,plan,historical=True,approval=approval)
         if i:
             from knowledge_execution_units import (pre_unit_revision, post_unit_revision,
-                POST_UNIT_REVISION_CONTRACT, unit_revision_approval, verify_post_unit_intent,verify_pre_migration_intent)
+                POST_UNIT_REVISION_CONTRACT, unit_revision_approval, verify_post_unit_intent)
             old_plan=pointer(root,workflow,prior["plan_check"],historical=True)
             if old_plan.get("planning_trace") and trace_graph is None:
                 reject("Historical reapproval silently drops approved planning trace")
@@ -260,15 +256,14 @@ def verify(root,state,intents,intent_refs,ordered,records):
                 post=plan.get("unit_revision",{}).get("contract")==POST_UNIT_REVISION_CONTRACT
                 if post:
                     expected=post_unit_revision(root,state,intent_refs[ordered[i-1]],prior["plan_check"],
-                        previous_intent,old_plan,plan,scope,prefix,entry=entry,historical=True)
+                        previous_intent,old_plan,plan,prefix,entry=entry,historical=True)
                     unit_revision_approval(root,workflow,plan,approval,historical=True)
-                    verify_post_unit_intent(previous_intent,intent,plan)
+                    verify_post_unit_intent(root,previous_intent,intent,plan,historical=True)
                     from knowledge_plan_trace import verify_post_unit_trace_revision
                     verify_post_unit_trace_revision(root,old_plan,plan,historical=True)
                 else:
                     expected=pre_unit_revision(root,workflow,intent_refs[ordered[i-1]],prior["plan_check"],
-                        previous_intent,old_plan,plan,scope,prefix,historical=True)
-                    verify_pre_migration_intent(previous_intent,intent,plan)
+                        previous_intent,old_plan,plan,prefix,historical=True)
                 if (plan.get("unit_revision")!=expected or value.get("revision_decision")
                         or value.get("source_state")!=("REMEDIATION_APPROVAL" if post else "PLAN_REVIEW")
                         or approval["knowledge_approval_ref"]==previous_intent["approval_ref"]
@@ -283,18 +278,6 @@ def verify(root,state,intents,intent_refs,ordered,records):
             if plan["verification_revision"]["evidence"]!=scope.get("verification_revision"):
                 reject("Historical verification revision scope differs")
             verify_revision_history(root,state,plan,prior_plan,prior["intent"],entry)
-        if i:
-            from knowledge_staging_schedule import effective_schedule,validate_schedule
-            previous_intent=intents[ordered[i-1]]
-            count=sum(b.get("entry_sequence",0)<entry for b,e in records)
-            effective,amendment_head=effective_schedule(root,state,previous_intent,intent_ref=intent_refs[ordered[i-1]],
-                                                       frontier=count,entry_sequence=entry,historical=True)
-            if amendment_head is not None:
-                schedule=validate_schedule(intent.get("staging_schedule"))
-                ids=effective["before_writer_dispatch_ids"]
-                if (schedule["writer_dispatch_id"]!=effective["writer_dispatch_id"]
-                        or [did for did in schedule["before_writer_dispatch_ids"] if did in ids]!=ids):
-                    reject("Historical new intent discarded effective staging reservations")
         if "plan_snapshot" in value:
             reject("Unsupported plan snapshot in provenance")
         if (plan.get("workflow_id")!=workflow
@@ -308,9 +291,16 @@ def verify(root,state,intents,intent_refs,ordered,records):
         associated=[(b,e) for b,e in records if b["intent_digest"]==digest]
         if trace_graph is not None:
             from knowledge_plan_trace import verify_dispatch,verify_tester_selection
-            for boundary,resolution in associated:
-                verify_dispatch(trace_graph,plan,boundary["state"],boundary["role"],
-                                boundary.get("allowed_paths"),unit_id=boundary.get("execution_unit_id"))
+            from knowledge_transition_history import repair_scope
+            for position,(boundary,resolution) in enumerate(records):
+                if boundary["intent_digest"]!=digest:
+                    continue
+                if repair_scope(root,{**state,"history":history[:boundary["entry_sequence"]],
+                                      "current_state":boundary["state"],"approval":boundary["approval_snapshot"]},
+                                records[:position],boundary.get("allowed_paths"),boundary=boundary,historical=True,
+                                graph=trace_graph) is None:
+                    verify_dispatch(trace_graph,plan,boundary["state"],boundary["role"],
+                                    boundary.get("allowed_paths"),unit_id=boundary.get("execution_unit_id"))
                 if boundary["role"]=="tester" and resolution.get("return") is not None:
                     tester_ref=boundary.get("tester_plan")
                     if not tester_ref:

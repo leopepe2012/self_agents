@@ -3,8 +3,9 @@ from __future__ import annotations
 import copy
 import re
 
-from check_knowledge_targets import CheckError, canonical_digest
-from knowledge_core import pointer, ROLES, logical_slot, current_delivery, verify_corrections
+from check_knowledge_targets import (CheckError, canonical_digest, DOC_OBLIGATIONS, INDEX, INDEX_OBLIGATIONS,
+                                     RECONCILE_CONTRACT)
+from knowledge_core import pointer, ROLES, REVIEW, logical_slot, current_delivery, verify_corrections
 from knowledge_projection import transition_seqs
 from knowledge_provenance import store
 from workflow_definition import default_history_required
@@ -120,6 +121,54 @@ def verify_operational_blocker(root,workflow,decision,history,intent,resolutions
     return value
 
 
+MISSING_KNOWLEDGE_EDGE=("CODE_REVIEW","findings_found","REMEDIATION")
+
+
+def verify_missing_knowledge(root,workflow,decision,value,*,historical=True):
+    """Sorted documents that an accepted review left missing, proved by its pinned `complete` receipt.
+
+    `value` holds the `completion`, `resolution`, `intent` and `plan_check` pointers of the edge. This is
+    the only edge that applies an accepted review as findings; the reviewer's own return stays unchanged.
+    Paths come from the approved declaration, never from the wording of a finding.
+    """
+    completion,ref=value["completion"],value.get("resolution")
+    if ((decision["from_state"],decision["event"],decision["to_state"])!=MISSING_KNOWLEDGE_EDGE
+            or any(key in decision for key in ("advisor_check","advisor_concern_ids","advisor_decision","recovery_resolution"))
+            or completion not in decision["evidence"] or ref not in decision["evidence"]):
+        reject("Missing knowledge reopens only CODE_REVIEW to REMEDIATION, citing its receipt and the final review resolution")
+    def read(item):
+        return pointer(root,workflow,item,historical=historical)
+    receipt,resolution,intent,plan=read(completion),read(ref),read(value["intent"]),read(value["plan_check"])
+    boundary=read(resolution["boundary"])
+    if (boundary.get("contract")!=REVIEW or resolution.get("outcome")!="accepted"
+            or boundary.get("intent_digest")!=value["intent"]["sha256"]
+            or plan.get("plan_digest")!=intent["plan_digest"]
+            or plan.get("scope_check")!={"ref":intent["scope_check_ref"],"sha256":intent["scope_check_digest"]}):
+        reject("Missing knowledge requires the accepted review of the bound intent and plan")
+    readiness=read(boundary["readiness"])
+    expected={"reconcile_contract":RECONCILE_CONTRACT,"runtime_gate":"knowledge-runtime-gate/v1",
+              "phase":"complete","workflow_id":workflow,"intent_digest":value["intent"]["sha256"],
+              "enabled":True,"outcome":"failed","transition_authorized":False,
+              "review_boundary":resolution["boundary"],"review_cycle":resolution["completed_review_cycle"],
+              "review_report_sha256":resolution["review_report"]["sha256"],
+              "latest_result_sha256":boundary["latest_result_sha256"],
+              **{key:readiness.get(key) for key in ("snapshot_digest","changed_paths","registry_digest","actual_registry")}}
+    findings=receipt.get("findings")
+    if (any(receipt.get(key)!=item for key,item in expected.items())
+            or not isinstance(findings,list) or not findings):
+        reject("Missing-knowledge receipt differs from the final reconciliation of the accepted review")
+    targets,changes=intent["declaration"]["targets"],intent["declaration"]["changes"]
+    paths=set()
+    for item in findings:
+        code,cap=item.get("code"),item.get("capability")
+        owed=(INDEX if code in INDEX_OBLIGATIONS and cap in changes
+              else targets[cap]["doc"] if code in DOC_OBLIGATIONS and cap in targets else None)
+        if owed is None or item.get("path")!=owed or not item.get("detail"):
+            reject("Missing-knowledge finding differs from the approved declaration")
+        paths.add(owed)
+    return sorted(paths)
+
+
 def verify_entry(root,state,i,ref,*,strict,historical,new_write=False,retained=None):
     """Verify exact entry and its pinned decision/provenance; no live model replay."""
     k=state["execution"]["project_knowledge"]
@@ -138,6 +187,8 @@ def verify_entry(root,state,i,ref,*,strict,historical,new_write=False,retained=N
     for p in d["evidence"]:
         pointer(root,workflow,retained_evidence_pointer(p,retained or {}),json=False,historical=historical)
     source,event,target=h["from_state"],h["event"],h["to_state"]
+    if v.get("completion") is not None and target!="COMPLETED":
+        verify_missing_knowledge(root,workflow,d,v,historical=historical)
     if d.get("advisor_decision") is not None and v.get("advisor_completion") is None:
         reject("Historical advisor debt requires pinned A terminal provenance")
     completion_profile=(state["execution"].get("advisor_reconciliation") or {}).get("completion_profile")
@@ -237,6 +288,115 @@ def verify_retained_entry(root,state,i,records):
     return verify_entry(root,state,i,refs[position],strict=default_history_required(),historical=True,retained=retained)
 
 
+REVIEW_VERDICTS=("findings_found","review_accepted")
+
+
+def _last_departure(history,source,events=None):
+    """Index of the latest ordinary departure from `source`, by one of `events` when given, else None."""
+    return next((i for i in reversed(range(len(history))) if history[i]["from_state"]==source
+                 and (events is None or history[i]["event"] in events)
+                 and history[i].get("ordinary_decision")),None)
+
+
+def missing_knowledge_repair(root,state,records):
+    """Exact paths of the open missing-knowledge repair at the end of `state["history"]`, else None.
+
+    The latest ordinary review verdict (`findings_found` or `review_accepted`) decides. A blocked
+    review gives no verdict, so it, like approval and failed-test re-entries, neither widens nor
+    drops the repair; the next verdict replaces it.
+    """
+    history=state.get("history",[])
+    i=_last_departure(history,"CODE_REVIEW",REVIEW_VERDICTS)
+    if i is None or (history[i]["from_state"],history[i]["event"],history[i]["to_state"])!=MISSING_KNOWLEDGE_EDGE:
+        return None
+    from knowledge_core import _EFFECTIVE, _require_role_scope
+    memo=_EFFECTIVE.get()
+    memo={} if memo is None else memo
+    key=("missing-knowledge",state["workflow_id"],i)
+    if key not in memo:
+        d,v=verify_retained_entry(root,state,i,records)
+        memo[key]=None if v.get("completion") is None else verify_missing_knowledge(root,state["workflow_id"],d,v)
+    paths=memo[key]
+    if paths is not None:
+        # The edge is immutable; the approval belongs to each boundary.
+        _require_role_scope(state["approval"],"implementer",paths)
+    return paths
+
+
+def _failed_test_returned(root,state,records):
+    """Whether a delivered `failed` test report sent the open missing-knowledge repair back to REMEDIATION.
+
+    Only the latest ordinary departure from TESTING after the repair edge counts. The status comes from
+    the report its resolution retained, never from the live report, `testing.last_result` or the outcome.
+    """
+    history=state["history"]
+    i=_last_departure(history,"TESTING")
+    if (i is None or i<_last_departure(history,"CODE_REVIEW",REVIEW_VERDICTS)
+            or (history[i]["event"],history[i]["to_state"])!=("production_failure","REMEDIATION")):
+        return False
+    from knowledge_core import _EFFECTIVE
+    memo=_EFFECTIVE.get()
+    memo={} if memo is None else memo
+    workflow=state["workflow_id"]
+    # `effective_work` keeps its verified routes under the same key.
+    route,key=(workflow,history[i]["sequence"]),("failed-test",workflow,i)
+    if key not in memo:
+        if route not in memo:
+            memo[route]=verify_route(root,state,i,records)
+        b,e=records[memo[route][0]]
+        receipt=pointer(root,workflow,e["receipt"],historical=True)
+        delivery=receipt.get("tester_delivery")
+        failed=False
+        if delivery is not None:
+            from knowledge_artifact_history import verify as verify_artifacts
+            from knowledge_result_lineage import committed_payload
+            retained=verify_artifacts(root,workflow,b,e,receipt,historical=True)
+            report=pointer(root,workflow,retained[delivery["ref"]],historical=True)
+            returned=committed_payload(root,workflow,b,e,historical=True)[0]["result"]["test_report"]
+            if any(report.get(field)!=returned[field] for field in ("status","cycle_token")):
+                reject("Retained test report differs from the return that reopened the repair")
+            failed=report["status"]=="failed"
+        memo[key]=failed
+    return memo[key]
+
+
+def repair_scope(root,state,records,scope,*,remediation_paths=None,boundary=None,historical=False,graph=None):
+    """The one writer scope of a missing-knowledge repair dispatch, or None when ordinary scope rules apply.
+
+    Dispatch, claim, resolution, provenance, recovery and the live snapshot check all derive it here,
+    each from its own history prefix, earlier records and approval. An attempt writes every missing
+    document. After a delivered `failed` test it may add approved production code: any part of it, or
+    under the planning trace `graph` exactly the code of the REMEDIATION tasks. A consented debt
+    remediation (design §4.4) writes the path union of its bound receipts instead, inside that same
+    authority: `remediation_paths` at prepare, else the committed arm of the recorded `boundary`.
+    """
+    if state["current_state"]!="REMEDIATION":
+        return None
+    documents=missing_knowledge_repair(root,state,records)
+    if documents is None:
+        return None
+    if not isinstance(scope,list) or any(not isinstance(p,str) for p in scope):
+        reject("Missing-knowledge repair requires an exact path list")
+    from knowledge_operations import _writer_scope, remediation_scope
+    from knowledge_plan_trace import is_knowledge_path, verify_dispatch
+    if remediation_paths is None and boundary is not None and sorted(scope)!=documents:
+        remediation_paths=remediation_scope(root,state,boundary,historical=historical)
+    debt=remediation_paths is not None
+    # Derived even for a documents-only scope: damaged test evidence refuses every repair dispatch.
+    code=({p for p in (remediation_paths if debt else scope) if not is_knowledge_path(p)}
+          if _failed_test_returned(root,state,records) else set())
+    required=remediation_paths if debt else sorted({*documents,*code})
+    if not required or not set(required)<={*documents,*code}:
+        reject("Debt remediation must stay inside the missing-knowledge repair: "+", ".join(documents))
+    if sorted(scope)!=required:
+        reject("Missing-knowledge repair must write exactly: "+", ".join(required))
+    if code:
+        _writer_scope(state,{"role":"implementer","allowed_paths":sorted(code)})
+    verify_dispatch(graph,None,"REMEDIATION","implementer",required,
+                    repair=set(required)-code,partial=debt)
+    return required
+
+
 def verify_route(root,state,i,records):
     """What one opening route proves: `(index of its cited resolution or None, declared unit IDs or None)`."""
     d,v=verify_retained_entry(root,state,i,records)
@@ -257,8 +417,10 @@ def verify_route(root,state,i,records):
     advisor_only=event=="findings_found" and "advisor_check" in d
     if advisor_only:
         verify_advisor_route(root,workflow,d,v)
+    # `verify_entry` already proved a completion pointer on this event.
+    accepted_review=advisor_only or (event=="findings_found" and v.get("completion") is not None)
     if issues or (payload.get("proposed_event")!=event and not (
-            advisor_only and payload.get("proposed_event")=="review_accepted" and e["outcome"]=="accepted")):
+            accepted_review and payload.get("proposed_event")=="review_accepted" and e["outcome"]=="accepted")):
         reject("Route differs from the ordinary return it applies")
     if "failure_scope" not in d:
         return eligible[-1],None
@@ -410,7 +572,7 @@ def verify(root,state,intents,records):
             from knowledge_recovery import admission_codes_for_stage, admission_certain
             from knowledge_artifact_history import verify_blocked_route
             refusal = pointer(root,workflow,v["admission_refusal"],historical=True)
-            if (refusal.get("code") not in admission_codes_for_stage(k, source)
+            if (refusal.get("code") not in admission_codes_for_stage(source)
                     or d.get("admission_refusal") != v["admission_refusal"]
                     or v["admission_refusal"] not in d["evidence"] or d.get("recovery_resolution") is not None
                     or refusal.get("contract") != "knowledge-core-admission-refusal/v1"
@@ -481,7 +643,8 @@ def verify(root,state,intents,records):
                 reject("Historical transition exits on a withdrawn or earlier-entry delivery")
             payload,issues=committed_payload(root,workflow,b,e,historical=True)
             advisor_route=source=="CODE_REVIEW" and event=="findings_found" and "advisor_check" in d
-            if issues or (payload.get("proposed_event")!=event and not (advisor_route and payload.get("proposed_event")=="review_accepted" and e["outcome"]=="accepted")):
+            accepted_review=advisor_route or (event=="findings_found" and v.get("completion") is not None)
+            if issues or (payload.get("proposed_event")!=event and not (accepted_review and payload.get("proposed_event")=="review_accepted" and e["outcome"]=="accepted")):
                 reject("Historical core transition differs from ordinary return")
             advisor=v.get("advisor")
             needs_advisor=source=="CODE_REVIEW" and (event in ("review_accepted","findings_found") or (event=="blocked" and "completed_review_cycle" in e)) and v.get("advisor_mode")=="checkpoint"

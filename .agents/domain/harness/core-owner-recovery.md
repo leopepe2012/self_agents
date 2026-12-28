@@ -49,7 +49,7 @@ OMP children may run inside their host. Host exit or cancellation can leave inde
 
 - A crash behind terminal CAS requires exact snapshot reconciliation, not manual marker deletion or recapture. Uncertain controls require independent inspection; a missing or bad return permits same-work replacement. Never insert a core index separately.
 - A correction may name evidence that no result of its phase used. That phase then redelivers its latest result; without this it could neither dispatch nor exit.
-- Limits of a rewind: staged plans keep their writer deadline, a dependent needs a real change because zero-delta revalidation belongs to failed tests, and CODE_REVIEW needs an accepted final test as latest result. Where these leave no route, cancel.
+- Limits of a rewind: a dependent needs a real change because zero-delta revalidation belongs to failed tests, and CODE_REVIEW needs an accepted final test as latest result. Where these leave no route, cancel.
 - A launcher can establish its own channel. Server capability checks protect channel integrity, not host authenticity or files from deliberate same-user writes.
 
 ## Entry points
@@ -67,6 +67,8 @@ OMP children may run inside their host. Host exit or cancellation can leave inde
 Installed host acceptance, native macOS verification and protection against non-cooperating processes.
 
 ## Change history
+
+- [Rewind without a knowledge writer deadline](../../plans/2026-12-26-guard-simplification-s4/).
 
 - [Warning-only ceilings and continued same-work recovery](../../plans/2026-12-26-guard-simplification-s3/).
 

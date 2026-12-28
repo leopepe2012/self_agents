@@ -133,7 +133,7 @@ no_knowledge_rationale:
     note: Build-only change without durable capability impact.
 ```
 
-- **Targets** (required, `[]` if empty): exact planned doc path, complete matching prospective row, class `new_capability` (create plus new registry identity), `new_behavior` (create a missing legacy doc or update) or `legacy`. `mechanical` and `non_capability` are rationale-only.
+- **Targets** (required, `[]` if empty): exact planned doc path, complete matching prospective row, class `new_capability` (create plus new registry identity), `new_behavior` (create a missing legacy doc or update) or `legacy`. `mechanical` and `non_capability` are rationale-only. Every target doc, and the index if changes are declared, must be an approved implementer path (with a planning trace, of an implementer task), never tester-owned or reuse-only; bind refuses otherwise. [Knowledge completeness](./RUNTIME_CONTRACT.md#knowledge-completeness) says when they must be finished.
 - **Registry**, one operation per capability: `register` adds or completes a row and keeps populated mappings; `extend_sources` only adds mappings to a complete row. No delete, rename, narrow or merge. Include the exact index path iff changes are declared; bootstrap is true iff a missing registry gets a nonempty registration, never an empty index.
 - **Globs:** a new glob must match an exact planned source/test path, except declared index-only legacy registration/extension; retained mappings need no new survey. New doc paths and globs must round-trip through the three-column Markdown index table (`Capability | Doc | Sources`). Avoid broad globs; semantic review applies.
 - **Rationales** (capability, code, capture_class, exact paths, evidence-based note): `no_capability` is unmapped mechanical/non_capability; `no_behavior_change` indexed mechanical; `docs_still_accurate` needs a nonempty doc and complete prospective row, with new_behavior/legacy/mechanical; `legacy_deferred` is legacy, unmapped or undocumented.
@@ -156,31 +156,15 @@ An optional dedicated fenced YAML `execution_units` list in the checked plan map
 
 - Only the digest-pinned projection of approved plan bytes counts; checklists and natural-language inference never authorize mutation. Each dispatch supplies its `execution_unit_id` and full exact unit scope; the core derives the stable v2 logical slot and verifies dependency receipts and current file identity.
 - Completion needs a substantive verified delta and passed compile; no-op completion is not inferred.
-- Exception: a dependent unit with approved `allow_dependency_revalidation: true` (disjoint unstaged execution, never shared or staged) may finish with zero delta on a genuine POST `production_failure` re-entry, given a prior accepted same-intent unit, superseded dependency receipts, unchanged regular files on every unit path and a matching pinned dispatch baseline without missing sparse entries. It needs a new verified return, passed compile, no blocking gaps and reconciliation; historical validation rederives the retained prior receipt/dependency proof.
+- Exception: a dependent unit with approved `allow_dependency_revalidation: true`, in a plan of disjoint units or the exact [shared pair](./RUNTIME_RECOVERY_CORRECTION.md#post-repair), may finish with zero delta on a genuine POST `production_failure` re-entry, given a prior accepted same-intent unit, superseded dependency receipts, unchanged regular files on every unit path and a matching pinned dispatch baseline without missing sparse entries. It needs a new verified return, passed compile, no blocking gaps and reconciliation; historical validation rederives the retained prior receipt/dependency proof.
 - Stage exit needs all mandatory units and their dependency closure. Plans without the list keep existing behavior. Unsupported intent revisions, unapproved shared paths and profiled execution fail closed.
 - `reuse_only_paths: [exact/path]` (optional) are read-only references, no proof of a case. They appear in no unit's `paths`, case aliases included, and no broader approval makes them writable; reconciliation and exit refuse changes.
 - `task_ids` (optional) groups canonical TASK-NNN identities (with CHG-NNN IDs) under one unit; every task has one owner and a TASK-named unit keeps its own. Default: the unit ID is the task.
 - A declaration without one of these optional fields keeps its original receipt shape and bytes; never serialize the inferred default.
 
-### Logical knowledge staging v2
-
-A fresh checked explicit-unit plan with knowledge obligations may submit this as workflow staging evidence:
-
-```json
-{"contract":"knowledge-staging-schedule/v2","writer_unit_id":"TASK-002","allowed_before_writer_units":["TASK-001"],
- "allowed_before_writer_checkpoints":["PRE_IMPLEMENT_TESTING"],"must_reconcile_by":"IMPLEMENTATION_EXIT"}
-```
-
-- One mandatory implementation writer covers every declared knowledge doc and registry obligation. Checkpoints match the required PRE route, including a declared PREPARE_CODEBASE. All writer dependencies are approved before it; earlier units cannot depend on it or on unapproved earlier units.
-- Feasibility authorizes nothing; binding and live/historical readers rederive it from the original checked plan bytes. The standalone checker cannot bind or authorize logical pending results.
-- Identities are units and checkpoints, not attempts; only earlier ones may defer. A failed writer closes that frontier, not the debt, and retries in its original slot under bounded retry policy. Admission needs satisfied, fresh receipts for all required earlier work, including optional ancestors of mandatory units.
-- `knowledge-unit-debt/v1` binds actual preflight/result obligations to the exact schedule, intent, boundary and previous committed result. Only recognized pending doc/registry obligations in approved paths survive; fulfilled ones never reopen. A failed writer with debt settles only as a failed result. Earlier units may complete while retaining approved debt.
-- IMPLEMENTATION exit needs mandatory unit closure, an accepted nonpending writer receipt, a nonpending latest result and fresh actual preflight. Historical replay rederives retained debt and aggregate proof without current Git.
-- Legacy physical-ID schedules stay readable. Logical revisions/amendments and unverified profile adapters fail closed; nothing migrates automatically.
-
 ### Ordered shared-path handover
 
-Two mandatory IMPLEMENTATION units may share an exact writable path only if the successor declares `handover_paths: [exact/path]` and directly depends on the first owner. Other overlap, case aliases, third owners and implicit transfer are refused. This lane is non-staged (no knowledge staging); knowledge docs and the registry never transfer.
+Two mandatory IMPLEMENTATION units may share an exact writable path only if the successor declares `handover_paths: [exact/path]` and directly depends on the first owner. Other overlap, case aliases, third owners and implicit transfer are refused. Knowledge docs and the registry never transfer.
 
 - Every transferred path needs a regular-file identity in the pinned sparse dispatch baseline before arm and before and after each attempt; deletion is unsupported.
 - The successor receipt's `knowledge-unit-handover/v1` binds the exact predecessor receipt, original dispatch baseline, slot/attempt and actual before/after shared-file identities. Admission and terminal replay verify the ordered baseline chain.
@@ -189,14 +173,14 @@ Two mandatory IMPLEMENTATION units may share an exact writable path only if the 
 
 ### PRE execution-unit reapproval
 
-Before any implementation allocation, an unprofiled debt-free plan may replace its checked unit mapping through the PRE scope-change return, planning and explicit `PLAN_REVIEW` reapproval. The plan check's `knowledge-pre-unit-revision/v1` binds the exact predecessor intent, plan and result, original and new projection digests and the ordered closed-history digest/count; historical provenance rederives it from retained bytes. Binding needs a different recorded approval and that exact reviewed check. Refused: same-approval direct revision, legacy-to-explicit migration, removing the mapping, any prior implementation allocation or accepted unit, and outstanding logical knowledge debt. It inherits no unit success, resets no consumed attempt and widens no authority.
+Before any implementation allocation, an unprofiled plan may replace its checked unit mapping through the PRE scope-change return, planning and explicit `PLAN_REVIEW` reapproval. The plan check's `knowledge-pre-unit-revision/v1` binds the exact predecessor intent, plan and result, original and new projection digests and the ordered closed-history digest/count; historical provenance rederives it from retained bytes. Binding needs a different recorded approval and that exact reviewed check. Refused: same-approval direct revision, legacy-to-explicit migration, removing the mapping, and any prior implementation allocation or accepted unit. It inherits no unit success, resets no consumed attempt and widens no authority.
 
 ### POST production-failure re-entry
 
-On a genuine TESTING `production_failure` back to IMPLEMENTATION, only disjoint non-staged units may carry a committed completion under the same exact intent and projection, if its original slot and retained receipt verify and files and the whole dependency-receipt closure are fresh. Units named in the [failure scope](./RUNTIME_RECOVERY_CORRECTION.md#direct-failure-scope) never carry and need a replacement. Any attempt in the new entry shadows the old completion, so old success never hides a failed attempt. A newer dependency receipt invalidates downstream completion and requires new eligible delivery. Spent attempts stay cumulative across entries. [Ceilings warn](./RUNTIME_CONTRACT.md#ceiling-warnings), not refuse work. Exit needs a successful return in the current entry.
+On a genuine TESTING `production_failure` back to IMPLEMENTATION, only units of a plan without shared paths may carry a committed completion under the same exact intent and projection, if its original slot and retained receipt verify and files and the whole dependency-receipt closure are fresh. Units named in the [failure scope](./RUNTIME_RECOVERY_CORRECTION.md#direct-failure-scope) never carry and need a replacement. Any attempt in the new entry shadows the old completion, so old success never hides a failed attempt. A newer dependency receipt invalidates downstream completion and requires new eligible delivery. Spent attempts stay cumulative across entries. [Ceilings warn](./RUNTIME_CONTRACT.md#ceiling-warnings), not refuse work. Exit needs a successful return in the current entry.
 
 ### Successor rewind re-entry
 
-After a published `successor-rewind` into IMPLEMENTATION a unit keeps its completion only as the current accepted head, with paths disjoint from every other owner, an unstaged plan, unchanged intent, projection and dependency receipts, and fresh files. Other completions never carry; deliver those units again where admission permits. A staged plan keeps its writer deadline: after a writer attempt an earlier unit cannot run again, so cancel or start separately approved work. No zero-delta revalidation, staged repair or migration follows.
+After a published `successor-rewind` into IMPLEMENTATION a unit keeps its completion only as the current accepted head, in a plan without shared paths, with unchanged intent, projection and dependency receipts, and fresh files. Other completions never carry; deliver those units again where admission permits. No zero-delta revalidation follows.
 
 Exit needs a current accepted return from a required unit, or from the optional unit the correction withdrew; carried results alone never exit. See [stale cutoff and rewind](./RUNTIME_RECOVERY_CORRECTION.md#stale-cutoff-and-rewind).

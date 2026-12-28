@@ -17,7 +17,7 @@ class PlanControlTests(unittest.TestCase):
     def checked_plan(self,plan):
         """Pin one control through the ordinary default-lane scope check."""
         self.artifacts["implementation_plan"]=plan
-        return make_scope_check(self.root,self.workflow,plan,"a"*64,[self.source],self.artifacts,[plan],None)
+        return make_scope_check(self.root,self.workflow,plan,"a"*64,[self.source],self.artifacts,[plan])
 
     def test_valid_control_pins_content_and_refuses_drift_or_deletion(self):
         plan=".agents/plans/b02/new-plan.md"
@@ -48,12 +48,12 @@ class PlanControlTests(unittest.TestCase):
             with self.subTest(path=protected),self.assertRaises(CheckError):
                 validate_path_name(protected)
         with self.subTest(path=self.verification),self.assertRaises(CheckError):
-            make_scope_check(self.root,self.workflow,self.plan,"a"*64,[self.source],self.artifacts,[self.verification],None)
+            make_scope_check(self.root,self.workflow,self.plan,"a"*64,[self.source],self.artifacts,[self.verification])
         with self.subTest(overlap="planned path as control"),self.assertRaises(CheckError):
-            make_scope_check(self.root,self.workflow,self.plan,"a"*64,[self.plan],self.artifacts,[self.plan],None)
+            make_scope_check(self.root,self.workflow,self.plan,"a"*64,[self.plan],self.artifacts,[self.plan])
         with self.subTest(duplicate="case-alias control references"),self.assertRaises(CheckError):
             make_scope_check(self.root,self.workflow,self.plan,"a"*64,[self.source],self.artifacts,
-                             [self.plan,self.plan.upper()],None)
+                             [self.plan,self.plan.upper()])
         with self.subTest(alias="on-disk case spelling"),self.assertRaises(CheckError):
             path_identity(self.root,".agents/plans/b02/Implementation.md")
         self.ws.write(plan,"# new\n")

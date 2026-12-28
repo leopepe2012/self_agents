@@ -270,8 +270,7 @@ Host `successor-rewind` is not a table event. It reopens the earliest affected p
 | `IMPLEMENTATION` | `blocked` | `blocker_recorded_without_out_of_scope_mutation` | `BLOCKED` |
 | `TESTING` | `tests_passed` | `selected_verification_satisfied_with_valid_evidence_and_test_report_passed` | `CODE_REVIEW` |
 | `TESTING` | `production_failure` | `testing_source_state_is_implementation` | `IMPLEMENTATION` |
-| `TESTING` | `production_failure` | `testing_source_state_is_remediation` | `REMEDIATION` |
-| `TESTING` | `production_failure` | `testing_source_state_is_test_remediation` | `REMEDIATION` |
+| `TESTING` | `production_failure` | `testing_source_state_is_remediation_or_test_remediation` | `REMEDIATION` |
 | `TESTING` | `test_artifact_failure` | `approved_test_only_correction_scope_available` | `TESTING` |
 | `TESTING` | `testing_blocked` | `testing_blocker_recorded` | `BLOCKED` |
 | `CODE_REVIEW` | `findings_found` | `accepted_actionable_production_or_mixed_findings_present_and_fully_contained_in_approved_production_scope` | `REMEDIATION` |

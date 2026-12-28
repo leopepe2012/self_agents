@@ -1637,7 +1637,7 @@ for stage in ("PRE_IMPLEMENT_TESTING", "TESTING"):
         approval = {"status": "approved", "knowledge_approval_ref": "fixture-approved",
                     "approved_verification_scope": ["test.py"]}
         intent = {"approval_ref": "fixture-approved", "planned_paths": ["test.py"],
-                  "enabled": False, "staging_schedule": None}
+                  "enabled": False}
         state = {"workflow_id": wf, "current_state": stage,
                  "history": [{"sequence": 1, "from_state": "IMPLEMENTATION", "to_state": stage}],
                  "execution": {"project_knowledge": {}}, "metadata": {"raw_context": {"agent_outputs": []}}}
@@ -1647,8 +1647,8 @@ for stage in ("PRE_IMPLEMENT_TESTING", "TESTING"):
             "mutation_boundary": {"ownership": "test_only", "baseline_required": True, "write_intent": "test_artifacts"}})
         readiness = put("replay-preflight.json", {"reconcile_contract": "knowledge-reconcile/v2",
             "runtime_gate": "knowledge-runtime-gate/v1", "phase": "preflight", "workflow_id": wf,
-            "intent_digest": "a"*64, "enabled": False, "findings": [], "staging_schedule": None,
-            "staging_amendment": None, "latest_result_sha256": None, "outcome": "not_enabled",
+            "intent_digest": "a"*64, "enabled": False, "findings": [],
+            "latest_result_sha256": None, "outcome": "not_enabled",
             "transition_authorized": False})
         boundary = {"contract": "knowledge-core-boundary/v1", "workflow_id": wf, "state": stage,
             "role": "tester", "dispatch_id": did, "dispatch": dispatch, "entry_sequence": 1,
@@ -2340,7 +2340,6 @@ const P2V011_BUILD = 'python .agents/scripts/build_test_execution_plan.py --root
   + ` --runtime-state-sha256 ${P2V011_SHA}`;
 // Documented optional flags (flag names from the argparse definitions of the three scripts).
 const P2V011_PREVIOUS_RESULT = `--previous-result ${p2v011Ev('previous-result.json')} --previous-result-sha256 ${P2V011_SHA}`;
-const P2V011_SCHEDULE_STATE = `--schedule-state ${P2V011_STATE} --schedule-state-sha256 ${P2V011_SHA}`;
 const P2V011_VERIFICATION_PLAN = '.agents/plans/demo/verification-plan.md';
 const P2V011_IMPACT = `--impact-handoff ${p2v011Ev('impact-handoff.json')}`;
 const P2V011_TRIGGERS = `--trigger-evaluation ${p2v011Ev('trigger-evaluation.json')}`;
@@ -2351,10 +2350,9 @@ function p2v011Admitted() {
   const forms = {
     'scope-plan': p2v011Phase('scope-plan', '--implementation-plan .agents/plans/demo/implementation-plan.md',
       '--planned-path src/a.py'),
-    'scope-plan repeated paths, controls, staging': p2v011Phase('scope-plan',
+    'scope-plan repeated paths and controls': p2v011Phase('scope-plan',
       '--implementation-plan .agents/plans/demo/implementation-plan.md', '--planned-path src/a.py',
-      '--planned-path src/b.py', '--control-path src/app.py', '--control-path src/other.py',
-      `--staging-ref ${p2v011Ev('staging.json')}`),
+      '--planned-path src/b.py', '--control-path src/app.py', '--control-path src/other.py'),
     'scope-plan quoted path with a space': p2v011Phase('scope-plan',
       '--implementation-plan .agents/plans/demo/implementation-plan.md', '--planned-path "docs/my note.md"'),
     'core-complete': p2v011Phase('core-complete'),
@@ -2362,10 +2360,7 @@ function p2v011Admitted() {
     'helper validate_runtime_state': P2V011_VALIDATE_STATE,
     'helper validate_subagent_dispatch': P2V011_VALIDATE_DISPATCH,
     'helper reconcile': P2V011_RECONCILE,
-    'helper reconcile allow-pending': `${P2V011_RECONCILE} --allow-pending`,
     'helper reconcile paired previous-result': `${P2V011_RECONCILE} ${P2V011_PREVIOUS_RESULT}`,
-    'helper reconcile paired schedule-state': `${P2V011_RECONCILE} ${P2V011_SCHEDULE_STATE}`,
-    'helper reconcile allow-pending with both pairs': `${P2V011_RECONCILE} --allow-pending ${P2V011_PREVIOUS_RESULT} ${P2V011_SCHEDULE_STATE}`,
     'helper build_test_execution_plan': P2V011_BUILD,
     'helper build_test_execution_plan verification-plan-ref': `${P2V011_BUILD} --verification-plan-ref ${P2V011_VERIFICATION_PLAN}`,
     'helper build_test_execution_plan impact-handoff': `${P2V011_BUILD} ${P2V011_IMPACT}`,
@@ -2376,7 +2371,7 @@ function p2v011Admitted() {
       `--verification-revision ${p2v011Ev('verification-revision.json')}`),
     'scope-plan with every optional flag': p2v011Phase('scope-plan',
       '--implementation-plan .agents/plans/demo/implementation-plan.md', '--planned-path src/a.py',
-      '--control-path src/app.py', `--staging-ref ${p2v011Ev('staging.json')}`,
+      '--control-path src/app.py',
       `--verification-revision ${p2v011Ev('verification-revision.json')}`),
   };
   for (const phase of ['activation-plan', 'activation-intent', 'core-prepare', 'core-review-prepare'])
@@ -2387,14 +2382,12 @@ function p2v011Admitted() {
     forms[`core-request-preflight ${operation}`] = p2v011Phase('core-request-preflight', P2V011_REQUEST,
       `--preflight-operation ${operation}`);
   }
-  forms['core-request-preflight amend-staging-schedule'] = p2v011Phase('core-request-preflight',
-    P2V011_REQUEST, '--preflight-operation amend-staging-schedule', `--expected-state-sha256 ${P2V011_SHA}`);
   return forms;
 }
 function p2v011Seed(f, { runtime = true } = {}) {
   const files = {};
   if (runtime) files[P2V011_STATE] = '{}\n';
-  for (const name of runtime ? ['core-request.json', 'staging.json', 'intent.json', 'baseline.json',
+  for (const name of runtime ? ['core-request.json', 'intent.json', 'baseline.json',
     'test-plan.json', 'implementation-report.md', 'dispatch.json', 'verification-revision.json', 'previous-result.json',
     'impact-handoff.json', 'trigger-evaluation.json'] : []) files[p2v011Ev(name)] = '{}\n';
   for (const script of ['knowledge_runtime', 'validate_runtime_state', 'validate_subagent_dispatch',
@@ -2459,8 +2452,6 @@ test('p2-v015: every near-miss of a DEC-004 checkpoint command is refused as a w
     'abbreviated request': p2v011Phase('core-prepare', P2V011_REQUEST.replace('--core-request', '--core-req')),
     'unsupported preflight operation': p2v011Phase('core-request-preflight', P2V011_REQUEST,
       '--preflight-operation core-resolve'),
-    'amend-staging-schedule on build': p2v011Phase('core-request-build', P2V011_REQUEST,
-      '--preflight-operation amend-staging-schedule'),
     'build with output': `${P2V011_BUILD} --output ${p2v011Ev('draft.json')}`,
     'build with abbreviated output': `${P2V011_BUILD} --outp ${p2v011Ev('draft.json')}`,
     'build with shorter abbreviation': `${P2V011_BUILD} --out ${p2v011Ev('draft.json')}`,
@@ -2470,10 +2461,7 @@ test('p2-v015: every near-miss of a DEC-004 checkpoint command is refused as a w
     'reconcile for another phase': P2V011_RECONCILE.replace('--phase result', '--phase index'),
     'reconcile previous-result without its sha': `${P2V011_RECONCILE} --previous-result ${p2v011Ev('previous-result.json')}`,
     'reconcile previous-result sha without its ref': `${P2V011_RECONCILE} --previous-result-sha256 ${P2V011_SHA}`,
-    'reconcile schedule-state without its sha': `${P2V011_RECONCILE} --schedule-state ${P2V011_STATE}`,
-    'reconcile schedule-state sha without its ref': `${P2V011_RECONCILE} --schedule-state-sha256 ${P2V011_SHA}`,
     'reconcile foreign previous-result': `${P2V011_RECONCILE} --previous-result ${P2V015_RUNTIME}/wf-other-evidence/previous.json --previous-result-sha256 ${P2V011_SHA}`,
-    'reconcile foreign schedule-state': `${P2V011_RECONCILE} --schedule-state ${P2V015_RUNTIME}/wf-other.json --schedule-state-sha256 ${P2V011_SHA}`,
     'reconcile abbreviated previous-result': `${P2V011_RECONCILE} --previous-res ${p2v011Ev('previous-result.json')} --previous-result-sha256 ${P2V011_SHA}`,
     'reconcile duplicate previous-result pair': `${P2V011_RECONCILE} ${P2V011_PREVIOUS_RESULT} ${P2V011_PREVIOUS_RESULT}`,
     'build runtime-state without its sha': P2V011_BUILD.replace(` --runtime-state-sha256 ${P2V011_SHA}`, ''),

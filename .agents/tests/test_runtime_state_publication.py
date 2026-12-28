@@ -238,7 +238,7 @@ class StatePublicationTests(unittest.TestCase):
              "publication_or_cleanup", "unknown", "unknown", "reconcile_publication", "manual_resolution"),
             ("request_field_required", {"publication_requested": True, "request_action": "supply_required_request_field"},
              "request_validation", "not_committed", "not_required", "supply_required_request_field", "targeted_correction"),
-            ("staging_schedule_required", {"read_only_validation": True}, "validation", "not_required", "not_required",
+            ("declaration_missing", {"read_only_validation": True}, "validation", "not_required", "not_required",
              "inspect_operation_evidence", "manual_resolution"),
             ("input_unreadable", {}, "operation", "unknown", "unknown",
              "inspect_operation_evidence", "manual_resolution"),
@@ -1306,7 +1306,7 @@ operations._serve_request(root, process.host_identity(os.getppid()),
         (root / state_ref).write_bytes(canonical_bytes(state))
         scope = pointer_file(root, folder + "scope.json", make_scope_check(
             root, workflow, plan_paths[0], policy["sha256"], [source, verification],
-            artifacts, [plan_paths[0]], None))
+            artifacts, [plan_paths[0]]))
         semantic = plan_check(root, state, {"scope_check": scope})
         self.assertEqual(semantic["outcome"], "not_enabled", semantic)
         self.assertEqual(semantic["findings"], [])

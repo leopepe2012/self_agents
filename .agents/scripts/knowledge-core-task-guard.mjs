@@ -216,7 +216,7 @@ export async function releaseCoreWriter(cwd,event) {
 
 const hostTools=new Set(['create_workflow','put_evidence','inspect','submit','operation','tester_stage',
   'native_event','delegated_writer','knowledge_dispatch_arm']);
-const mutationModule=/\b(?:knowledge_(?:operations|runtime|activation|bootstrap|transition|core|worktree|snapshot|recovery|return_correction|return_rejection|artifact_history|staging_schedule)|tester_stage|runtime_state_publication)\b/i;
+const mutationModule=/\b(?:knowledge_(?:operations|runtime|activation|bootstrap|transition|core|worktree|snapshot|recovery|return_correction|return_rejection|artifact_history)|tester_stage|runtime_state_publication)\b/i;
 const MCP_READ_VERBS=new Set(['callers','callees','check','compare','explore','fetch','files','find','get','impact','inspect',
   'list','lookup','node','query','read','retrieve','search','status','view']);
 const MCP_MUTATION_VERBS=new Set(['accept','add','apply','approve','archive','assign','cancel','close','commit','create',
@@ -397,26 +397,24 @@ function mcpEffect(name,args) {
   throw Error(`main may not run opaque MCP mutation ${name}: its file effects are undetermined and no bound preview names them`);
 }
 // The closed set of read-only checkpoint commands main may run although they name runtime state
-// (RUNTIME_CONTRACT, Main operations). Every flag is spelled in full; `!` marks a required one,
-// `+` a repeatable one and an empty kind a switch. Anything not listed fails closed.
+// (RUNTIME_CONTRACT, Main operations). Every flag is spelled in full; `!` marks a required one
+// and `+` a repeatable one. Anything not listed fails closed.
 const PREVIEWS='transition-publish|ordinary-publish|activation-plan|activation-intent|core-prepare|core-review-prepare';
 const RUNTIME_PHASES={
   'scope-plan':{'--implementation-plan!':'path','--planned-path!+':'path','--control-path+':'path',
-    '--staging-ref':'evidence','--verification-revision':'evidence'},
+    '--verification-revision':'evidence'},
   'activation-plan':{'--core-request!':'evidence'}, 'activation-intent':{'--core-request!':'evidence'},
   'core-prepare':{'--core-request!':'evidence'}, 'core-review-prepare':{'--core-request!':'evidence'},
   'core-complete':{}, 'core-history':{},
   'core-request-build':{'--core-request!':'evidence','--preflight-operation!':PREVIEWS,'--expected-state-sha256':'sha'},
-  'core-request-preflight':{'--core-request!':'evidence','--preflight-operation!':PREVIEWS+'|amend-staging-schedule',
-    '--expected-state-sha256':'sha'},
+  'core-request-preflight':{'--core-request!':'evidence','--preflight-operation!':PREVIEWS,'--expected-state-sha256':'sha'},
 };
 const CHECKPOINTS={
   'validate_runtime_state.py':{'--state!':'state'},
   'validate_subagent_dispatch.py':{'--root!':'.','--runtime!':'state','--dispatch!':'evidence'},
   'check_knowledge_targets.py':{'--contract!':'v2','--root!':'.','--workflow-id!':'workflow','--phase!':'result',
     '--intent!':'evidence','--intent-sha256!':'sha','--dispatch-id!':'id','--dispatch-baseline!':'evidence',
-    '--dispatch-baseline-sha256!':'sha','--allow-pending':'','--previous-result':'evidence','--previous-result-sha256':'sha',
-    '--schedule-state':'state','--schedule-state-sha256':'sha'},
+    '--dispatch-baseline-sha256!':'sha','--previous-result':'evidence','--previous-result-sha256':'sha'},
   'build_test_execution_plan.py':{'--root!':'.','--plan!':'file','--source-change-ref!':'file',
     '--testing-source-state!':'IMPLEMENTATION|REMEDIATION|TEST_REMEDIATION','--runtime-state!':'state',
     '--runtime-state-sha256!':'sha','--verification-plan-ref':'path','--impact-handoff':'evidence',
@@ -442,7 +440,7 @@ function checkpointCommand(input,root) {
   for(;at<words.length;at++) {
     const {text:flag,bare}=words[at];
     if(!bare || !/^--[a-z][a-z0-9-]*$/.test(flag)) return false;
-    const value=flag==='--allow-pending' ? '' : words[++at]?.text;
+    const value=words[++at]?.text;
     if(value===undefined || value.startsWith('-')) return false;
     given.set(flag,[...given.get(flag)??[],value]);
   }
@@ -458,7 +456,7 @@ function checkpointCommand(input,root) {
   const pathValue=value=>!runtimePath(value) && !runtimeHit(dirs,checked(root,value),false);
   const kinds={state:value=>value===ROOT+id+'.json' && Boolean(checked(root,value)), workflow:value=>value===id,
     evidence:evidenceValue, path:pathValue, file:value=>evidenceValue(value) || pathValue(value),
-    sha:value=>/^[0-9a-f]{64}$/.test(value), id:value=>/^[A-Za-z0-9][\w.:-]*$/.test(value), '':value=>value===''};
+    sha:value=>/^[0-9a-f]{64}$/.test(value), id:value=>/^[A-Za-z0-9][\w.:-]*$/.test(value)};
   const valid=(kind,value)=>Object.hasOwn(kinds,kind) ? kinds[kind](value) : kind.split('|').includes(value);
   const pinned=new Set();
   try {

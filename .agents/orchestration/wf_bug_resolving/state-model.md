@@ -280,8 +280,7 @@ Every legal move. A transition may fire only when its guard holds; approval-gate
 | `IMPLEMENTATION` | `fix_ready` | `approved_fix_applied_with_required_documentation_complete_and_comment_coverage_assessed_and_compile_evidence_valid` | `TESTING` |
 | `TESTING` | `tests_passed` | `selected_verification_satisfied_with_valid_evidence_and_test_report_passed` | `CODE_REVIEW` |
 | `TESTING` | `production_failure` | `testing_source_state_is_implementation` | `IMPLEMENTATION` |
-| `TESTING` | `production_failure` | `testing_source_state_is_remediation` | `REMEDIATION` |
-| `TESTING` | `production_failure` | `testing_source_state_is_test_remediation` | `REMEDIATION` |
+| `TESTING` | `production_failure` | `testing_source_state_is_remediation_or_test_remediation` | `REMEDIATION` |
 | `TESTING` | `test_artifact_failure` | `approved_test_only_correction_scope_available` | `TESTING` |
 | `TESTING` | `testing_blocked` | `testing_blocker_recorded` | `BLOCKED` |
 | `CODE_REVIEW` | `findings_found` | `accepted_actionable_production_or_mixed_findings_present_and_fully_contained_in_approved_production_scope` | `REMEDIATION` |
