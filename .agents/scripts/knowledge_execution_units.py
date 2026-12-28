@@ -462,7 +462,17 @@ def unit_revision_approval(root, workflow, plan, approval, *, historical=False):
         reject("Post-unit revision approval must retain original role scope and authorize only the disjoint production extension")
 
 
-def _repaired_paths(root,state,records,intent_digest,graph):
+def _refuse_retained_code(plan,scope,repair_paths):
+    """After a post-unit revision a repair finishes documents the retained unit already owned, never its code."""
+    from knowledge_plan_trace import is_knowledge_path
+    documents={path for path in repair_paths or () if is_knowledge_path(path)}
+    if isinstance(scope,list) and {path.casefold() for path in scope
+                                   if isinstance(path,str) and path not in documents} & {
+            path.casefold() for unit in by_id(plan).values() for path in unit["paths"]}:
+        reject("Post-unit remediation cannot mutate retained implementation ownership")
+
+
+def _repaired_paths(root,state,plan,records,intent_digest,graph):
     """Files a missing-knowledge repair under this intent wrote, or may be writing in the open boundary.
 
     Each boundary proves its own scope from its own prefix. A closed one counts only what it really
@@ -486,6 +496,7 @@ def _repaired_paths(root,state,records,intent_digest,graph):
                                records[:position],b["allowed_paths"],boundary=b,graph=graph)
             if paths is None:
                 continue
+            _refuse_retained_code(plan,b["allowed_paths"],paths)
             if e is None:
                 changed=paths
             elif e.get("return") is not None:
@@ -527,7 +538,7 @@ def verify_live_unit_revision(root,state,plan,intent,graph):
             reject("Post-unit revision requires explicit remediation approval provenance")
         expected=post_unit_revision(root,state,previous_ref,proof["previous_plan_check"],
                                     previous,prior_plan,plan,prefix,entry=entry,
-                                    repaired=_repaired_paths(root,state,records,k["intent"]["sha256"],graph))
+                                    repaired=_repaired_paths(root,state,plan,records,k["intent"]["sha256"],graph))
         unit_revision_approval(root,workflow,plan,state["approval"])
         verify_post_unit_intent(root,previous,intent,plan)
         from knowledge_plan_trace import verify_post_unit_trace_revision
@@ -1072,7 +1083,7 @@ def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, 
     remediation binds (design §4.4); only then the scope is that union inside the unit instead.
     `boundary` is the recorded boundary under verification; `repair_scope` reads its arm evidence.
     """
-    from knowledge_plan_trace import is_knowledge_path, verify_dispatch, verify_retained as verify_planning_trace
+    from knowledge_plan_trace import verify_dispatch, verify_retained as verify_planning_trace
     from knowledge_transition_history import repair_scope
     units = by_id(plan)
     graph = (verify_planning_trace(root, plan, historical=historical, state=None if historical else state,
@@ -1082,12 +1093,7 @@ def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, 
     if plan.get("unit_revision",{}).get("contract")==POST_UNIT_REVISION_CONTRACT:
         if state["current_state"]=="IMPLEMENTATION":
             reject("Post-unit remediation intent cannot allocate implementation units again")
-        # A missing-knowledge repair finishes documents the retained unit already owned, never its code.
-        documents={path for path in repair_paths or () if is_knowledge_path(path)}
-        if isinstance(scope,list) and {path.casefold() for path in scope
-                                       if isinstance(path,str) and path not in documents} & {
-                path.casefold() for unit in units.values() for path in unit["paths"]}:
-            reject("Post-unit remediation cannot mutate retained implementation ownership")
+        _refuse_retained_code(plan,scope,repair_paths)
     if repair_paths is None:
         verify_dispatch(graph,plan,state["current_state"],dispatch.get("agent"),scope,
                         unit_id=dispatch.get("execution_unit_id"))

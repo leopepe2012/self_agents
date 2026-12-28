@@ -328,7 +328,7 @@ Core rechecks the settled frontier under the normal transition CAS and pins the 
 
 ## Committed return lookup
 
-After a lost acknowledgment settle the reply through the original operation record: look up the original operation ID or resubmit the same request with that ID. Both return the recorded operation without a state write, review-cycle increment or launch. A verified state-linked resolution, its original index row and the matching attempt remain required for acceptance.
+After a lost acknowledgment settle the reply through the original operation record: call `operation(original_id)` first. It returns the recorded operation without a state write, review-cycle increment or launch. Resubmitting the same request with that ID does the same only when the operation is already recorded; otherwise it is an ordinary submission under the usual revision checks. A verified state-linked resolution, its original index row and the matching attempt remain required for acceptance.
 
 - Finalization has no separate replay path. A `finalize-return` with another operation ID after the boundary closes is an ordinary refusal: `Finalization requires the exact outstanding boundary`. It returns no finalization result, changes no resolution and advances no review cycle. The host may record that refusal like any other one.
 - Changed request content cannot reuse the original operation ID.

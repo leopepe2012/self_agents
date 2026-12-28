@@ -776,7 +776,7 @@ python .agents/scripts/check_knowledge_targets.py reconcile --contract v2 --root
 - A review whose child did not complete natively may settle a verified `blocked` return without a report or receipt. Its resolution is failed, is not acceptance and does not advance the cycle.
 Settlement neither consumes the advisor checkpoint nor authorizes a transition.
 
-**After a lost acknowledgment** look up the original operation ID or resubmit the same request with that ID. [Committed return lookup](./RUNTIME_RECOVERY_CORRECTION.md#committed-return-lookup) returns the recorded operation without a state write or review-cycle increment. Finalization has no separate replay path: another operation ID after the boundary closes receives `Finalization requires the exact outstanding boundary`. The host may record that ordinary refusal; it returns no finalization result, changes no resolution and advances no review cycle. Missing, drifted or contradictory evidence grants no retry, transition or successor. Certification of the installed OMP remains a release gate.
+**After a lost acknowledgment** call `operation(original_id)` first. [Committed return lookup](./RUNTIME_RECOVERY_CORRECTION.md#committed-return-lookup) returns the recorded operation without a state write or review-cycle increment. Resubmitting the same request with that ID is read-only only when the operation is already recorded; otherwise it is an ordinary submission under the usual revision checks. Finalization has no separate replay path: another operation ID after the boundary closes receives `Finalization requires the exact outstanding boundary`. The host may record that ordinary refusal; it returns no finalization result, changes no resolution and advances no review cycle. Missing, drifted or contradictory evidence grants no retry, transition or successor. Certification of the installed OMP remains a release gate.
 
 ### Review report persistence
 
@@ -788,7 +788,7 @@ The reviewer returns only, and main writes no runtime file. On OMP main therefor
 
 Only an active CODE_REVIEW reviewer boundary admits `core-input-review-report-<sha256>.json`, and only in this slot. Every other `core-` name is refused. Slot publication and resolution require the canonical object that its name digests; resolution also requires exactly the bytes of the returned `result`. The file alone grants nothing. A review whose child did not complete natively stores no report.
 
-After reply loss look up the original operation ID or resubmit the same request with that ID to retrieve the recorded operation without writing state. A committed finalization needs no slot publication or new finalization operation; a new ID after the boundary closes receives the ordinary refusal described above. Before finalization, identical report bytes retain the same pointer. An allocated `review-report.json` or one fenced JSON projection stays valid.
+After reply loss call `operation(original_id)` first, as described above. A committed finalization needs no slot publication or new finalization operation; a new ID after the boundary closes receives the ordinary refusal described above. Before finalization, identical report bytes retain the same pointer. An allocated `review-report.json` or one fenced JSON projection stays valid.
 
 ## Workflow and Runtime Contract Validation
 

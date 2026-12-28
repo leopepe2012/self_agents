@@ -6,6 +6,7 @@ at the exact call boundary named by the scenario.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -758,8 +759,9 @@ class TerminalSettlementCrashTests(unittest.TestCase):
         self.assertEqual(repository_snapshot(root, state_ref), committed, "replay")
 
         before = self._business_snapshot(root, state_ref)
-        with self.assertRaises(CheckError):
+        with self.assertRaises(CheckError) as again:
             _submit(root, workflow, _b_revision(ctx), f"{operation_id}-again", "finalize-return", request)
+        self.assertEqual(again.exception.code, "core_boundary_invalid", str(again.exception))
         self.assertEqual(self._business_snapshot(root, state_ref), before, "second finalize")
 
         knowledge = before[0]["execution"]["project_knowledge"]
@@ -1106,16 +1108,33 @@ def _s3_child_rows(outcome):
                    for row in outcome["unterminated_children"]), key=str)
 
 
+@contextlib.contextmanager
+def _state_replacements(ctx):
+    """Every replacement of the state file, the one way a state write lands, byte-identical or not."""
+    target = (ctx["root"] / ctx["state_ref"]).resolve()
+    seen, replace = [], os.replace
+
+    def spy(source, destination, *args, **kwargs):
+        if Path(destination).resolve() == target:
+            seen.append(destination)
+        return replace(source, destination, *args, **kwargs)
+
+    with patch("os.replace", spy):
+        yield seen
+
+
 def _s3_assert_recorded_once(case, ctx, response, revision, payload, git):
     """Lookup and replay return the recorded result without a second write or any Git change."""
     root, operation_id = ctx["root"], response["operation_id"]
     recorded = (root / ctx["state_ref"]).read_bytes()
-    looked = operations.operation(root, operation_id, host=ctx["host"])
-    case.assertEqual((looked["status"], looked["result"]), ("committed", response["result"]))
-    replay = _submit(root, ctx["workflow"], revision, operation_id, "cancel", payload)
-    case.assertEqual(replay, looked)
-    view = operations.inspect(root, ctx["workflow"], host=ctx["host"])
-    case.assertEqual((view["phase"], view["allowed_actions"]), ("CANCELLED", []))
+    with _state_replacements(ctx) as writes:
+        looked = operations.operation(root, operation_id, host=ctx["host"])
+        case.assertEqual((looked["status"], looked["result"]), ("committed", response["result"]))
+        replay = _submit(root, ctx["workflow"], revision, operation_id, "cancel", payload)
+        case.assertEqual(replay, looked)
+        view = operations.inspect(root, ctx["workflow"], host=ctx["host"])
+        case.assertEqual((view["phase"], view["allowed_actions"]), ("CANCELLED", []))
+    case.assertEqual(writes, [], "no second write")
     case.assertEqual((root / ctx["state_ref"]).read_bytes(), recorded, "no second write")
     case.assertEqual(_b_delivery_refs(root, ctx["state_ref"]), git)
 
@@ -1335,7 +1354,9 @@ class SessionlessCancelRaceTests(unittest.TestCase):
         frozen = ctx["frozen"]
         git = _b_delivery_refs(ctx["root"], ctx["state_ref"])
         revision = _b_revision(ctx)
-        result = _b_cancel(self, ctx, "s3-pending", revision=revision)
+        with _state_replacements(ctx) as writes:
+            result = _b_cancel(self, ctx, "s3-pending", revision=revision)
+        self.assertEqual(len(writes), 1, "control: the spy sees the commit of the cancel")
         outcome = self._assert_cancelled_without_delivery(ctx, result, git)
         self.assertEqual(outcome["pending_publications"], [{
             "operation_id": ctx["operation_id"], "effect": "reconcile-snapshot",
@@ -1563,17 +1584,16 @@ class SessionlessCancelRaceTests(unittest.TestCase):
         self.addCleanup(stop)
 
         def inspect():
-            if not servers or servers[-1].poll() is not None:
-                if servers:
-                    stop()
-                    servers.clear()
+            # One server for the whole test: a dead one is a failure, never restarted.
+            if not servers:
                 servers.append(subprocess.Popen(
                     [sys.executable, script, "--host-server"], cwd=root, stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8"))
-                servers[-1].stdin.write(capability + "\n")
-                servers[-1].stdin.flush()
-                self.assertIs(json.loads(servers[-1].stdout.readline()).get("ready"), True)
-            server = servers[-1]
+                servers[0].stdin.write(capability + "\n")
+                servers[0].stdin.flush()
+                self.assertIs(json.loads(servers[0].stdout.readline()).get("ready"), True)
+            server = servers[0]
+            self.assertIsNone(server.poll(), "the host server exited after an earlier request")
             server.stdin.write(json.dumps({
                 "capability": capability, "root": str(root), "actor": {"kind": "main"},
                 "method": "inspect", "params": {"workflow_id": ctx["workflow"]}}) + "\n")
@@ -1610,7 +1630,6 @@ class SessionlessCancelRaceTests(unittest.TestCase):
             state.update(current_state="CANCELLED", history=[])
             state_path.write_bytes(canonical_bytes(state))
             response = inspect()
-            host = servers[-1]
             self.assertIn("result", response, response)
             view = response["result"]
             self.assertEqual(view["revision"], digest_bytes(state_path.read_bytes()))
@@ -1620,7 +1639,6 @@ class SessionlessCancelRaceTests(unittest.TestCase):
             self.assertNotIn("cancel", view)
             state_path.write_bytes(original)
             self.assertIn("result", inspect(), "the same host answers the next request")
-            self.assertIs(servers[-1], host, "the host server was not restarted")
 
     def test_s3_cancel_damaged_attempt_keeps_admission(self):
         ctx = self._claimed()
