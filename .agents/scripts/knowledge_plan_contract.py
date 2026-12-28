@@ -226,6 +226,7 @@ def successful_case_ids(root,state,before_cases,before_mapping,*,entry_limit=Non
         elif boundary["state"]=="TESTING":
             data=strict_json(raw,report["ref"],"plan_check_contract_invalid")
             for row in data.get("case_results",[]):
+                # "reused" exists only in history: it still protects the approved case, never a new pass.
                 if row.get("result")!="passed" or row.get("evidence_mode") not in ("executed","reused"):
                     continue
                 cid=row.get("case_id")

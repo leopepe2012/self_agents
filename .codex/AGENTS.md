@@ -115,8 +115,8 @@ Creates approved test-only artifacts, builds the spec-first baseline in `PRE_IMP
 
 Typical responsibilities:
 
-- Add or update test source, test scripts, fixtures, mocks/stubs/fakes, snapshots/golden files, and test-only harness configuration within approved verification scope; verify selected execution/reuse evidence.
-- Run mandatory verification cases and broader planned suites.
+- Add or update test source, test scripts, fixtures, mocks/stubs/fakes, snapshots/golden files, and test-only harness configuration within approved verification scope.
+- Run every selected final case fresh; run broader suites only when the plan selects them.
 - Report result, probable cause on failure, commands, coverage, logs/exit codes, and detailed evidence.
 - Classify failures as `production_code`, `test_artifact`, `environment_or_tooling`, `verification_plan_gap`, or `unknown` for orchestrator routing.
 - Never modify production code or choose workflow transitions.

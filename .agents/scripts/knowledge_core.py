@@ -12,9 +12,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from check_knowledge_targets import (
-    CheckError, canonical_digest, capture_v2_baseline, changed_paths_v2,
+    CheckError, baseline_matches, canonical_digest, capture_v2_baseline, changed_paths_v2,
     digest_bytes, evidence_bytes, evidence_json, evidence_membership_pass, ignored_runtime_ref, load_intent,
-    reconcile_intent, scope_matches_intent, strict_v6_git_boundary, strict_json, verify_dispatch_registry,
+    reconcile_intent, scope_matches_intent, strict_json, verify_dispatch_registry,
     DOC_OBLIGATIONS, INDEX_OBLIGATIONS,
 )
 from knowledge_bootstrap import verify_default_policy
@@ -343,11 +343,11 @@ def controls_for_boundary(root,workflow,boundary):
 
 
 
-def reconcile(root, workflow, k, intent, phase, *, boundary=None, review=None,state=None):
+def reconcile(root, workflow, k, intent, phase, *, boundary=None, review=None,state=None,writer_paths=None):
+    from knowledge_execution_units import declared_inputs
     last, _ = latest(root, workflow, k)
     base = boundary["baseline"] if boundary else {}
     output = {"outcome": "passed", "findings": [], "transition_authorized": False}
-    strict_v6_git_boundary(root,trusted_controls(root,intent))
     reconcile_intent(root, argparse.Namespace(
         workflow_id=workflow, intent=k["intent"]["ref"], intent_sha256=k["intent"]["sha256"],
         loaded_intent=intent, phase=phase, control_path=[], dispatch_baseline=base.get("ref"),
@@ -355,7 +355,8 @@ def reconcile(root, workflow, k, intent, phase, *, boundary=None, review=None,st
         dispatch_id=boundary["dispatch_id"] if boundary else None,
         previous_result=(last or {}).get("ref"), previous_result_sha256=(last or {}).get("sha256"),
         review_receipt=(review or {}).get("ref"), review_receipt_sha256=(review or {}).get("sha256")), output,
-        observe_policy_drift=False)
+        observe_policy_drift=False, inputs=declared_inputs(root, state) if state is not None else (),
+        writer_paths=writer_paths)
     if (phase == "complete" and output["findings"]
             and all(item["code"] in DOC_OBLIGATIONS | INDEX_OBLIGATIONS for item in output["findings"])):
         # Only approved work is missing: a returned failure the caller can pin, never a pass.
@@ -843,18 +844,40 @@ def attempt_identity(workflow, dispatch):
     return canonical_digest({"workflow_id": workflow, "dispatch_id": dispatch})
 
 
-def integration_link(root, workflow, k, boundary):
-    """The integrated attempt of `boundary` with its still unsettled integration receipt, else None."""
+def _host_attempt(root, workflow, k, boundary):
+    """The host attempt of `boundary` with its integration receipt (None before one), or None without a host attempt."""
     ref = k.get("attempts", {}).get(attempt_identity(workflow, boundary["dispatch_id"]))
     if ref is None:
         return None
     attempt = pointer(root, workflow, ref)
-    if attempt.get("status") != "integrated" or not attempt.get("receipt") or attempt.get("settlement"):
-        return None
+    if attempt.get("status") != "integrated" or not attempt.get("receipt"):
+        return attempt, None
     receipt = pointer(root, workflow, attempt["receipt"])
     if receipt.get("contract") != RECEIPT_CONTRACT or receipt.get("attempt_id") != attempt["attempt_id"]:
         reject("Integration receipt differs from its attempt")
     return attempt, receipt
+
+
+def integration_link(root, workflow, k, boundary):
+    """The integrated attempt of `boundary` with its still unsettled integration receipt, else None."""
+    linked = _host_attempt(root, workflow, k, boundary)
+    return linked if linked and linked[1] and not linked[0].get("settlement") else None
+
+
+def writer_delta(root, workflow, k, boundary, controls):
+    """Every path the claimed writer of the outstanding `boundary` changed, never filtered by the approved scope.
+
+    A host writer is judged by its exact integration receipt, a failed or empty delivery included.
+    A writer in the shared checkout owns whatever changed there since its dispatch.
+    """
+    linked = _host_attempt(root, workflow, k, boundary)
+    if linked is None:
+        return changed_paths_v2(root, boundary["baseline"]["ref"], controls=controls)
+    attempt, receipt = linked
+    if (receipt is None or attempt["boundary"] != k.get("outstanding_boundary")
+            or attempt["claim"] != k.get("dispatch_claim")):
+        reject("Host delivery lacks the integration receipt of its claimed attempt")
+    return set(receipt["paths"])
 
 
 def _settle_delivered(root, workflow, k, boundary, receipt_ref, delivery):
@@ -1006,6 +1029,9 @@ def prepare(root, state, request, *, review=False, retiring=()):
                    and e.get("receipt") == last for b, e in records):
             reject("Latest result must be a successful final testing dispatch")
         readiness = reconcile(root, workflow, k, intent, "review",state=state)
+        if value.get("snapshot_digest") != readiness["snapshot_digest"]:
+            reject("Approved files or declared inputs changed since the accepted TESTING result; "
+                   "restore that snapshot or test the current one")
         cycle = state["execution"]["review_cycle"]
         if type(cycle) is not int or cycle < 0:
             reject("Invalid existing review cycle")
@@ -1027,9 +1053,7 @@ def prepare(root, state, request, *, review=False, retiring=()):
         if (state["current_state"] == "PRE_IMPLEMENT_TESTING" and "pre_unit" not in common
                 and pointer(root, workflow, common["tester_plan"]).get("pre_units")):
             reject("Named PRE plan requires the unit opened by the tester stage")
-    controls=trusted_controls(root,intent)
-    strict_v6_git_boundary(root,controls)
-    baseline = capture_v2_baseline(root,controls=controls)
+    baseline = capture_v2_baseline(root,controls=trusted_controls(root,intent))
     from knowledge_execution_units import verify_handover_baseline, verify_unit_before_baseline
     verify_handover_baseline(plan,common,baseline)
     verify_unit_before_baseline(root,common,baseline)
@@ -1073,8 +1097,7 @@ def arm(root, state, request, *, review=False, retiring=()):
     for name in (("readiness",) if review else ("preflight", "baseline")):
         retained = pointer(root, workflow, request[name])
         if name=="baseline":
-            from check_knowledge_targets import baseline_matches
-            matches=baseline_matches(root,retained,trusted_controls(root,intent))
+            matches=baseline_matches(root,retained,trusted_controls(root,intent),intent["planned_paths"])
         else:
             matches=same_reconciliation(proposal[name],retained)
         if not matches:
@@ -1094,8 +1117,10 @@ def arm(root, state, request, *, review=False, retiring=()):
 CLAIM = "knowledge-core-dispatch-claim/v1"
 
 
-def claim_dispatch(root, state, request):
+def claim_dispatch(root, state, request, *, shared_checkout=False):
     """Claim the exact persisted boundary once immediately before a cooperating spawn.
+
+    A `shared_checkout` writer is later audited over the whole tree, so its baseline must match all of it.
 
     Claim records an attempted dispatch, not proof that a child started. A crash
     after claim is uncertain execution and cannot justify automatic redispatch.
@@ -1143,15 +1168,13 @@ def claim_dispatch(root, state, request):
     if boundary["role"] == "tester":
         if boundary.get("tester_cycle_token") != require_open_tester(root,state):
             reject("Claim differs from opened tester token")
-    controls=trusted_controls(root,intent)
-    strict_v6_git_boundary(root,controls)
     if key == "outstanding_boundary":
         if "tester_plan" in boundary:
             from knowledge_stage_evidence import tester_plan
             if tester_plan(root, state) != boundary["tester_plan"]:
                 reject("Tester plan changed after arm")
-        from check_knowledge_targets import baseline_matches
-        if (not baseline_matches(root,pointer(root,workflow,boundary["baseline"]),controls)
+        if (not baseline_matches(root,pointer(root,workflow,boundary["baseline"]),trusted_controls(root,intent),
+                                 None if shared_checkout else intent["planned_paths"])
                 or not same_reconciliation(preflight,pointer(root,workflow,boundary["preflight"]))):
             reject("Armed mutation evidence is no longer current")
     elif (state["execution"]["review_cycle"] != boundary["cycle"]
@@ -1426,12 +1449,10 @@ def _resolve(root, state, request, *, review=False, normalize=False):
     preflight = pointer(root, workflow, boundary["preflight"])
     if ordinary.get("baseline_ref") != boundary["baseline"]["ref"]:
         reject("Ordinary baseline differs from pinned core boundary")
-    controls=trusted_controls(root,intent)
-    strict_v6_git_boundary(root,controls)
-    actual = changed_paths_v2(root, boundary["baseline"]["ref"],controls=controls)
+    actual = writer_delta(root, workflow, k, boundary, trusted_controls(root,intent))
     if actual - set(boundary["allowed_paths"]) or set(ordinary.get("actual_changed_paths", [])) != actual:
         reject("Actual dispatch delta differs from ordinary evidence or role scope: " + ", ".join(sorted(actual - set(boundary["allowed_paths"]) | actual.symmetric_difference(set(ordinary.get("actual_changed_paths", []))))))
-    receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, state=state)
+    receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, state=state, writer_paths=actual)
     verify_dispatch_registry(preflight, receipt)
     receipt.update(boundary=active, ordinary_return=request["return"], ordinary_evidence=request["ordinary_evidence"],
                    ordinary_acceptance=request["acceptance"], ordinary_success=success, dispatch_claim=claim)

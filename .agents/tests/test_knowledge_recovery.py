@@ -1322,8 +1322,15 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
             payload, boundary = claim_payload_for_state(ctx["root"], ctx["workflow"], ctx["state_ref"])
             ctx = {**ctx, "payload": payload, "boundary": boundary}
             paths = list(boundary["allowed_paths"])
-            ctx["git"](ctx["root"], "commit", "--allow-empty", "-qm", "s3 baseline drift")
+            target = ctx["root"] / paths[0]
+            original = target.read_bytes() if target.is_file() else None
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((original or b"") + b"# s3 baseline drift\n")
             self.refused(ctx, "claim-drifted", "claim", payload, recorded=True)
+            if original is None:
+                target.unlink()
+            else:
+                target.write_bytes(original)
             self.refused_rearm(ctx, "other-work", [])
             self.rearm_and_claim(ctx, paths)
 
@@ -2441,7 +2448,7 @@ class S6IntegratedDebtTests(unittest.TestCase):
                 self.assertEqual(error.code, "registry_conflict")
                 self.assertIn("Registry bytes changed after preflight", str(error))
                 index.write_bytes(S6_INDEX_BYTES)
-                self.finalize(ctx, "s6-restored", success=success, delta=False)
+                self.finalize(ctx, "s6-restored", success=success)
 
     def test_s6_cr004_replay_refuses_index_byte_drift_in_retained_receipts(self):
         from test_runtime_state_publication import pointer_file

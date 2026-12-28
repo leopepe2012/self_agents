@@ -15,7 +15,7 @@ Keep bounded core work progressing or return an honest BLOCKED outcome without f
 - Each managed writer attempt gets a linked Git root. Check edits and writes against live attempt, phase, role and approved paths. Implementer owns production, tester tests, reviewer no writes. A nested worker needs a separate `delegated-writer` reservation and unchanged parent bytes on reserved paths. Only a verified completed handback can change the parent workspace; its branch does not advance.
 - Terminal freezes a commit. Validate the whole delta against current role and scope, then integrate the checked OID by target-base CAS or explicitly reject it. Keep unrelated staged, unstaged and untracked paths; block intersecting dirtiness or changed plan bytes. Host worktrees preserve bytes across CRLF and filter settings. Later edits cannot change a frozen tree. Reconcile pending Git effects before further publication.
 - Same-work replacement may retire launched work without a terminal. Terminal plus reconciled delta and `non-delivery` without a terminal remain available under [unresolved-work handling](./core-owner-recovery.md). No scope expansion, result acceptance or refund follows. Only `finalize-return` accepts a core return, reviews included. It checks original boundary, claim, approval, slot, role, scope, exact child terminal, schema, allowed event, actual delta, compile and gaps, tester evidence, review snapshot and advisor evidence. A valid failure stays a failure. One CAS writes index, receipt, resolution and result, clears claim and boundary and advances the review cycle when applicable. Evidence files alone are not a result. Completion still audits attempts, controls, approvals, PRE, final TESTING, review and applicable advisor evidence.
-- Admission failure is not veto proof. An observation-bound refusal requires an eligible stage/code and no uncertain claim, native lifecycle or marker. Transition publication re-observes state, history, intent, dispatch records, markers and workspace under the OS state lock and revision CAS; legacy lock files, guard metadata and unpublished arm artifacts are not observation inputs. The blocker must already exist.
+- Admission failure is not veto proof. An observation-bound refusal requires an eligible stage/code and no uncertain claim, native lifecycle or marker. Transition publication re-observes state, history, intent, dispatch records, markers and approved files under the OS state lock and revision CAS; legacy lock files, guard metadata and unpublished arm artifacts are not observation inputs. The blocker must already exist.
 - Every state writer uses the same short-lived OS publication lock with a revision check before writing and again before replacement. Owner death releases it automatically; old state-update and bootstrap lock files stay untouched and inert. Checkout-creation, host, snapshot and advisor-ledger locks are unchanged.
 - User-consented host [`cancel`](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#host-cancel-action) is available from every nonterminal state in all four workflows, before bootstrap and from `BLOCKED` included. It bypasses damaged controls/history, not authentication, workflow identity, state readability/writability, the actual decision or CAS. Standalone review gains only inspection, user-decision evidence, lookup and cancellation, not delivery creation or dispatch.
 - Cancellation reports open attempts, children without terminal evidence, pending publications and unreadable sources without cleanup, Git settlement or writer-path protection. It is not completion; a child may keep writing and the user must inspect `git diff`, workspaces and refs. The new cancellation record supports replay without validating the old chain; callbacks cannot publish after cancellation.
@@ -37,8 +37,8 @@ Keep bounded core work progressing or return an honest BLOCKED outcome without f
 - Runtime-evidence Git membership is reused only inside an explicit bounded pass: `check_knowledge_targets.evidence_membership_pass()` opens a context-local pass keyed by resolved root and workflow; nested entries share it and the outermost exit discards it. The first membership query for a key primes the pass with one `git ls-files` under the runtime prefix and one batched `git check-ignore --stdin`; a ref absent at priming gets one live `check-ignore -q`, memoized for the rest of the pass. Outside a pass every `ignored_runtime_ref` call stays live. Inside a pass, membership is the state Git reported at the pass's first query for that key; the filesystem check (`optional_regular_path`) and `closed()` content/lineage verification are never cached. Inline binding checks in `knowledge_lifecycle.current_binding` stay live per call.
 
 - Unfinished approved knowledge never blocks admission; only [completion](../../orchestration/contracts/RUNTIME_CONTRACT.md#knowledge-completeness) judges it. The scope of a [missing-knowledge repair](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#missing-knowledge-repair) has one source, `repair_scope`. Prepare, claim, resolution, provenance, recovery and the live unit snapshot check each derive it from their own history prefix and approval.
-- Staged exact pinned controls are admitted by worktree content/mode, not index membership. Shared baseline/delta, recovery, source-impact and cached-witness consumers receive only verified scope context; standalone no-context checks stay strict.
-- Existing digest-only workspace pins keep the sparse control membership from their immutable dispatch/correction baseline. Delivery, correction, impact and witness readers use that frontier rather than adding clean controls to old hashes. No retained receipt is rewritten. A zero delta cannot grant cross-instance reuse.
+- [Freshness and write authority](../../orchestration/contracts/RUNTIME_CONTRACT.md#knowledge-provenance-and-approval) are separate checks: freshness covers approved paths plus declared PRE `inputs`, authority the writer's whole delta. The full-tree v2 baseline supports shared-checkout audits; its freshness comparison uses only the approved paths.
+- Staged exact pinned controls are admitted by worktree content/mode, not index membership. Comparisons receive only verified scope context; standalone no-context checks stay strict.
 
 - Historical stage replay requires an exact matching resolution-boundary entry and retained `intent_provenance`. Missing either fails closed with a specific refusal. No prior evidence is rewritten.
 
@@ -85,11 +85,15 @@ For maintainers of the adapter, the host server or the native hooks. The operati
 
 CAS and immutable observations prevent an admission error from being mistaken for proof that execution never began. A missing or bad return may be replaced by a new eligible attempt of the same work, even above a ceiling. The old return is never repaired in place, and no execution evidence is manufactured.
 
+Freshness ignores unrelated files because they refused valid work without proving anything about the approved change.
+
 Knowledge is judged once, at the end, because order rules for unfinished documents refused valid work. The cost is one more test and review round when something is missing. The repair stays closed for code until a test really fails, because the review already accepted that code.
 
 Main declares the failure scope because only a reader of the failed report can judge cause. The host proves identity and membership, so an inferred or blanket scope cannot rerun fresh work.
 
 ## Known pitfalls
+
+Accepted limits: a dirty out-of-scope file that needs a clean filter (for example LFS) can still block the capture, although it does not invalidate freshness. In a shared checkout the audit does not look inside untracked nested repositories, at empty junctions, or at a control's index entry alone. A change to an undeclared dependency goes unnoticed.
 
 Never read an empty or partly approved scope as "no unit limit"; falling back to the role scope once let a read-only unit write a sibling's files.
 
@@ -114,7 +118,8 @@ Install compatible readers and writers together. Restart OMP at a settled fronti
 - `runtime_state_publication.py`: shared OS state lock and revision-checked replacement.
 - `knowledge_core.py`, `knowledge_recovery.py`, `knowledge_transition.py`, `knowledge_transition_history.py`: retry, refusal, settlement and historical validation.
 - `knowledge_projection.py`: publication log and fold, `effective_works`, `corrected_records`, `transition_seqs`; `knowledge_core.effective_work` and `reopened_work` supply the verified facts.
-- Named PRE units: `knowledge_execution_units.py` (`pre_unit_fields`, `verify_pre_rows`, `pre_sealed`, `pre_exit_proof`).
+- Freshness and authority: `check_knowledge_targets.py` (`strict_v6_git_boundary`, `baseline_matches`, `review_snapshot`), `knowledge_core.py` (`prepare`, `writer_delta`, `claim_dispatch`).
+- Named PRE units: `knowledge_execution_units.py` (`pre_inputs_sha256`, `declared_inputs`, `pre_unit_fields`, `verify_pre_rows`, `pre_sealed`, `pre_exit_proof`).
 - `knowledge-core-task-guard.mjs`: lazy identity, isolation, native replay and `checkpointCommand`.
 - `knowledge-scope-guard.mjs`: external writer `TARGETS:` declarations, batch admission, child pinning and checkout conflicts.
 - `tester_stage.py`: tester open/close and cycle-token validation.
@@ -135,6 +140,7 @@ Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/c
 
 ## Change history
 
+- [Freshness limited to the approved scope, PRE freshness per unit](../../plans/2026-12-26-guard-simplification-s5/).
 - [Knowledge judged at completion, exact missing-knowledge repair, no knowledge scheduling](../../plans/2026-12-26-guard-simplification-s4/).
 
 - [Attempt, review and TESTING ceilings warn without blocking work](../../plans/2026-12-26-guard-simplification-s3/).

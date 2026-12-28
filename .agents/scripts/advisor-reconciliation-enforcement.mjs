@@ -2,7 +2,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 import {
   assess, reviewCheckpointIssues, unresolvedConcerns, reviewEventId, loadLedger, loadWorkflowRuntime, ledgerPath, nativeDispatchId
   } from './advisor-reconciliation-core.mjs';
@@ -80,34 +79,23 @@ export function transcriptDriftIssues(ledger) {
   return [...new Set(issues)];
 }
 
-/** Fingerprint HEAD, index, tracked modifications and untracked bytes, not only git status labels. */
-export function workspaceFingerprint(root) {
+/** The ordinary approved file list, the same four fields the core scope is built from. */
+const approvedPaths = runtime => [...new Set(['approved_scope', 'approved_verification_scope',
+  'approved_remediation_scope', 'approved_remediation_verification_scope']
+  .flatMap(key => runtime?.approval?.[key] ?? []))].sort();
+
+/** Fingerprint presence, mode and bytes of every approved file; links and unreadable files are refused. */
+export function workspaceFingerprint(root, runtime) {
   const base = fs.realpathSync(root);
-  const git = args => {
-    const r = spawnSync('git', ['-C', base, ...args], { cwd: base, encoding: 'buffer', shell: false, windowsHide: true, timeout: 15000, maxBuffer: 16 * 1024 * 1024 });
-    if (r.error || r.status !== 0) throw Error('git_snapshot_unavailable');
-    return r.stdout;
-  };
-  const top = fs.realpathSync(git(['rev-parse', '--show-toplevel']).toString('utf8').trim());
-  if (top !== base) throw Error('git_root_mismatch');
-  const h = createHash('sha256');
-  for (const args of [['rev-parse','HEAD'], ['diff','--binary','--no-ext-diff','HEAD','--'], ['diff','--binary','--no-ext-diff','--cached','--']]) {
-    const bytes = git(args); h.update(String(args.length)); h.update(args.join('\0')); h.update(bytes);
-  }
-  // Workflow ledger/receipts are generated housekeeping, not a code delta.
-  const unknown = git(['ls-files','--others','--exclude-standard','-z']).toString('utf8').split('\0')
-    .filter(p => p && !p.replaceAll('\\', '/').startsWith('.agents/orchestration/runtime/')).sort();
-  if (unknown.length > 2000) throw Error('too_many_untracked_files');
-  let total = 0;
-  for (const rel of unknown) {
-    const p = path.resolve(base, rel);
-    regularSafe(base, p);
-    const st = fs.statSync(p);
-    total += st.size;
-    if (total > 32 * 1024 * 1024) throw Error('untracked_snapshot_budget_exceeded');
-    h.update(rel); h.update('\0'); h.update(fs.readFileSync(p));
-  }
-  return h.digest('hex');
+  return sha(canonical(approvedPaths(runtime).map(rel => {
+    try {
+      const p = pathInSessionRoot(base, rel);
+      return [rel, fs.lstatSync(p).mode & 0o7777, sha(fs.readFileSync(p))];
+    } catch (error) {
+      if (error.code === 'ENOENT') return [rel, null, null];
+      throw error;
+    }
+  })));
 }
 
 /** Lean V3.1: validate the native review obligation without claiming full OMP delivery/settlement. */
@@ -164,11 +152,12 @@ export function checkpointVerdict(root, ledger, runtime, {observations = null, r
   problems.push(...(ledger.scan?.issues || []), ...drift);
   try { problems.push(...reviewCheckpointIssues(root, ledger, runtime, retained?.readEvidence)); }
   catch (error) { problems.push(`review_checkpoint_unavailable:${error.message}`); }
+  if (!approvedPaths(runtime).length) coverage_warnings.push('file_freshness_not_checked_no_approved_paths');
   if (!checkpoint.workspace_fingerprint) problems.push('workspace_fingerprint_unavailable');
   else {
     try {
       if(retained?.workspace?.error) throw Error(retained.workspace.error);
-      const fingerprint=retained ? retained.workspace.value : workspaceFingerprint(root);
+      const fingerprint=retained ? retained.workspace.value : workspaceFingerprint(root,runtime);
       if(observations) observations.workspace={value:fingerprint};
       if(fingerprint!==checkpoint.workspace_fingerprint) problems.push('workspace_changed_since_review');
     } catch (error) {

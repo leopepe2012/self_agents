@@ -84,11 +84,58 @@ class ActivationTests(unittest.TestCase):
                 {**blocked,"failures":[]},
                 {**report,"failures":[{"case_id":"VP3","classification":"production_code","probable_cause":"unknown case"}]},
                 {**report,"case_results":[{**report["case_results"][0],"result":"passed"}]},
-                {**report,"case_results":[{**report["case_results"][0],"evidence_mode":"reused"}]},
                 {**report,"status":"passed","conclusion":{"result":"passed","blocking_failures":[]}},
             ):
                 with self.subTest(invalid=invalid), self.assertRaises(CheckError):
                     verify_final_report(root,state,plan,invalid,require_success=False)
+
+    def _s4_final_delivery(self, root):
+        """A valid freshly executed final delivery: the control every S4 A3 case starts from."""
+        for name, text in (("source.md", "fixture source"), ("evidence.log", "fixture run log"),
+                           ("origin.log", "earlier passing run log")):
+            (root / name).write_text(text, encoding="utf-8")
+        state = {"artifacts": {"verification_plan": "verification.md", "test_execution_plan": "plan.json"},
+                 "testing": {"source_state": "IMPLEMENTATION"}}
+        plan = {"source_change_ref": "source.md", "selected_cases": {"required": ["VP1", "VP2"]},
+                "decisions": [{"case_id": case, "mode": "execute"} for case in ("VP1", "VP2")]}
+        report = {"status": "passed", "verification_plan_ref": "verification.md",
+                  "test_execution_plan_ref": "plan.json", "source_change_ref": "source.md",
+                  "testing_source_state": "IMPLEMENTATION",
+                  "case_results": [{"case_id": case, "result": "passed", "evidence_mode": "executed",
+                                    "evidence_refs": ["evidence.log"]} for case in ("VP1", "VP2")],
+                  "failures": [], "conclusion": {"result": "passed", "blocking_failures": []}}
+        return state, plan, report
+
+    def test_s4_a3_final_delivery_takes_only_a_fresh_execution(self):
+        from knowledge_stage_evidence import verify_final_report
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state, plan, report = self._s4_final_delivery(root)
+            self.assertEqual(verify_final_report(root, state, plan, report), set())
+            first, second = report["case_results"]
+            reused = {**second, "evidence_mode": "reused", "origin_evidence_ref": "origin.log",
+                      "validity_rationale": "inputs unchanged since the origin run"}
+            unmoded = {key: value for key, value in second.items() if key != "evidence_mode"}
+            reuse = {**plan, "decisions": [plan["decisions"][0], {"case_id": "VP2", "mode": "reuse"}]}
+            for label, bad_plan, bad_report in (
+                    ("reused pass with full origin", plan, {**report, "case_results": [first, reused]}),
+                    ("reuse decision, report says executed", reuse, report),
+                    ("draft plan", {**plan, "draft": True}, report),
+                    ("observed case without mode", plan, {**report, "case_results": [first, unmoded]})):
+                with self.subTest(label), self.assertRaises(CheckError):
+                    verify_final_report(root, state, bad_plan, bad_report)
+
+    def test_s4_a3b_final_delivery_keeps_the_current_cycle_check(self):
+        from knowledge_stage_evidence import validate_tester_delivery
+        from test_runtime_state_publication import armed_operations_fixture
+        root, workflow, ref = armed_operations_fixture(self, "pre_close_testing")
+        state = json.loads((root / ref).read_bytes())
+        report = json.loads((root / state["artifacts"]["test_report"]).read_bytes())
+        self.kgf_accept("current-cycle final delivery", validate_tester_delivery,
+                        root, state, canonical_bytes(report))
+        report["cycle_token"] += "-other-cycle"
+        with self.assertRaisesRegex(CheckError, "current cycle token"):
+            validate_tester_delivery(root, state, canonical_bytes(report))
 
     def test_tester_mixed_classification_requires_conservative_block(self):
         from knowledge_stage_evidence import tester_allowed_events

@@ -131,7 +131,7 @@ class CoreBoundaryTests(unittest.TestCase):
                     **({"contract": core.REVIEW, "cycle": 1} if review else
                        {"contract": core.MUTATION, "allowed_paths": ["src/a.py"],
                         "scope_digest": core.canonical_digest(intent["planned_paths"])})}
-            result = ({"ref": "result", "sha256": "b" * 64}, {"outcome": "passed"})
+            result = ({"ref": "result", "sha256": "b" * 64}, {"outcome": "passed", "snapshot_digest": "s"})
             tested = [({"state": "TESTING", "slot_id": "tested", "dispatch_id": "d-1"},
                        {"outcome": "accepted", "receipt": result[0]})] if review else []
             with self.subTest(key=key), contextlib.ExitStack() as stack:
@@ -156,7 +156,6 @@ class CoreBoundaryTests(unittest.TestCase):
                         patch.object(core, "reconcile", return_value={"snapshot_digest": "s"}),
                         patch.object(core, "_require_role_scope"),
                         patch.object(core, "trusted_controls", return_value=[]),
-                        patch.object(core, "strict_v6_git_boundary"),
                         patch.object(core, "capture_v2_baseline", return_value={})):
                     stack.enter_context(replaced)
                 request = {"dispatch": {"ref": "d"}, **({} if review else {"allowed_paths": ["src/a.py"]})}
@@ -344,7 +343,7 @@ class LogicalArtifactBindingTests(unittest.TestCase):
               {"phase":"TESTING","evidence_requirement":final}]
         def block(rows):
             return ("```json\n"+json.dumps({"evidence_requirements":rows})+"\n```\n").encode()
-        for raw in (b"\xff",b"static_reuse: invalid",block([{"phase":[],"evidence_requirement":pre}])):
+        for raw in (b"\xff",block([{"phase":[],"evidence_requirement":pre}])):
             with self.assertRaises(CheckError):
                 approved_evidence_requirements(raw)
         self.assertTrue(approved_evidence_requirements(block(rows)))

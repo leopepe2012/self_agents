@@ -63,7 +63,7 @@ The persisted `runtime_schema_version` stays `1` and is independent of the Markd
 
 ## Advisor reconciliation
 
-Only an explicit `advisor_mode: checkpoint` at creation opts in. Bootstrap pins the canonical workflow ledger and the completion policy. Follow the [advisor contract](./ADVISOR_RECONCILIATION.md) for the ledger, warnings, review attribution, assessment and individual debt. A stop shows pending questions; it changes no workflow history and vetoes nothing on advisor grounds. Reopen by workflow ID. Silence or an intent to resolve is not a disposition, and deferred never means passed. The independent core, native, role, approval and write guards still apply.
+Only an explicit `advisor_mode: checkpoint` at creation opts in. Bootstrap pins the canonical workflow ledger and the completion policy. Follow the [advisor contract](./ADVISOR_RECONCILIATION.md) for the ledger, warnings, review attribution, assessment and individual debt. The checkpoint's workspace fingerprint covers the approved file list; without one it only warns `file_freshness_not_checked_no_approved_paths`. A stop shows pending questions; it changes no workflow history and vetoes nothing on advisor grounds. Reopen by workflow ID. Silence or an intent to resolve is not a disposition, and deferred never means passed. The independent core, native, role, approval and write guards still apply.
 
 ## Read-only runtime exit inventory
 
@@ -192,20 +192,22 @@ For a `result-contract/v1` result `check_result_contract.py` supplies evidence f
 **What stays pinned**
 
 - Intent, policy, approval, the exact plan and cumulative scope, declarations and their digest, baseline and prospective registry maps and accuracy hashes are immutable. Pin the raw returned bytes.
-- The initial baseline must be current outside verified controls. The pinned initial registry is required.
-- A revision keeps the original baseline and policy, prior intents and prior results. Match the current bytes to the last accepted result. Its registry rows are the transition floor.
+- For the approved paths, the initial baseline must be current apart from verified controls. The pinned initial registry is required.
+- A revision keeps the original baseline and policy, prior intents and prior results. Match the current approved files and declared `inputs` to the last accepted result. Its registry rows are the transition floor.
 - Promote a rationale only with new explicit approval, and give the prior normalized SHA-256 digests in plan and bind. A revision never weakens a decision, removes a target or changes the registry destructively. Repeat these checks even if the topology skips PLAN_REVIEW.
 
 **Controls and baseline**
 
 - `--control-path` exempts only exact, verified, orchestrator-owned planning Markdown or canonical workflow state and evidence. It never exempts directories, production, verification, policy, index or domain docs. Pin the exact refs. An approved cumulative revision keeps earlier exclusions when it adds verified refs.
-- Before mutation persist only the `baseline` returned by `python .agents/scripts/check_knowledge_targets.py baseline --contract v2 --root .`. It maps dirty and untracked paths to SHA-256 and mode, or to null when absent. Executable modes are compared where supported. Hidden or unmerged index entries and nonregular changes refuse.
-- Ignored files, nested worktrees, index/worktree differences and concurrent changes still need independent boundary evidence. Block on doubt.
+- Before mutation persist only the `baseline` returned by `python .agents/scripts/check_knowledge_targets.py baseline --contract v2 --root .`. It maps changed paths to SHA-256 and mode, or to null when absent. Executable modes are compared where supported.
+- **Freshness** covers only the approved paths and, once declared, the PRE `inputs`: added, missing and changed files and modes. Outside these paths, a moved HEAD and staged, dirty, untracked, linked or submodule changes do not invalidate freshness. [Capture limitations](../../domain/harness/core-admission.md#known-pitfalls) and writer-authority checks still apply. An approved path that is hidden, unmerged, linked, inside a submodule or staged (verified controls excepted) refuses. A sparse checkout always refuses.
+- **Write authority** judges the writer's whole delta: a host attempt by its integration receipt, a shared checkout by its whole tree since dispatch. A path outside the approval refuses. The integration CAS and its HEAD check stay.
+- Ignored files and concurrent changes inside the approved scope still need independent boundary evidence. Block on doubt.
 
 **Outcomes**
 
-- Child-authored receipts, hashes or exclusions are never authority. Reconciliation at result, review and completion accepts only structured `passed`, `enabled_no_capture_required` or a legitimate `not_enabled`. Missing, malformed or unknown outcomes block even on exit 0.
-- Every phase refuses unapproved paths, undeclared documents, unexpected registry rows, a deleted registry and changed accuracy evidence. Only [unfinished approved knowledge](#knowledge-completeness) waits until completion.
+- Child-authored receipts, hashes or exclusions are never authority. Authoritative reconciliation at result, review and completion accepts only structured `passed`, `enabled_no_capture_required` or a legitimate `not_enabled`. Missing, malformed or unknown outcomes block even on exit 0. For a host attempt, `finalize-return` performs the result reconciliation; the exit of the [standalone CLI audit](#core-return-finalization) is not its acceptance condition.
+- Every phase refuses unapproved paths in the delta it judges, undeclared documents, unexpected registry rows, a deleted registry and changed accuracy evidence. Only [unfinished approved knowledge](#knowledge-completeness) waits until completion.
 - Index bytes that change while the rows stay the same refuse at once. The comparison covers the intent's transition registry, the previous result and the dispatch's own preflight, also for a failed return. The code depends on the comparison, and core reconciliation may wrap the finding in its own refusal. A return refused this way is not published and its boundary stays open.
 - Preserve the checkpoint sequence and previous receipts. Never hide an unauthorized write by reverting it.
 - Allow one index writer per workflow and verify ownership before and after. Reject concurrent changes. Partial rows must match the last accepted or the final approved mappings. This implies no cross-process locking and no detection of identical edits.
@@ -339,7 +341,7 @@ Pruning is manual and opt-in. Suggest it only after termination. Never delete au
 - Keep the runtime JSON and referenced planning, slot and final artifacts (`pre_test_execution_plan`, `base_spec_test_manifest`, `pre_test_report`, `test_report`, final report). Keep runner evidence, logs and snapshots cited by the final `test_report`, final report or final review. Keep referenced dispatch and boundary records of the final cycle, and original handoffs named by a `handoff_ref`.
 - Always keep `dispatch-metrics.jsonl` and `context-gaps.jsonl`, even unreferenced. Never list dispatch telemetry for pruning. Measurement after completion needs no state reference and grants no authority.
 - Eligible, only within workflow evidence: superseded cycle intermediates (old selector logs, boundary audits, dispatch envelopes, report copies represented in the final report), handoffs that a failed Hub intake left unreferenced, and environment residue (`.venv`, caches).
-- Check every `runtime/*.json` reference before applying. Never prune artifacts of a nonterminal workflow or files referenced by live state, final reports or reuse in another workflow.
+- Check every `runtime/*.json` reference before applying. Never prune artifacts of a nonterminal workflow or files referenced by live state, final reports or another workflow.
 - `python .agents/scripts/prune_runtime_artifacts.py` defaults to a fail-closed dry-run for terminal workflows only. Print its summary without creating a runtime file.
 
 ## Default v6 core lifecycle
@@ -519,7 +521,8 @@ An arm without a claim is not an attempt. Prepare fresh baseline/preflight or re
 - Validate persisted versions before dispatch. Every core phase needs an explicit canonical runtime ref and an exclusive core or native identity.
 - Before entering preparation, or bypassing it at plan approval, the approved fenced preparation declaration is checked. `codebase_prepared` checks the current manifest's plan identity, target accounting, scoped entries and executed compile projection. You still judge cleanup-only dispositions under the ordinary guard.
 - Tester open pins the canonical execution plan. Arm, claim, resolution, `tests_passed` and completion verify it. The PRE report uses the [restricted grammar](./TESTING_CONTRACT.md#restricted-pre-report-grammar).
-- Before CODE_REVIEW check final report refs, selected IDs, passes and evidence paths. The ordinary guards own freshness and semantic adequacy.
+- Before CODE_REVIEW check final report refs, selected IDs, passes and evidence paths. The ordinary guards own semantic adequacy.
+- Review preparation refuses when approved files or declared `inputs` differ from the accepted TESTING snapshot. It changes no state and reruns nothing. Restore that snapshot, or use an approved [successor correction](./RUNTIME_RECOVERY_CORRECTION.md#successor-correction) to TESTING when eligible; otherwise `cancel`.
 - Record an explicit approval in `approval.design_approval_ref` or `approval.remediation_approval_ref`, independently of the knowledge intent approval. A resume requires `execution.blocker.resume_target`.
 - With the advisor checkpoint, `check` must acknowledge the completed review before the transition. Material concerns go through findings and remediation, not completion. Advisor-only remediation requires the exact `decision.advisor_check` and `advisor_concern_ids`. Debt uses only its completion decision.
 - Completion audits claims against attempts, lifecycle and retained history. It requires PRE before final TESTING, accepted review, approval, settled advisor obligations, idle markers and no outstanding work, stop or publication hold. PRE cannot substitute for final evidence. There is no authority step after the terminal state.
@@ -544,19 +547,20 @@ These rules apply when the approved verification plan declares PRE units, even j
 
 **Declaration**
 
-- The plan pins an ordered list. Each unit has `unit_id` (it also identifies the work), vector or check IDs, a selector, `inputs` (files and globs it reads), `test_write_scope` (may be empty) and `required` or `optional`. Approval publication refuses a vector that is in more than one unit.
+- The plan pins an ordered list. Each unit has `unit_id` (it also identifies the work), vector or check IDs, a selector, `inputs` (optional: files, directories and globs it reads, shared helpers included), `test_write_scope` (exact paths, may be empty) and `required` or `optional`. Approval publication refuses a vector that is in more than one unit.
 - The planner reuses existing tests by selector and adds tests only for new behavior or named edge cases. Keep a unit to about 8 vectors or 3 files.
 
 **Dispatch**
 
 - Dispatch only the first unit in order that has neither an effective fresh result nor `skipped`.
 - Name exactly the unit's `test_write_scope`; `[]` permits no write. A declaration outside the approved tester scope refuses whole. It is never reduced to its approved part.
-- The boundary carries `pre_unit`: the declaration and its digest, the occurrence, and the pre-arm observations of the ordered prefix through the selected unit. An observation is the prior result or skip pointer and the current `inputs` fingerprint. Claim makes the observations again.
+- The boundary carries `pre_unit`: the declaration and its digest, the occurrence, and the pre-arm observations of the ordered prefix through the selected unit. An observation is the prior result or skip pointer and the unit's current fingerprint. Claim makes the observations again.
 
 **Result and freshness**
 
-- The result records the baseline observed at run time: the checkout OID and the `inputs` fingerprint, both after the unit's own integrated delta. That delta never makes the result stale.
-- With `inputs`, the result is fresh while the fingerprint matches. Without `inputs`, any later PRE write makes it stale, even if the bytes came back.
+- The result records the baseline observed at run time: the checkout OID and the fingerprint of `test_write_scope` plus `inputs`, both after the unit's own integrated delta. That delta never makes the result stale.
+- The result is fresh while that fingerprint matches; the OID is provenance only. Changes outside `test_write_scope` and `inputs` do not invalidate it. Missing or empty `inputs` adds nothing. For a regular file the fingerprint covers its bytes and executable bit, not its full mode.
+- A link counts as itself and is never read through. A submodule is entered only when a pattern names it.
 - Tester close seals the first observation as `knowledge-pre-unit-observation/v1`. It becomes a head only when the accepted delivery pins it.
 
 **Aggregate**
@@ -570,8 +574,7 @@ More than one declared unit, a stale, skipped or failed unit, and a changed decl
 ### Content controls and explicitly approved revisions
 
 - New planning controls use `kind: worktree_plan`, `entry: {sha256, mode}`, `index_entry: null`. They are eligible nonignored regular Markdown files and may be untracked, staged, partially staged or committed. The checks for exact slot, spelling and case, symlink, location and protected path remain.
-- Only declared or verified pinned controls may be staged. Other staged paths refuse and are named. Without workflow context there is no staged exemption. Verified content-stable controls are normalized across index membership only. A byte or mode change always counts.
-- **Digest-only legacy pins** keep their original control membership, derived from the exact immutable dispatch baseline. Delivery, impact and static-witness readers compare at that pinned frontier. Never upgrade an old digest by adding every clean control. Content, mode, non-control entries and HEAD remain identity. Preserve the original metadata of `tracked_plan` and `worktree_plan` controls. Ignored-runtime controls keep their existing exception.
+- Among approved paths only declared or verified pinned controls may be staged; any other refuses and is named. Without workflow context there is no staged exemption. Verified content-stable controls are normalized across index membership only. A byte or mode change always counts. Preserve the original metadata of `tracked_plan` and `worktree_plan` controls. Ignored-runtime controls keep their existing exception.
 - Plan checks use `knowledge-plan-check/v2` and ordinary scope checks only. A nonignored plan requires a relative history link to its planning folder. An ignored plan, as reported by `git check-ignore`, requires the whole workflow-ID token.
 - A retained planner window blocks work. It grants no registration, snapshot, recovery or publication authority.
 - `scope-plan` and `activation-plan` treat the implementation plan, spec, tasks and verification plan, case aliases included, as read-only even if they are omitted from the controls. A reference adds neither scope nor a baseline exemption.
@@ -613,7 +616,7 @@ Only the exact `artifacts.verification_plan` qualifies. This is not a general pe
 
 - **Projections.** `before_projection` and `after_projection` are pointers to normalized JSON with `source: {path, sha256}` and `verification_plan: {cases: [...], verification_mapping: [...]}`. Include every case and mapping field. For versioned verification owners both must match the complete declared case rows and PRE mapping, expectation fields included, from the exact before and after bytes; a source hash alone is not enough. Unversioned packages keep their existing projection rules. Duplicate or missing IDs refuse. The producer (orchestrator or planner) is responsible for faithfulness to the Markdown. The guard compares the exact authoritative verification-plan path and the source SHA-256 with the original and the proposed bytes. It checks only this binding, not the meaning.
 - **Identity.** Every new successful plan receipt carries `verification_revision_identity`: the original pointer, retained snapshot and mode. An older revision needs original snapshot and mode proof from retained identity or dependencies, never from the edited file.
-- **Protected cases.** A VP case is protected when an indexed, resolved return of accepted lineage proves its execution or legitimate reuse success, even in a mixed report. A later failure does not erase that success. Resolve VP IDs through the retained PRE manifest and obligation mappings, many-to-many links included. Failed or expected-red PRE, skipped or not executed cases, provisional or unresolved returns and baseline-ready labels do not qualify. An accepted success that cannot be resolved fails closed.
+- **Protected cases.** A VP case is protected when an indexed, resolved return of accepted lineage proves its success, a historical `reused` one included, even in a mixed report. A later failure does not erase that success. Resolve VP IDs through the retained PRE manifest and obligation mappings, many-to-many links included. Failed or expected-red PRE, skipped or not executed cases, provisional or unresolved returns and baseline-ready labels do not qualify. An accepted success that cannot be resolved fails closed.
 - Never remove a protected ID or change its case, requirement or mapping projection, even to strengthen it. Add a case instead. Ignore only presentation, whitespace and mapping-key order. Never guess semantics or rely on an incomplete field blacklist.
 
 #### Versioned planning trace
@@ -655,8 +658,8 @@ These are declarations of the owners, not another trace matrix to edit.
 **What each step needs**
 
 - Bind requires the approved plan, scope, baseline, registry transition and declarations. Intent-pinned operations verify immutable intent, scope, controls, role and stage, provenance, approval, baseline and profile even when knowledge is disabled.
-- Preflight and claim compare the exact Git delta, coverage, registry transition, accuracy pins, plan and baseline. Keep the refusals `actual_path_unapproved`, `actual_capability_uncovered` and `accuracy_doc_changed`.
-- Result also checks the dispatch baseline and delta and the previous accepted result. Never synthesize a verdict or receipt.
+- Preflight and claim compare the delta of the approved paths, coverage, registry transition, accuracy pins, plan and baseline. Keep the refusals `actual_path_unapproved`, `actual_capability_uncovered` and `accuracy_doc_changed`.
+- Result also checks the dispatch baseline, the writer's whole delta and the previous accepted result. Never synthesize a verdict or receipt.
 - Review and completion require the accepted result, the matching actual aggregate snapshot and unchanged accuracy evidence. An undeclared registry change or a mismatched result or snapshot blocks. Completion also requires accepted review readiness and [complete knowledge](#knowledge-completeness), and keeps the historical pins.
 - An approved rationale, legacy or no-capture, never erases a prior obligation or bypasses scope or approval. No-capture alone does not make registry, accuracy or review snapshot checks unnecessary.
 
@@ -759,6 +762,9 @@ python .agents/scripts/check_knowledge_targets.py reconcile --contract v2 --root
 ```
 
 - Supply paired previous-result evidence when the current lineage requires it.
+- This read-only command audits the entire checkout since the armed baseline. It neither reads a host integration receipt nor establishes who changed a path.
+- For an isolated host attempt, reconcile any discrepancy against the exact attempt, claim and integration receipt; do not attribute it to the writer from this command alone. `finalize-return` performs the authoritative reconciliation using that receipt and the declared PRE `inputs`.
+- In a shared checkout, an unexplained out-of-scope delta still refuses.
 - Success is not acceptance.
 
 **Then finalize.** Publish the canonical slots under their guards, close the tester stage where applicable, and submit `finalize-return`. This is the only core return acceptance path, reviews included. Its payload is exactly the immutable `boundary`, `return` and `ordinary_evidence` pointers, plus `review_report` when required. Only the [normalized return projection](./RESULT_CONTRACT.md#normalized-return-projection) may omit deterministic fields. Actual facts are always mandatory.

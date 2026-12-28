@@ -421,7 +421,17 @@ def git_paths(output: bytes) -> list[str]:
     return [os.fsdecode(path) for path in output.split(b"\0") if path]
 
 
-def tracked_delta(root: Path, head: str, *, strict: bool = False) -> set[str]:
+def git_scoped(root: Path, paths, *args: str, magic: str = ":(literal)") -> list[str]:
+    """NUL-separated Git output for the `paths` pathspecs, or for the whole tree when `paths` is None."""
+    if paths is None:
+        return git_paths(git(root, *args, "--").stdout)
+    names = [magic + path for path in sorted(paths)]
+    # Bounded argument lists: Windows refuses command lines above 32767 characters.
+    return [item for start in range(0, len(names), 100)
+            for item in git_paths(git(root, *args, "--", *names[start:start + 100]).stdout)]
+
+
+def tracked_delta(root: Path, head: str, *, strict: bool = False, paths=None) -> set[str]:
     # Git can run external clean filters even with --no-ext-diff. Refuse evidence
     # that needs one rather than run it or compare the unfiltered bytes instead.
     keys = git(root, "config", "--null", "--name-only", "--get-regexp",
@@ -433,9 +443,8 @@ def tracked_delta(root: Path, head: str, *, strict: bool = False) -> set[str]:
     # Unlike porcelain diff, diff-index does not refresh and rewrite the index.
     if strict and os.name != "nt":
         options += ["-c", "core.filemode=true"]
-    records = iter(git_paths(git(root, *options, "diff-index", "--raw", "--numstat", "--no-renames",
-                                 "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty",
-                                 "-z", head, "--").stdout))
+    records = iter(git_scoped(root, paths, *options, "diff-index", "--raw", "--numstat", "--no-renames",
+                              "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "-z", head))
     candidates = set()
     for record in records:
         if record.startswith(":"):
@@ -497,18 +506,53 @@ def changed_paths(root: Path, path: str | None) -> set[str]:
 BASELINE_V2 = "knowledge-baseline/v2"
 
 
-def strict_candidates(root: Path, head: str) -> set[str]:
-    # Hidden index flags make Git's negative delta unreliable. Refuse them rather
-    # than scan all file contents, change index flags, or silently accept a gap.
+def verify_index(root: Path, paths=None) -> set[str]:
+    """Hidden or unmerged entries make Git's negative delta unreliable.
+
+    Exact paths refuse them; a whole-tree audit gets them back and reads their bytes itself.
+    """
     sparse = git(root, "config", "--bool", "--get", "core.sparseCheckout", allowed=(0, 1)).stdout.strip()
     if sparse == b"true":
         raise CheckError("baseline_index_unverified", "Sparse checkout is unsupported for v2 comparison")
-    for item in git_paths(git(root, "ls-files", "-v", "-z").stdout):
-        if len(item) < 3 or item[1] != " " or item[0] != "H":
-            raise CheckError("baseline_index_unverified", "Hidden or unmerged Git index entry; repair before v2 comparison", item[2:])
-    candidates = tracked_delta(root, head, strict=True)
-    candidates.update(git_paths(git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout))
-    return candidates
+    hidden = {item[2:] for item in git_scoped(root, paths, "ls-files", "-v", "-z") if not item.startswith("H ")}
+    if hidden and paths is not None:
+        raise CheckError("baseline_index_unverified", "Hidden or unmerged Git index entry; repair before v2 comparison",
+                         min(hidden))
+    return hidden
+
+
+def strict_candidates(root: Path, head: str, paths=None) -> set[str]:
+    others = git_scoped(root, paths, "ls-files", "--others", "--exclude-standard", "-z")
+    return (verify_index(root, paths) | tracked_delta(root, head, strict=True, paths=paths)
+            | {path.removesuffix("/") for path in others})
+
+
+def staged_paths(root: Path, head: str, paths=None) -> set[str]:
+    return set(git_scoped(root, paths, "diff-index", "--cached", "--name-only", "--no-renames",
+                          "--ignore-submodules=dirty", "-z", head))
+
+
+def link_ancestor(root: Path, path: str) -> str | None:
+    """The shortest prefix of `path`, itself included, that is a symlink or a junction."""
+    parts = path.split("/")
+    for end in range(1, len(parts) + 1):
+        target = root.joinpath(*parts[:end])
+        if target.is_symlink() or target.is_junction():
+            return "/".join(parts[:end])
+    return None
+
+
+def audit_candidates(root: Path, head: str) -> tuple[set[str], dict[str, list[str]]]:
+    """Whole-tree candidates, with the index rows of every staged path and gitlink."""
+    staged = staged_paths(root, head)
+    rows = {path: [] for path in staged}
+    for item in git_scoped(root, None, "ls-files", "--stage", "-z"):
+        header, _, path = item.partition("\t")
+        if path in staged or header.startswith("160000 "):
+            rows.setdefault(path, []).append(header)
+    # Git lists untracked files behind a junction; only the link itself belongs to this checkout.
+    return {path if path in rows else link_ancestor(root, path) or path
+            for path in strict_candidates(root, head) | staged}, rows
 
 
 def baseline_entry(root: Path, path: str) -> dict | None:
@@ -522,55 +566,52 @@ def baseline_entry(root: Path, path: str) -> dict | None:
     return {"sha256": digest, "mode": stat.S_IMODE(target.lstat().st_mode)}
 
 
-def normalize_control_frontier(snapshot: dict, controls: dict | None, frontier: dict | None = None) -> dict:
-    """Keep the pinned sparse membership when comparing an existing digest.
+def workspace_entry(root: Path, path: str, rows: list[str] | None = None, *, audit: bool) -> dict | None:
+    """Identity of one compared path; index `rows` mark a staged path or a gitlink.
 
-    Legacy digest-only pins cannot be upgraded by adding clean controls. Their
-    immutable dispatch baseline supplies membership; bytes/mode remain pinned.
+    A directory, a submodule included, is only its kind and is never opened. A whole-tree `audit`
+    records a link by its target without following it; an exact approved path refuses one.
     """
-    if not controls:
-        return snapshot
-    entries=dict(snapshot["entries"])
-    for path,control in controls.items():
-        if control["kind"]=="ignored_runtime":
-            continue
-        if path in entries and entries[path]!=control["entry"]:
-            scope_error("Snapshot control content or mode differs from approved identity",path)
-        if frontier is None or path in frontier["entries"]:
-            entries[path]=control["entry"]
-        else:
-            entries.pop(path,None)
-    return {**snapshot,"entries":entries}
+    link = link_ancestor(root, path)
+    if link and audit:
+        entry = {"sha256": canonical_digest({"link": os.readlink(root / link)}), "mode": 0}
+    elif not link and (root / path).is_dir():
+        entry = {"sha256": canonical_digest({"directory": True}), "mode": 0}
+    else:
+        entry = baseline_entry(root, path)
+    if rows is None:
+        return entry
+    return {"sha256": canonical_digest({"index": rows, "worktree": entry}), "mode": entry["mode"] if entry else 0}
 
 
-def capture_v2_baseline(root: Path, *, controls: dict | None = None, frontier: dict | None = None) -> dict:
+def pinned_paths(controls: dict | None) -> set[str]:
+    return {path for path, item in (controls or {}).items() if item["kind"] != "ignored_runtime"}
+
+
+def capture_v2_baseline(root: Path, *, controls: dict | None = None) -> dict:
+    """Whole-tree capture, so a shared checkout can still audit every path a writer touched."""
     require_git_root(root)
     head = git(root, "rev-parse", "--verify", "HEAD^{commit}").stdout.decode("ascii").strip()
-    entries = {path: baseline_entry(root, path) for path in sorted(strict_candidates(root, head))}
+    candidates, rows = audit_candidates(root, head)
+    entries = {path: workspace_entry(root, path, rows.get(path), audit=True) for path in sorted(candidates)}
     if controls:
         verify_scope_controls(root,{"controls":controls})
+        entries.update((path, controls[path]["entry"]) for path in pinned_paths(controls))
     if git(root, "rev-parse", "--verify", "HEAD^{commit}").stdout.decode("ascii").strip() != head:
         raise CheckError("baseline_unusable", "HEAD changed during capture")
-    if frontier is not None and "entries" not in frontier:
-        frontier=evidence_json(root,frontier["ref"],frontier["sha256"])
-    return normalize_control_frontier({"contract": BASELINE_V2, "head": head, "entries": entries},controls,frontier)
+    return {"contract": BASELINE_V2, "head": head, "entries": entries}
 
 
-def baseline_matches(root: Path, baseline: dict, controls: dict | None = None) -> bool:
-    """Only verified content-stable controls may move across a sparse frontier."""
-    current=capture_v2_baseline(root,controls=controls)
-    if controls:
-        baseline={**baseline,"entries":dict(baseline["entries"])}
-        for path,item in controls.items():
-            if item["kind"]!="ignored_runtime" and path not in baseline["entries"]:
-                baseline["entries"][path]=item["entry"]
-    return current==baseline
+def baseline_matches(root: Path, baseline: dict, controls: dict | None = None, paths=None) -> bool:
+    return not _changed_since(root, baseline, None, controls, paths)
 
 
-def changed_paths_v2(root: Path, ref: str, *, controls: dict | None = None) -> set[str]:
-    """Paths whose live bytes/mode differ from the v2 baseline."""
-    raw = evidence_bytes(root, ref)
-    data = strict_json(raw, ref, "baseline_unusable")
+def changed_paths_v2(root: Path, ref: str, *, controls: dict | None = None, paths=None) -> set[str]:
+    """Paths whose live bytes/mode differ from the v2 baseline: exact `paths`, or the whole tree when None."""
+    return _changed_since(root, strict_json(evidence_bytes(root, ref), ref, "baseline_unusable"), ref, controls, paths)
+
+
+def _changed_since(root: Path, data: object, ref: str | None, controls: dict | None, paths) -> set[str]:
     if (not isinstance(data, dict) or set(data) != {"contract", "head", "entries"}
             or data["contract"] != BASELINE_V2
             or not isinstance(data["head"], str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", data["head"])
@@ -588,16 +629,16 @@ def changed_paths_v2(root: Path, ref: str, *, controls: dict | None = None) -> s
     require_git_root(root)
     head = git(root, "rev-parse", "--verify", "--end-of-options", data["head"] + "^{commit}",
                code="baseline_unusable").stdout.decode("ascii").strip()
-    candidates = strict_candidates(root, head)
-    changed = set()
-    for path in candidates | entries.keys():
-        actual = baseline_entry(root, path)
-        if path not in entries or actual != entries[path]:
-            if (controls and path in controls and path not in entries
-                    and actual == controls[path].get("entry")):
-                continue
-            changed.add(path)
-    return changed
+    rows = {}
+    if paths is None:
+        candidates, rows = audit_candidates(root, head)
+        candidates |= entries.keys()
+    else:
+        candidates = (strict_candidates(root, head, paths) | entries.keys()) & set(paths)
+    # Verified controls equal their pinned bytes/mode, whatever index state the baseline recorded for them.
+    return {path for path in candidates - pinned_paths(controls)
+            if path not in entries
+            or workspace_entry(root, path, rows.get(path), audit=paths is None) != entries[path]}
 
 
 def result_findings(changed: set[str], rows: dict[str, Row], targets: dict[str, Target],
@@ -1344,29 +1385,25 @@ def strict_scope_paths(root: Path, values: list[str]) -> set[str]:
     return paths
 
 
-def strict_v6_git_boundary(root: Path, controls: dict | None = None, *, declared_controls=()) -> None:
-    """Fail closed where the existing byte/mode baseline cannot prove index delta.
+def strict_v6_git_boundary(root: Path, paths, controls: dict | None = None) -> None:
+    """Fail closed where the byte/mode comparison of the approved `paths` cannot prove their index delta.
 
-    Keep the original v2 baseline format; no index normalization or submodule
-    traversal. Call again at every strict intent/reconciliation boundary.
+    Index state outside them never blocks. Call again at every strict intent/reconciliation boundary.
     """
     require_git_root(root)
     head = git(root, "rev-parse", "--verify", "HEAD^{commit}").stdout.decode("ascii").strip()
-    strict_candidates(root, head)
-    entries = git_paths(git(root, "ls-files", "--stage", "-z").stdout)
-    if any(entry.startswith("160000 ") for entry in entries):
-        scope_error("Gitlink/submodule index evidence is unsupported for strict scope")
-    staged = set(git_paths(git(root, "diff", "--cached", "--name-only", "--no-renames",
-                                "--no-ext-diff", "--no-textconv", "-z", head, "--").stdout))
     if controls:
         verify_scope_controls(root,{"controls":controls})
-        staged-={path for path,item in controls.items() if item["kind"]!="ignored_runtime"}
-    for path in declared_controls:
-        from knowledge_plan_controls import path_identity
-        path_identity(root,path)
-        if git(root,"check-ignore","-q","--",path,allowed=(0,1)).returncode==0:
-            scope_error("Declared planning control must not be ignored",path)
-        staged.discard(path)
+    pinned = pinned_paths(controls)
+    verify_index(root, pinned.union(paths))
+    prefixes = {path[:end] for path in paths for end in (*(m.start() for m in re.finditer("/", path)), len(path))}
+    # A literal parent pathspec lists its whole subtree; this glob stops at the parent's own level.
+    globs = {re.sub(r"[\[\]?*\\]", "?", prefix) + "*" for prefix in prefixes}
+    for entry in git_scoped(root, globs, "ls-files", "--stage", "-z", magic=":(glob)"):
+        header, _, link = entry.partition("\t")
+        if header.startswith("160000 ") and link in prefixes:
+            scope_error("Gitlink/submodule index evidence is unsupported for strict scope", link)
+    staged = staged_paths(root, head, set(paths) - pinned)
     if staged:
         scope_error("Staged changes cannot be proven by the existing worktree baseline; "
                     "use a verified unstaged workspace or resolve staging explicitly", sorted(staged)[0])
@@ -1572,7 +1609,7 @@ def make_scope_check(root: Path, workflow: str, plan: str, policy_digest: str,
             scope_error("Retained control content differs")
         # Index metadata remains historical evidence, never recomputed from today's index.
         pinned=retained_controls
-    strict_v6_git_boundary(root,pinned)
+    strict_v6_git_boundary(root,approved,pinned)
     if artifacts.get("implementation_plan") != plan:
         scope_error("Plan differs from authoritative runtime artifact", plan)
     return {"contract": SCOPE_CHECK,
@@ -1830,7 +1867,8 @@ def direct_plan_content_only(old_check, scope_check):
             and after["entry"]["sha256"] == scope_check["plan_digest"])
 
 
-def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_revision=False) -> None:
+def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_revision=False, inputs=()) -> None:
+    """`inputs` are the PRE input patterns the previous accepted result was taken with."""
     valid_workflow_id(args.workflow_id)
     paths = checked_paths(root, args.planned_path)
     plan_bytes = evidence_bytes(root, args.implementation_plan, args.approved_plan_sha256)
@@ -1853,18 +1891,18 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
                 or scope_check["planned_paths"] != sorted(paths)
                 or set(scope_check["controls"]) != set(args.control_path)):
             scope_error("Intent arguments differ from checked scope, policy or plan")
-        verify_scope_controls(root, scope_check)
-        strict_v6_git_boundary(root,scope_check["controls"])
+        strict_v6_git_boundary(root,paths,scope_check["controls"])
         controls = set(scope_check["controls"])
     else:
         controls = control_paths(root, args.workflow_id, args.implementation_plan, paths, args.control_path)
-    all_delta = changed_paths_v2(root,args.baseline,controls=scope_check["controls"] if scope_check else None)
+    all_delta = changed_paths_v2(root,args.baseline,controls=scope_check["controls"] if scope_check else None,paths=paths)
     delta = all_delta - controls
     prior = None
     previous = None
     previous_ref = getattr(args, "previous_result", None)
     previous_digest = getattr(args, "previous_result_sha256", None)
     superseded = set(getattr(args, "supersede_rationale", []))
+    overrides = {}
     if bool(previous_ref) != bool(previous_digest) or ((previous_ref or superseded) and not args.previous_intent):
         raise CheckError("evidence_unusable", "Revision evidence requires previous intent and paired result hash")
     if bool(args.previous_intent) != bool(args.previous_intent_sha256):
@@ -1877,6 +1915,8 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
             old_check = scope_matches_intent(root, prior)
             if old_check.get("contract")!=scope_check.get("contract"):
                 scope_error("Revision cannot change checked scope contract")
+            # The previous result saw the planning files as they were pinned before this revision.
+            overrides = {path: old_check["controls"][path]["entry"] for path in pinned_paths(old_check["controls"])}
             changed_identity = any(old_check[key] != scope_check[key] for key in ("planned_paths", "controls"))
             if args.approval_ref == prior["approval_ref"] and changed_identity:
                 if not direct_revision or not direct_plan_content_only(old_check, scope_check):
@@ -1902,8 +1942,6 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
                 if digest_bytes(evidence_bytes(root, doc)) != digest:
                     raise CheckError("accuracy_doc_changed", "Accuracy evidence changed before revision approval", doc, exit_code=1)
             raw_registry = output["registry_digest"] if prior["enabled"] else None
-            snapshot_paths=old_delta
-            overrides=None
             if revised:
                 snapshot_paths=set(previous.get("changed_paths",[]))
                 if old_delta!=snapshot_paths-{revised["path"]}:
@@ -1914,8 +1952,9 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
                 original_identity=prior_plan.get("verification_revision_identity")
                 original_mode=(original_identity["mode"] if original_identity else
                                strict_json(baseline,args.baseline,"baseline_unusable")["entries"][revised["path"]]["mode"])
-                overrides={revised["path"]:{"sha256":revised["original"]["sha256"],"mode":original_mode}}
-            if previous.get("snapshot_digest") != review_snapshot(root, snapshot_paths, raw_registry, prior["accuracy_docs"],overrides=overrides):
+                overrides[revised["path"]]={"sha256":revised["original"]["sha256"],"mode":original_mode}
+            if previous.get("snapshot_digest") != review_snapshot(root, prior["planned_paths"], raw_registry,
+                                                                  prior["accuracy_docs"], inputs=inputs, overrides=overrides):
                 raise CheckError("revision_unreconciled_delta",
                                  "Current delta differs from last accepted result; path detail unavailable from opaque snapshot digest",
                                  exit_code=1)
@@ -1923,8 +1962,6 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
             raise CheckError("evidence_unusable", "Revision with prior mutation requires last accepted result")
     elif delta:
         raise CheckError("baseline_not_current", "Initial aggregate baseline must precede first mutation", args.baseline)
-    if delta - paths:
-        raise CheckError("revision_scope_uncovered", "Aggregate delta exceeds approved cumulative paths", exit_code=1)
 
     enabled = bool(output["enabled"] or args.propose_opt_in_bootstrap or (prior and prior["enabled"]))
     if args.propose_opt_in_bootstrap and not (not prior and snapshot["policy_mode"] == "opt_in"
@@ -1999,16 +2036,24 @@ def bind_intent(root: Path, args: argparse.Namespace, output: dict, *, direct_re
     output.update(knowledge_intent=receipt, enabled=enabled, outcome="passed" if enabled else "not_enabled")
 
 
-def review_snapshot(root: Path, changed: set[str], raw_registry: str | None, accuracy: dict, *, overrides=None) -> str:
+def review_snapshot(root: Path, paths, raw_registry: str | None, accuracy: dict, *, inputs=(), overrides=None) -> str:
+    """Digest of the whole approved scope and the declared PRE `inputs` as they are now.
+
+    `overrides` replaces the live identity of approved paths and inputs a checked revision already changed.
+    """
     files = {}
-    for path in sorted(changed):
+    for path in sorted(paths):
         if overrides and path in overrides:
             files[path]=overrides[path]
             continue
         data = read_optional_bytes(root, path)
         files[path] = None if data is None else {
             "sha256": digest_bytes(data), "mode": stat.S_IMODE((root / path).lstat().st_mode)}
-    return canonical_digest({"files": files, "registry": raw_registry, "accuracy_docs": accuracy})
+    observed = None
+    if inputs:
+        from knowledge_execution_units import pre_inputs_sha256
+        observed = pre_inputs_sha256(root, (), inputs, overrides=overrides)
+    return canonical_digest({"files": files, "registry": raw_registry, "accuracy_docs": accuracy, "inputs": observed})
 
 
 def compare_review_receipt(root: Path, args: argparse.Namespace, output: dict, outcome: str) -> None:
@@ -2082,7 +2127,9 @@ def missing_obligations(root: Path, args: argparse.Namespace, plan: str, targets
     return findings
 
 
-def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, observe_policy_drift: bool = True) -> None:
+def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, observe_policy_drift: bool = True,
+                     inputs=(), writer_paths: set[str] | None = None) -> None:
+    """`writer_paths` is the verified delta of the settled writer; None audits the whole tree since its dispatch."""
     valid_workflow_id(args.workflow_id)
     receipt = getattr(args, "loaded_intent", None) or load_intent(root, args.intent, args.intent_sha256, args.workflow_id)
     output.update(reconcile_contract=RECONCILE_CONTRACT, phase=args.phase, workflow_id=args.workflow_id,
@@ -2116,17 +2163,18 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
     paths = set(receipt["planned_paths"])
     checked = scope_matches_intent(root, receipt, current=True)
     if checked is not None:
-        strict_v6_git_boundary(root,checked["controls"])
+        strict_v6_git_boundary(root,paths,checked["controls"])
         controls = set(args.control_path or receipt["control_paths"])
     else:
         controls = control_paths(root, args.workflow_id, plan, paths, args.control_path or receipt["control_paths"])
     if controls != set(receipt["control_paths"]):
         raise CheckError("evidence_unusable", "Control artifact scope differs from approved intent")
     trusted=checked["controls"] if checked else None
-    aggregate = changed_paths_v2(root, receipt["baseline_ref"],controls=trusted) - controls
-    dispatch = (aggregate if args.dispatch_baseline == receipt["baseline_ref"] else
-                changed_paths_v2(root, args.dispatch_baseline,controls=trusted) - controls) if args.phase == "result" else set()
-    delta = aggregate | dispatch
+    aggregate = changed_paths_v2(root, receipt["baseline_ref"],controls=trusted,paths=paths) - controls
+    if args.phase == "result" and writer_paths is None:
+        writer_paths = changed_paths_v2(root, args.dispatch_baseline,controls=trusted) - controls
+    # Write authority is judged on the unfiltered writer delta, never on its approved part.
+    delta = aggregate | (writer_paths or set())
     output["changed_paths"] = sorted(delta)
     for path in sorted(delta - paths):
         output["findings"].append(finding("actual_path_unapproved", "Actual path is outside approved exact scope", path=path))
@@ -2135,7 +2183,7 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
             output["findings"].append(finding("registry_conflict", "Inactive opt-in registry appeared without approved bootstrap", path=INDEX))
         compare_previous_result(root, args, output)
         if not output["findings"]:
-            output["snapshot_digest"] = review_snapshot(root, aggregate, None, {})
+            output["snapshot_digest"] = review_snapshot(root, paths, None, {}, inputs=inputs)
             compare_review_receipt(root, args, output, "not_enabled")
             output["outcome"] = "not_enabled"
         return
@@ -2181,10 +2229,10 @@ def reconcile_intent(root: Path, args: argparse.Namespace, output: dict, *, obse
     compare_previous_result(root, args, output)
     if output["findings"]:
         return
+    output["snapshot_digest"] = review_snapshot(root, paths, raw_digest, receipt["accuracy_docs"], inputs=inputs)
     if args.phase == "preflight":
         output["outcome"] = "ready"
         return
-    output["snapshot_digest"] = review_snapshot(root, aggregate, raw_digest, receipt["accuracy_docs"])
     outcome = "passed" if targets or changes else "enabled_no_capture_required"
     compare_review_receipt(root, args, output, outcome)
     output["outcome"] = outcome

@@ -174,11 +174,8 @@ class BuilderTests(unittest.TestCase):
             self.assertEqual(item["selection_source"], "deterministic")
             self.assertEqual((item["runner_profile"], item["runner"]), ("py", "unittest"))
             self.assertTrue(item["reason"])
-            for key in ("assessment_ref", "evidence_ref", "validity_assessment"):
-                self.assertIsNone(item[key])
-        self.assertEqual(self.decision(draft, "FX-A1")["mode"], "execute")
-        self.assertIsNone(self.decision(draft, "FX-A2")["mode"])
-        self.assertEqual(self.decision(draft, "FX-I1")["mode"], "execute")
+            self.assertIsNone(item["assessment_ref"])
+            self.assertEqual(item["mode"], "execute")
         self.assertEqual(draft["verification_plan_ref"], "plans/verification-plan.md")
         self.assertEqual(draft["source_change_ref"], "plans/report.md")
         self.assertEqual(draft["testing_source_state"], "IMPLEMENTATION")
@@ -244,7 +241,7 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(draft["builder"]["inputs"]["changed_paths"],[])
         self.assertIn("FX-I2",[x["case_id"] for x in draft["unresolved_cases"]])
 
-    def test_snapshot_glob_refuses_linked_file(self):
+    def test_snapshot_refuses_linked_file(self):
         from build_test_execution_plan import snapshot_files,BuilderError
         import tempfile
         with tempfile.TemporaryDirectory() as outside:
@@ -256,7 +253,7 @@ class BuilderTests(unittest.TestCase):
             except (OSError,NotImplementedError):
                 self.skipTest("Symlink unavailable on this host")
             with self.assertRaisesRegex(BuilderError,"Unsafe or missing draft snapshot"):
-                snapshot_files(self.root,"plans/verification-plan.md",[],["src/pay/*.txt"])
+                snapshot_files(self.root,"plans/verification-plan.md",["src/pay/linked.txt"])
 
     def test_b4_explicit_empty_delta_and_prior_completeness(self):
         handoff=json.loads((self.root/"handoff.json").read_text())
@@ -309,7 +306,6 @@ class BuilderTests(unittest.TestCase):
         view=normalize(self.root,handoff,[],source=foreign)
         self.assertEqual(view["verified_consumer_symbols"],[])
         self.assertEqual(view["structural_completeness"]["effective"],"partial")
-        self.assertEqual(view["reuse_freshness"],"requires_existing_reuse_validation")
         evidence["line_sha256"]="0"*64
         raw=json.dumps(evidence).encode()
         (self.root/"mapping.json").write_bytes(raw)

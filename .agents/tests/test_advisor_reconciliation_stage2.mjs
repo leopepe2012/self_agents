@@ -15,7 +15,7 @@ const note = id => ({ type: 'message', id, message: { role: 'assistant', content
     '**Target:** service.method\n**Issue:** retries can duplicate writes\n**Evidence:** fixture\n**Impact:** duplicate result\n**Action:** verify idempotency' } }
 ] } });
 
-function fixture(t, { advisor = 'disabled', git = true } = {}) {
+function fixture(t, { advisor = 'disabled' } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'advisor-stage2-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const workflowId = 'CHECKPOINT_2';
@@ -46,12 +46,10 @@ function fixture(t, { advisor = 'disabled', git = true } = {}) {
   const runtimePath = path.join(runtimeDir, `${workflowId}.json`);
   const saveRuntime = () => fs.writeFileSync(runtimePath, JSON.stringify(runtime));
   saveRuntime();
-  if (git) {
-    const call = args => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
-    assert.equal(call(['init', '-q']).status, 0);
-    assert.equal(call(['-c', 'user.name=Stage2', '-c', 'user.email=stage2@example.invalid',
-      'commit', '--allow-empty', '-qm', 'baseline']).status, 0);
-  }
+  const call = args => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  assert.equal(call(['init', '-q']).status, 0);
+  assert.equal(call(['-c', 'user.name=Stage2', '-c', 'user.email=stage2@example.invalid',
+    'commit', '--allow-empty', '-qm', 'baseline']).status, 0);
   const lifecycle = (dispatchCycle = 0, override = {}) => recordReviewerLifecycle(ledger, 'CODE_REVIEW', {
     agent: 'code_reviewer', status: 'completed', id: 'reviewer-1', index: 0,
     parentToolCallId: 'tool-1', sessionFile: path.join(sessionRoot, 'reviewer-1.jsonl'),
@@ -179,7 +177,8 @@ test('known transcript drift and modified review evidence invalidate checkpoint 
 });
 
 test('workspace snapshot unavailable is not silently treated as an approved checkpoint', t => {
-  const f = fixture(t, { git: false });
+  const f = fixture(t);
+  f.runtime.approval.approved_scope = ['.agents']; f.saveRuntime();
   f.lifecycle(); saveLedger(f.root, f.ledger);
   run(['reconcile', ...f.args]);
   const result = run(['check', ...f.args]);

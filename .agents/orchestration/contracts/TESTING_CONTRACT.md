@@ -87,12 +87,10 @@ test_execution_plan:
   selected_cases: {direct: [], impacted_regression: [], conditional: []}
   decisions:
     - case_id: <case id>
-      mode: execute | reuse
+      mode: execute
       selection_source: deterministic | risk_override | jev_promoted | jev_narrowed | shadow_baseline | fallback_conservative
       assessment_ref: <ref or null>
-      reason: <why execute or reuse>
-      evidence_ref: <origin evidence or null>
-      validity_assessment: <against current delta>
+      reason: <why selected>
   excluded_cases:
     - {case_id: <case id>, reason: <why the delta does not need it>}
   execution_order: [direct, impacted_regression, conditional_if_triggered]
@@ -116,20 +114,23 @@ test_execution_plan:
       - {ref: <check>, proven_coverage: <verified assertion>, command: <or null>, cwd: <or null>, prerequisites: [], verification_status: verified | gap | unknown, artifact_action: reuse | extend | create}
 ```
 
-**Draft builder:** `python .agents/scripts/build_test_execution_plan.py` drafts the deterministic part from the verification projection, changed paths, impact handoff, triggers and `.agents/runner-profiles.json`. For a settled live core production source pass canonical `--runtime-state` and exact `--runtime-state-sha256` and use its verified current delta, not an agent-written list or fresh baseline. Resolve every `unresolved_cases` and `runner_profile_gaps` entry, add the judgment fields it never emits (`scope_mode`, confidence, reuse validity, `expansion_triggers`, `design_budget`, `tier`), then remove `draft` and the empty `unresolved_cases`.
+**Draft builder:** `python .agents/scripts/build_test_execution_plan.py` drafts the deterministic part from the verification projection, changed paths, impact handoff, triggers and `.agents/runner-profiles.json`. For a settled live core production source pass canonical `--runtime-state` and exact `--runtime-state-sha256` and use its verified current delta, not an agent-written list or fresh baseline. Resolve every `unresolved_cases` and `runner_profile_gaps` entry, add the judgment fields it never emits (`scope_mode`, confidence, `expansion_triggers`, `design_budget`, `tier`), then remove `draft` and the empty `unresolved_cases`.
 
 A plan carrying `draft: true` or a nonempty `unresolved_cases` list is never dispatchable. A missing or unbound runner profile is a recorded gap, never a default runner.
 
-### Selection and evidence freshness
+### Selection and fresh execution
 
-1. Select every `always` case, each `impact_based` case whose impact surface meets the actual changed target or a verified consumer/dependency, and each `trigger_based` case whose approved trigger is active. Every selected case needs an `execute` or `reuse` decision. Missing `freshness_policy` means `fresh_required`.
+1. Select every `always` case, each `impact_based` case whose impact surface meets the actual changed target or a verified consumer/dependency, and each `trigger_based` case whose approved trigger is active. Every selected case needs an `execute` decision. `freshness_policy` is always `fresh_required`; a missing or older value changes nothing.
 2. A changed file alone never selects its whole module suite. Broad regression needs a concrete expansion signal from [`TEST_SCOPE_SELECTOR.md`](./TEST_SCOPE_SELECTOR.md) or another verified cross-cutting risk.
-3. The first post-implementation cycle fresh-runs every direct base obligation; later cycles use the remediation delta, prior failure/review evidence and affected neighbors, not the original scope. The check that detected a defect reruns after its fix; no earlier pass satisfies it.
+3. The first post-implementation cycle runs every direct base obligation; later cycles use the remediation delta, prior failure/review evidence and affected neighbors, not the original scope. The check that detected a defect reruns after its fix.
 4. Selection narrows execution only, never expected results. Verification needed outside approved scope takes the scope-expansion approval path.
-5. Reuse only a passed, traceable execution of the same workflow instance. Point directly to the original executed evidence; never overwrite it, reset its timestamp or form a cycle. Keep check identity, scope, proven expectation, result/exit/log ref, input snapshot (dirty tracked, relevant untracked, adds/deletes/renames) and compatible environment/toolchain/profile. Record the snapshot-to-current delta with safe fingerprints, never secrets, and recheck the snapshot before accepting the gate.
-6. Reuse is invalid after a relevant input, dependency or configuration change, missing or unreadable metadata or origin, a failed/blocked/unknown/flaky result, an assertion-invalidating finding, a changed expectation or `fresh_required`. Unknown dependency or input scope runs fresh. A mutable external environment runs fresh unless its pinned state/version is approved and verifiable. Invalid reuse executes within scope, or blocks.
+5. Every selected case runs on the final code of the current cycle, static validators included. No earlier pass, PRE result or compile evidence stands in for it. A case that cannot run is `blocked`, never `passed`.
 
-`compile_validation` (`mode: executed | reused`) follows the same origin, snapshot, compatibility and invalidation checks, assessed each cycle independently of behavioral tests.
+`compile_validation` (`mode: executed | reused`) is assessed each cycle, independently of behavioral tests. Reuse only a passed, traceable compile of the same workflow instance:
+
+- **Origin:** point directly to the immutable original evidence; never overwrite it, reset its timestamp or form a cycle. Keep its timestamp, command and check identity, scope, expected result, result/exit/log ref, input snapshot and environment/toolchain/profile. The snapshot includes relevant dirty and untracked inputs, additions, deletions and renames.
+- **Acceptance:** record the delta since that snapshot with safe fingerprints, never secrets. Recheck the snapshot and environment/toolchain/profile compatibility before accepting it.
+- **Compile again, or block,** after a relevant source, dependency, configuration, environment or toolchain change; on unreadable or incomplete evidence, a missing origin, a changed expected result, an invalidating finding, or failed, blocked, unknown or flaky evidence, a later failure of that check included; or when dependencies or input scope are uncertain. A mutable external environment requires a fresh compile unless its pinned state is approved and verifiable.
 
 **Typed evidence requirements:** the verification Markdown may hold one closed JSON fence; plans without it stay valid:
 
@@ -137,22 +138,18 @@ A plan carrying `draft: true` or a nonempty `unresolved_cases` list is never dis
 {"evidence_requirements":[{"phase":"TESTING","evidence_requirement":{"artifact_slot":"test_report","binding":"current_cycle","case_id":"VP-001"}}]}
 ```
 
-PRE uses phase `PRE_IMPLEMENT_TESTING` and slot `pre_test_report`. Entries are exact per phase/case. The final draft builder projects the declared requirements from the original approved Markdown and refuses a contradictory projection. The entries authorize no runtime binding, historical reuse or pass carry-forward. Output targets need not exist at dispatch. Never use a foreign runtime alias or a report's own reference as execution origin.
-
-### Deterministic static-check reuse
-
-`python .agents/scripts/run_cached_check.py --root <workspace> --workflow-id <id> --command <allowlisted command>` decides reuse for allowlisted repository validators marked `reuse_if_valid`: same workflow, identical workspace content and a passed origin are reused; anything else runs fresh. The fingerprint omits Python, dependency and environment identity, so a validator that gains external dependencies leaves the allowlist. Report `evidence_mode: reused` and `origin_evidence_ref` in `case_results`. Behavioral suites are never cached and nothing crosses workflow instances. Witnesses and fingerprints grant no separate reuse authority.
+PRE uses phase `PRE_IMPLEMENT_TESTING` and slot `pre_test_report`. Entries are exact per phase/case. The final draft builder projects the declared requirements from the original approved Markdown and refuses a contradictory projection. The entries authorize no runtime binding or pass carry-forward. Output targets need not exist at dispatch. Never use a foreign runtime alias or a report's own reference as execution evidence.
 
 ### Batch-first final test execution (best effort)
 
-`tester` maps remaining `execute` cases first and prefers one invocation per compatible module, runner/phase, profile and isolation. If compatibility is uncertain, split and say why in `test_report`; never block on it. Batching never widens scope or relaxes scoped method IDs. Collect all runnable failures before remediation. Preserve real exits, failed cases and logs; never mask failures (`|| true`, default Maven `maven.test.failure.ignore`). Build or harness failures are not deferred assertion failures. After remediation batch only newly selected checks.
+`tester` maps the selected cases first and prefers one invocation per compatible module, runner/phase, profile and isolation. If compatibility is uncertain, split and say why in `test_report`; never block on it. Batching never widens scope or relaxes scoped method IDs. Collect all runnable failures before remediation. Preserve real exits, failed cases and logs; never mask failures (`|| true`, default Maven `maven.test.failure.ignore`). Build or harness failures are not deferred assertion failures. After remediation batch only newly selected checks.
 
 ### Handoff, pass bar and failure routing
 
 - Assemble `verification_handoff` inline from selected expectations, delta/consumers, verified checks, gaps, decisions, constraints and refs; references do not replace essential content. Rebuild a legacy missing mapping only from approved known facts, else return a context gap. Also send the approved plan, `testing_source_state`, report, applicable rules/skills and approved test-only findings.
 - `selected_cases` and `decisions` are authoritative; semantic traces are provenance only and `tester` calls no resolver. Command metadata is not executed evidence.
 - Outside both phases, feasibility is return-only; reproducer or parallel tester work needs approved verification scope, rationale, ownership boundary, frozen interface/expectation and a checked snapshot, and adds no state, approval or PRE evidence.
-- `tests_passed` needs every selected required and triggered case passed by current execution or valid reuse. Keep `executed`, `reused` and `satisfied` counts distinct; `commands` lists only this cycle's executions. An excluded case with a concrete rationale is not a skipped failure. Missing evidence blocks review and completion.
+- `tests_passed` requires every selected case, mandatory or not, to run and pass in the current cycle. A selected case that cannot run is `blocked`; an inactive conditional case belongs in exclusions. Keep `executed` (runner tests) and `satisfied` (passed plan cases) counts distinct; `commands` lists only this cycle's executions. An excluded case with a concrete rationale is not a skipped failure. Missing evidence blocks review and completion.
 
 | Failure class | Route |
 |---|---|
@@ -177,7 +174,7 @@ A mutation or plan-revision route needs all current classifications to support i
 
 - **`TESTING` micro** needs all of: at most 2 changed files; at most 4 selected direct obligations; no public contract, schema or API change; no cross-cutting risk tag (the selector's expansion signals); `scope_mode: focused`; no expansion trigger. Otherwise `standard`.
 - **PRE micro** conditions are in the PRE appendix. PRE tier eligibility uses only the approved scope and the approved PRE obligations, never an implementation delta.
-- **Minimal plan:** compact inline `decisions` (at most 4) and `verification_handoff` (expectations plus actual delta), no semantic trace, `scoped_execution` only when used, allowlisted static checks marked `reuse_if_valid`.
+- **Minimal plan:** compact inline `decisions` (at most 4) and `verification_handoff` (expectations plus actual delta), no semantic trace, `scoped_execution` only when used.
 - **Minimal report** ([sample](../models/test-report.micro.sample.yaml)): `status`, `cycle_token`, the three references, `testing_source_state`, `execution` (commands, counts, `runner_seconds`), `design_budget {estimate_minutes, used_minutes}`, one `case_results` entry per selected case, `failures` when present, `conclusion`. Empty or null `test_artifacts`, `artifact_changes`, `scoped_execution`, `gap_report` and `coverage` may be omitted.
 - **One-way escalation:** a mandatory `gap_report`, wider blast radius, `second_batch_required`, an SLO exceedance or any need beyond the minimal scope redispatches under `tier: standard`.
 

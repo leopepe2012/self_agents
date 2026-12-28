@@ -10,11 +10,6 @@
       "test_globs": [
         ".agents/tests/test_*.py"
       ],
-      "snapshot_globs": [
-        ".agents/scripts/*.py",
-        ".agents/tests/*.py",
-        ".agents/tests/fixtures/*.json"
-      ],
       "prerequisites": [
         "Python 3.12 standard library"
       ]
@@ -23,12 +18,9 @@
       "id": "agents-static-validator",
       "runner": "python-script",
       "cwd": ".",
-      "command_template": "python .agents/scripts/run_cached_check.py --root <workspace> --workflow-id <id> --command \"python <check path>\"",
+      "command_template": "python <check path>",
       "evidence": "standalone",
       "test_globs": [
-        ".agents/scripts/validate_*.py"
-      ],
-      "snapshot_globs": [
         ".agents/scripts/validate_*.py"
       ],
       "prerequisites": [

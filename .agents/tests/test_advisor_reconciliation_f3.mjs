@@ -27,7 +27,7 @@ const session = (dir, name, lines = ['{"type":"session"}']) => {
 };
 
 function fixture(t, { workflowId='F3_CHECKPOINT', mode='checkpoint',
-    advisor='enabled', registered=true, git=true, metadata=true } = {}) {
+    advisor='enabled', registered=true, metadata=true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'advisor-f3-'));
   t.after(() => fs.rmSync(root,{recursive:true,force:true}));
   const sessions = path.join(root, 'sessions');
@@ -55,12 +55,10 @@ function fixture(t, { workflowId='F3_CHECKPOINT', mode='checkpoint',
   const runtimeFile=path.join(root,'.agents','orchestration','runtime',workflowId+'.json');
   const saveRuntime=()=>fs.writeFileSync(runtimeFile,JSON.stringify(runtime));
   saveRuntime();
-  if (git) {
-    const cmd=args=>spawnSync('git',args,{cwd:root,encoding:'utf8'});
-    assert.equal(cmd(['init','-q']).status,0);
-    assert.equal(cmd(['-c','user.name=StageF3','-c','user.email=f3@example.invalid',
-      'commit','--allow-empty','-qm','baseline']).status,0);
-  }
+  const cmd=args=>spawnSync('git',args,{cwd:root,encoding:'utf8'});
+  assert.equal(cmd(['init','-q']).status,0);
+  assert.equal(cmd(['-c','user.name=StageF3','-c','user.email=f3@example.invalid',
+    'commit','--allow-empty','-qm','baseline']).status,0);
   const ledger = newLedger(workflowId);
   if (registered) registerInventory(ledger,{
     sessions_root:sessions,expected_dispatch_ids:[],
@@ -184,8 +182,9 @@ test('F3 invalid agent_outputs shape is known failure, not optional absence',t=>
   assert(result.collection.known_gaps.some(x=>x.startsWith('dispatch_inventory_unavailable:')));
 });
 
-test('F3 git snapshot unavailable refuses acknowledgement until workspace is recoverable',t=>{
-  const f=fixture(t,{git:false});
+test('F3 unreadable approved file refuses acknowledgement until workspace is recoverable',t=>{
+  const f=fixture(t);
+  f.runtime.approval.approved_scope=['.agents'];f.saveRuntime();
   const result=f.reconcile();
   assert.equal(result.status,'collection_incomplete');
   assert(result.collection.known_gaps.includes('workspace_fingerprint_unavailable'));

@@ -467,8 +467,9 @@ def validate_tester_modularity() -> None:
             "**Only on a `PRE_IMPLEMENT_TESTING` or `TESTING` stage dispatch with a `cycle_token`**",
             "**Do not create or require this sidecar for feasibility or approved early preparation.**",
             "**stable interfaces, separate ownership, and a checked execution snapshot**",
-            "**For every selected final case, verify an explicit `execute` or `reuse` decision",
-            "**A selected required case that cannot execute and has no valid passed reuse evidence makes final `test_report.status: blocked`",
+            "**For every selected final case, verify an explicit `execute`",
+            "**A selected required case that cannot execute",
+            "makes final `test_report.status: blocked`",
         )),
         ("PRE", pre_path, pre, (
             "## PRE scoped execution and evidence",
@@ -482,7 +483,8 @@ def validate_tester_modularity() -> None:
         )),
         ("final", final_path, final, (
             "current final `test_execution_plan`",
-            "mapped executable check, valid reuse evidence, or an explicitly justified blocked result",
+            "mapped executable check",
+            "explicitly justified blocked result",
             "inactive conditional case is an exclusion",
             "final adopted scoped execution requires post-run input snapshot validation",
         )),

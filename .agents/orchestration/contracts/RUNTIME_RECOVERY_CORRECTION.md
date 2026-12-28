@@ -219,7 +219,7 @@ Host cancellation remains available if the state itself, workflow identity and u
 RUNTIME owns the declaration, dispatch, observation and aggregate rules for [ordered PRE units](./RUNTIME_CONTRACT.md#ordered-pre-units), which also apply to every unit here.
 
 - **Several units.** Run them one at a time in the approved order. After each accepted result select again: an earlier unit that became stale comes before a later one.
-- **Stale unit.** A later write to a unit's `inputs`, by a later unit or a remediation, makes its result stale and opens a new occurrence in the phase. Verified write history decides this for a unit without `inputs`. Staleness creates no debt and reverts no integrated test. The unit reruns on the new baseline and the new result becomes head. Only a user successor creates debt.
+- **Stale unit.** A unit becomes stale when its current `test_write_scope` plus `inputs` fingerprint differs from its sealed observation. This opens a new occurrence in the phase. Staleness creates no debt and reverts no integrated test. The unit reruns on the new baseline and the new result becomes head. Only a user successor creates debt.
 - **Failed unit.** `test_artifact_failure` returns to that unit with the same `work_id` and occurrence.
 - **Skipped unit.** An optional unit may be `skipped` by a recorded orchestrator decision. That is an effective result, not a pass, and the unit is never redispatched.
   - Under an unchanged declaration the skip survives later stages and a rewind to PRE, read from the retained PRE exit. Withdrawing its decision ends it.
@@ -288,7 +288,7 @@ For both routes first submit `ordinary-publish` with `execution.blocker` and its
 
 1. After the blocker is recorded persist the refusal.
 2. Put its exact pointer in the transition decision's `admission_refusal` and `evidence`.
-3. Under the OS state lock and CAS, publication recomputes state, history and its tail, intent, dispatch records, markers and workspace digest. Records are classified by contract and exact pointers, not by filename alone. Any mismatch or uncertainty keeps the boundary. Inspect the exact attempt, replace the same work or close it without delivery; use user-consented cancellation when no continuation is legal. Publication-lock files, guard metadata and unpublished arm artifacts are not observation or refusal inputs.
+3. Under the OS state lock and CAS, publication recomputes state, history and its tail, intent, dispatch records, markers and the digest of the approved files. Records are classified by contract and exact pointers, not by filename alone. Any mismatch or uncertainty keeps the boundary. Inspect the exact attempt, replace the same work or close it without delivery; use user-consented cancellation when no continuation is legal. Publication-lock files, guard metadata and unpublished arm artifacts are not observation or refusal inputs.
 
 A ceiling warning is not an admission refusal or a BLOCKED reason. Historical validation checks immutable hashes, the exact history index and no dispatch reuse, without replaying current Git. Writers that do not cooperate stay outside the CAS guarantee.
 

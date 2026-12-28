@@ -33,7 +33,6 @@ test_report:
     total: 0
     passed: 0
     executed: 0
-    reused: 0
     satisfied: 0
     failed: 0
     skipped: 0
@@ -41,9 +40,7 @@ test_report:
   case_results:
     - case_id: <stable plan case id>
       result: passed | failed | skipped | blocked
-      evidence_mode: executed | reused
-      origin_evidence_ref: <reference or null>
-      validity_rationale: <why this evidence is current>
+      evidence_mode: executed   # omit when the case could not run
       expected_result: <approved expectation>
       observed_result: <actual observation>
       evidence_refs: []
@@ -64,7 +61,6 @@ test_report:
     approved_cases: []
     selected_cases: []
     executed_cases: []
-    reused_cases: []
     satisfied_cases: []
     conditional_cases_triggered: []
     excluded_cases: []

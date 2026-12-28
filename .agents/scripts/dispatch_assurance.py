@@ -13,6 +13,7 @@ import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+from check_knowledge_targets import link_ancestor
 from validate_subagent_dispatch import STATES, validate as validate_legacy
 
 VERSION = 1
@@ -127,28 +128,44 @@ def evidence_file(root: Path, directory: Path, name: str, errors: list[str]) -> 
     return path
 
 
-def baseline(root: Path, ignored: set[str], errors: list[str]) -> dict[str, str]:
-    result = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=root, capture_output=True, check=False)
-    if result.returncode:
-        fail(errors, "baseline: Git tracked/nonignored inventory unavailable")
-        return {}
-    output: dict[str, str] = {}
-    for raw in result.stdout.split(b"\0"):
-        if not raw:
-            continue
-        relative = raw.decode("utf-8", "surrogateescape")
-        if relative in ignored:
+def baseline(root: Path, ignored: set[str], errors: list[str]) -> dict[str, dict[str, Any]]:
+    """Index and worktree identity of each tracked or nonignored path."""
+    output: dict[str, dict[str, Any]] = {}
+    for option in ("--stage", "--others"):
+        result = subprocess.run(["git", "ls-files", option, "--exclude-standard", "-z"], cwd=root, capture_output=True, check=False)
+        if result.returncode:
+            fail(errors, "baseline: Git tracked/nonignored inventory unavailable")
+            return {}
+        for raw in result.stdout.split(b"\0"):
+            if not raw:
+                continue
+            relative = raw.decode("utf-8", "surrogateescape")
+            index = []
+            if option == "--stage":
+                identity, relative = relative.split("\t", 1)
+                index = [identity]
+            else:
+                # Git lists untracked files behind a junction; only the link itself belongs to this checkout.
+                relative = link_ancestor(root, relative) or relative
+            if relative not in ignored:
+                output.setdefault(relative, {"index": []})["index"] += index
+    for relative, record in output.items():
+        record["worktree"] = None
+        link = link_ancestor(root, relative)
+        if link:
+            record["worktree"] = {"link": os.readlink(root / link)}
             continue
         try:
             entry = (root / relative).lstat()
         except FileNotFoundError:
             continue
-        if stat.S_ISLNK(entry.st_mode) or getattr(entry, "st_file_attributes", 0) & 0x400:
-            fail(errors, "baseline: symlink or reparse-point path is unsupported")
+        # A submodule directory is only its kind; never read inside it.
+        if stat.S_ISDIR(entry.st_mode) and any(identity.startswith("160000 ") for identity in record["index"]):
+            record["worktree"] = {"directory": True}
             continue
         file = target(root, relative, "baseline", errors)
         if file is not None:
-            output[relative] = digest(file.read_bytes())
+            record["worktree"] = {"sha256": digest(file.read_bytes()), "mode": stat.S_IMODE(entry.st_mode)}
     return output
 
 
@@ -300,7 +317,7 @@ def validate_payload(data: Any, root: Path, runtime: dict[str, Any], errors: lis
         decisions = payload.get("decisions")
         assigned_cases = dispatch.get("assignments", {}).get("case_ids") if isinstance(dispatch.get("assignments"), dict) else None
         valid_selected = isinstance(selected, list) and all(isinstance(case, str) for case in selected)
-        valid_decisions = valid_selected and isinstance(decisions, list) and all(isinstance(item, dict) and {"case_id", "mode"}.issubset(item) and isinstance(item.get("case_id"), str) and item["case_id"] in selected and isinstance(item.get("mode"), str) and item["mode"] in {"execute", "reuse"} for item in decisions) and {item["case_id"] for item in decisions} == set(selected) and len(decisions) == len(selected)
+        valid_decisions = valid_selected and isinstance(decisions, list) and all(isinstance(item, dict) and {"case_id", "mode"}.issubset(item) and isinstance(item.get("case_id"), str) and item["case_id"] in selected and item["mode"] == "execute" for item in decisions) and {item["case_id"] for item in decisions} == set(selected) and len(decisions) == len(selected)
         if payload.get("testing_source_state") != dispatch.get("testing_source_state") or not isinstance(handoff, dict) or set(handoff) != required or any(not isinstance(handoff[key], list) for key in required) or not handoff["approved_expectations"] or not isinstance(payload.get("changed_files"), list) or not isinstance(selected, list) or selected != assigned_cases or not selected or not valid_decisions or not isinstance(payload.get("permitted_artifact_actions"), list) or not isinstance(budget, dict) or type(budget.get("max_batches")) is not int or budget.get("max_batches") != 1 or not isinstance(budget.get("estimate_minutes"), (int, float)) or isinstance(budget.get("estimate_minutes"), bool) or not math.isfinite(budget.get("estimate_minutes", 0)) or budget.get("estimate_minutes", 0) <= 0:
             fail(errors, "role_payload: final tester shape required")
     else:
@@ -397,9 +414,10 @@ def handoff_ok(handoff: Any, bundle: dict[str, Any], root: Path, changed: list[s
         report = result.get("pre_test_report", {})
         if not isinstance(report, dict) or report.get("status") != "ready" or not isinstance(report.get("manifest"), dict) or not string(report.get("manifest_ref")) or report.get("blockers") != []: fail(errors, "handoff.result: invalid PRE result")
     else:
-        report = result.get("test_report", {}); cases = bundle["dispatch"]["assignments"].get("case_ids", [])
-        outcomes = {item["case_id"]: item for item in report.get("case_results", []) if isinstance(item, dict) and isinstance(item.get("case_id"), str)} if isinstance(report, dict) and isinstance(report.get("case_results"), list) else {}
-        if not isinstance(report, dict) or report.get("status") != "passed" or report.get("testing_source_state") != bundle["dispatch"].get("testing_source_state") or report.get("verification_plan_ref") != bundle["dispatch"]["artifacts"].get("verification_plan") or report.get("test_execution_plan_ref") != bundle["dispatch"]["artifacts"].get("test_execution_plan") or any(outcomes.get(case, {}).get("result") != "passed" or not isinstance(outcomes.get(case, {}).get("evidence_refs"), list) or not outcomes.get(case, {}).get("evidence_refs") for case in cases): fail(errors, "handoff.result: invalid final tester result")
+        report = result.get("test_report", {}); cases = set(bundle["dispatch"]["assignments"].get("case_ids", []))
+        rows = report.get("case_results") if isinstance(report, dict) else None
+        valid_rows = isinstance(rows, list) and all(isinstance(row, dict) and isinstance(row.get("case_id"), str) and row.get("result") == "passed" and row.get("evidence_mode") == "executed" and isinstance(row.get("evidence_refs"), list) and row["evidence_refs"] for row in rows) and len(rows) == len(cases) and {row["case_id"] for row in rows} == cases
+        if not valid_rows or report.get("status") != "passed" or report.get("testing_source_state") != bundle["dispatch"].get("testing_source_state") or report.get("verification_plan_ref") != bundle["dispatch"]["artifacts"].get("verification_plan") or report.get("test_execution_plan_ref") != bundle["dispatch"]["artifacts"].get("test_execution_plan"): fail(errors, "handoff.result: invalid final tester result")
 
 
 def main() -> int:
@@ -443,7 +461,7 @@ def main() -> int:
         for path, ref in normalized["references"].items():
             if ref["active"]: frozen[path] = digest((root / path).read_bytes())
         mutable_paths = [path for path, ref in normalized["references"].items() if ref["category"] == "work" and ref["active"] and path in normalized["allowed"]]
-        bundle = {"assurance_version": VERSION, "root": str(root), "dispatch_id": data["dispatch_id"], "dispatch": data["dispatch"], "agent": normalized["role"], "state": normalized["state"], "agent_config": data["agent_config"], "allowed_paths": normalized["allowed"], "mutable_paths": mutable_paths, "frozen": frozen, "baseline": current, "prompt_sha256": digest(prompt)}
+        bundle = {"assurance_version": VERSION, "root": str(root), "dispatch_id": data["dispatch_id"], "dispatch": data["dispatch"], "agent": normalized["role"], "state": normalized["state"], "agent_config": data["agent_config"], "allowed_paths": normalized["allowed"], "mutable_paths": mutable_paths, "frozen": frozen, "baseline": {path: current.get(path) for path in normalized["allowed"]}, "prompt_sha256": digest(prompt)}
         bundle["bundle_sha256"] = digest(canonical(bundle))
         bundle_path = evidence / "bundle.json"; prompt_path = evidence / "prompt.txt"
         if bundle_path.exists() and bundle_path.read_bytes() != canonical(bundle) + b"\n": fail(errors, "evidence collision: bundle.json")
@@ -465,7 +483,7 @@ def main() -> int:
             if not isinstance(args.bundle_sha256, str) or len(args.bundle_sha256) != 64 or args.bundle_sha256 != bundle.get("bundle_sha256"): fail(errors, "bundle_sha256: caller-held digest mismatch")
         else:
             binding = load_json(evidence / "binding.json", "binding", errors)
-            if not isinstance(binding, dict) or set(binding) != {"bundle_sha256", "prompt_sha256", "prompt_bytes_checked", "binding_sha256"} or binding.get("prompt_bytes_checked") is not True or not isinstance(args.binding_sha256, str) or len(args.binding_sha256) != 64 or binding.get("binding_sha256") != record_digest(binding, "binding_sha256") or args.binding_sha256 != binding.get("binding_sha256"): fail(errors, "binding_sha256: caller-held digest mismatch")
+            if not isinstance(binding, dict) or set(binding) != {"bundle_sha256", "prompt_sha256", "prompt_bytes_checked", "baseline", "binding_sha256"} or binding.get("prompt_bytes_checked") is not True or not isinstance(binding.get("baseline"), dict) or not isinstance(args.binding_sha256, str) or len(args.binding_sha256) != 64 or binding.get("binding_sha256") != record_digest(binding, "binding_sha256") or args.binding_sha256 != binding.get("binding_sha256"): fail(errors, "binding_sha256: caller-held digest mismatch")
             elif binding.get("bundle_sha256") != bundle.get("bundle_sha256"): fail(errors, "binding: bundle mismatch")
         if errors:
             print(json.dumps({"valid": False, "dispatch_authorized": False, "errors": errors, "diagnostics": diagnostics}, indent=2)); return 1
@@ -481,12 +499,13 @@ def main() -> int:
         if submitted is None or stored_prompt is None or submitted.read_bytes() != prompt or submitted.read_bytes() != stored_prompt.read_bytes(): fail(errors, "submitted-prompt: exact prompt bytes required")
         if bundle:
             protected(bundle, root, args.phase == "accept", errors)
-            if args.phase == "bind" and current != bundle.get("baseline"): fail(errors, "baseline drift before bind")
+            if args.phase == "bind" and {path: current.get(path) for path in bundle["allowed_paths"]} != bundle["baseline"]: fail(errors, "allowed path drift before bind")
         if args.phase == "bind" and not errors:
-            binding = {"bundle_sha256": bundle["bundle_sha256"], "prompt_sha256": bundle["prompt_sha256"], "prompt_bytes_checked": True}; binding["binding_sha256"] = digest(canonical(binding)); write_json(evidence / "binding.json", binding, errors)
-            payload = {"valid": not errors, "dispatch_authorized": False, "errors": errors, "diagnostics": diagnostics, **binding}
+            binding = {"bundle_sha256": bundle["bundle_sha256"], "prompt_sha256": bundle["prompt_sha256"], "prompt_bytes_checked": True, "baseline": current}; binding["binding_sha256"] = digest(canonical(binding)); write_json(evidence / "binding.json", binding, errors)
+            payload = {"valid": not errors, "dispatch_authorized": False, "errors": errors, "diagnostics": diagnostics, **{key: value for key, value in binding.items() if key != "baseline"}}
         elif args.phase == "accept":
-            changed = sorted(path for path in set(current) | set(bundle.get("baseline", {})) if current.get(path) != bundle.get("baseline", {}).get(path))
+            before = binding["baseline"]
+            changed = sorted(path for path in set(current) | set(before) if current.get(path) != before.get(path))
             if any(path not in bundle.get("allowed_paths", []) for path in changed): fail(errors, "postflight: actual delta outside exact allowed paths")
             handoff = load_json(evidence / "handoff.json", "handoff", errors); handoff_ok(handoff, bundle, root, changed, errors)
             if not errors:

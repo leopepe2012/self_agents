@@ -128,7 +128,7 @@ export function run(argv) {
     const captured = markAcceptedReview(root, ledger, runtime);
     // Refresh unknown advisor state only once at the accepted review boundary.
     collect(ledger, { refreshAdvisorState: true });
-    try { ledger.checkpoint.workspace_fingerprint = workspaceFingerprint(root); delete ledger.checkpoint.workspace_fingerprint_error; }
+    try { ledger.checkpoint.workspace_fingerprint = workspaceFingerprint(root, runtime); delete ledger.checkpoint.workspace_fingerprint_error; }
     catch (error) { ledger.checkpoint.workspace_fingerprint = null; ledger.checkpoint.workspace_fingerprint_error = error.message; }
 
     // A missing optional result-contract index is not a gap. A malformed

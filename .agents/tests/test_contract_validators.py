@@ -1127,26 +1127,6 @@ class ContractValidatorTests(unittest.TestCase):
             ".agents/orchestration/contracts/TESTING_CONTRACT.md: missing required file",
         )
 
-    def test_workflow_validator_rejects_missing_reuse_contract_declarations(self) -> None:
-        path = ".agents/orchestration/contracts/TESTING_CONTRACT.md"
-        cases = (("freshness_policy", "orchestrator missing reuse/freshness declaration"),)
-
-        for marker, diagnostic in cases:
-            with self.subTest(marker=marker):
-                root = self.make_fixture()
-                target = root / path
-                if marker == "freshness_policy":
-                    text = target.read_text(encoding="utf-8")
-                    self.assertIn(marker, text)
-                    target.write_text(text.replace(marker, ""), encoding="utf-8")
-                else:
-                    self.replace_once(target, marker, "")
-                self.assert_validator_fails(
-                    "validate_workflow_contracts.py",
-                    root,
-                    diagnostic,
-                )
-
     def test_workflow_validator_rejects_missing_mapping_and_handoff_declarations(self) -> None:
         cases = (
             (
@@ -1720,9 +1700,9 @@ class ContractValidatorTests(unittest.TestCase):
              "tester core missing mandatory guard"),
             (core, "**stable interfaces, separate ownership, and a checked execution snapshot**",
              "tester core missing mandatory guard"),
-            (core, "**For every selected final case, verify an explicit `execute` or `reuse` decision",
+            (core, "**For every selected final case, verify an explicit `execute`",
              "tester core missing mandatory guard"),
-            (core, "**A selected required case that cannot execute and has no valid passed reuse evidence makes final `test_report.status: blocked`",
+            (core, "**A selected required case that cannot execute",
              "tester core missing mandatory guard"),
             (pre, "`pre_classification: expected_red`",
              "tester PRE missing mandatory guard"),

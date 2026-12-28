@@ -112,7 +112,7 @@ Workspace-write. Model: sonnet.
 Creates approved test-only artifacts, builds the spec-first baseline in `PRE_IMPLEMENT_TESTING`, executes the approved verification plan in the final `TESTING` gate, and returns evidence without modifying production code.
 
 - Add or update test source, test scripts, fixtures, mocks/stubs/fakes, snapshots/golden files, and test-only harness configuration within approved verification scope.
-- Execute or validate valid reuse evidence for mandatory selected verification cases and broader planned suites.
+- Run every selected final case fresh; run broader suites only when the plan selects them.
 - Report result, probable cause on failure, commands, coverage, logs/exit codes, and detailed evidence.
 - Classify failures as `production_code`, `test_artifact`, `environment_or_tooling`, `verification_plan_gap`, or `unknown` for orchestrator routing.
 - Never modify production code or choose workflow transitions.

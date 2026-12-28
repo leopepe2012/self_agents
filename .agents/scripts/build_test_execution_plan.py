@@ -18,13 +18,13 @@ The builder decides only what those inputs decide:
 An unresolved case is never excluded. Profile values are copied as opaque
 strings; a case without exactly one bound profile gets a gap entry and no
 profile value. The draft always carries ``draft: true`` and is not
-dispatchable: the orchestrator still owns scope mode, confidence, reuse
-validity, expansion triggers, budget, tier, and every unresolved case, and the
-tester still resolves executable identifiers.
+dispatchable: the orchestrator still owns scope mode, confidence, expansion
+triggers, budget, tier, and every unresolved case, and the tester still
+resolves executable identifiers. Every selected case is marked ``execute``.
 
 The output has no clock input: identical inputs give byte-identical output.
 Globs use ``fnmatch.fnmatchcase`` on the POSIX path, so ``*`` also matches
-``/``. Snapshot collection skips ``.git`` directories.
+``/``.
 
 Exit codes: 0 draft produced (including drafts with unresolved cases or gaps);
 1 invalid content (projection without ``source`` or ``cases``, duplicate case
@@ -41,7 +41,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import sys
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -155,8 +154,7 @@ def load_profiles(path: Path) -> tuple[list[dict[str, Any]] | None, str | None]:
         if identifier in seen:
             raise BuilderError(1, f"--profiles: duplicate profile id {identifier}")
         seen.add(identifier)
-        normalized.append({"id": identifier, "runner": runner, "test_globs": globs,
-                           "snapshot_globs": strings(profile.get("snapshot_globs"))})
+        normalized.append({"id": identifier, "runner": runner, "test_globs": globs})
     return normalized, hashlib.sha256(data).hexdigest()
 
 
@@ -232,21 +230,9 @@ def classify(
     return "direct", "selection_policy missing or unrecognized; selected conservatively"
 
 
-def snapshot_files(
-    root: Path, source_path: str, changed_paths: list[str], snapshot_globs: list[str]
-) -> list[dict[str, str]]:
-    paths = {source_path}
-    for path in changed_paths:
-        if is_workspace_path(path) and (root / path).is_file() and (root / path).resolve().is_relative_to(root):
-            paths.add(path)
-    if snapshot_globs:
-        for directory, names, files in os.walk(root):
-            names[:] = sorted(name for name in names if name != ".git")
-            for name in files:
-                relative = (Path(directory) / name).relative_to(root).as_posix()
-                if any(fnmatchcase(relative, glob) for glob in snapshot_globs):
-                    paths.add(relative)
-    # Snapshot globs are not authority to follow links outside the workspace.
+def snapshot_files(root: Path, source_path: str, changed_paths: list[str]) -> list[dict[str, str]]:
+    # A linked path stays in the set so path_identity below refuses it.
+    paths = {source_path, *(path for path in changed_paths if is_workspace_path(path) and (root / path).is_file())}
     from check_knowledge_targets import CheckError,evidence_bytes
     from impact_handoff_normalization import path_identity
     try:
@@ -281,16 +267,11 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
         from knowledge_plan_trace import approved_verification_projection
         mandatory=approved_verification_projection(approved_raw,cases,mapping)
         declarations=approved_evidence_requirements(approved_raw)
-        reuse_policies=approved_evidence_requirements(approved_raw,reuse_policies=True)
         declared={case:requirement for (phase,case),requirement in declarations.items() if phase=="TESTING"}
         if not set(declared)<={case["id"] for case in cases}:
             raise BuilderError(1,"Approved evidence requirement is missing from verification projection")
         for case in cases:
             requirement=declared.get(case["id"])
-            if case["id"] in reuse_policies:
-                if case.get("freshness_policy","reuse_if_valid")!="reuse_if_valid":
-                    raise BuilderError(1,f"Case {case['id']}: projection contradicts approved freshness policy")
-                case["freshness_policy"]="reuse_if_valid"
             if requirement is not None:
                 if "evidence_requirement" in case and case["evidence_requirement"]!=requirement:
                     raise BuilderError(1,f"Case {case['id']}: projection changes approved evidence requirement")
@@ -334,7 +315,6 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
     excluded: list[dict[str, str]] = []
     unresolved: list[dict[str, str]] = []
     gaps: list[dict[str, str]] = []
-    snapshot_globs: list[str] = []
     for case in cases:
         bucket, reason = classify(case, frontier, completeness, has_gaps, triggers_evaluated)
         if case["id"] in mandatory and bucket in ("excluded","unresolved"):
@@ -348,15 +328,13 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
         selected[bucket].append(case["id"])
         decision: dict[str, Any] = {
             "case_id": case["id"],
-            "mode": None if case.get("freshness_policy") == "reuse_if_valid" else "execute",
+            "mode": "execute",
             "selection_source": (
                 "deterministic" if case.get("selection_policy") in ("always", "impact_based", "trigger_based")
                 else "fallback_conservative"
             ),
             "assessment_ref": None,
             "reason": reason,
-            "evidence_ref": None,
-            "validity_assessment": None,
         }
         if "evidence_requirement" in case:
             decision["evidence_requirement"]=case["evidence_requirement"]
@@ -366,23 +344,14 @@ def build(args: argparse.Namespace, root: Path) -> dict[str, Any]:
         else:
             decision["runner_profile"] = profile["id"]
             decision["runner"] = profile["runner"]
-            snapshot_globs.extend(profile["snapshot_globs"])
         decisions.append(decision)
 
-    snapshot=snapshot_files(root,source_path,frontier,snapshot_globs)
+    snapshot=snapshot_files(root,source_path,frontier)
     try:
         evidence_bytes(root,source_path,approved_sha256)
         if source:
             evidence_bytes(root,args.runtime_state,args.runtime_state_sha256)
-            identity=source.get("identity") or {}
-            if identity.get("mutation_delta"):
-                from check_knowledge_targets import capture_v2_baseline,canonical_digest,strict_v6_git_boundary
-                strict_v6_git_boundary(root,source.get("controls"))
-                report=identity["source_report"]
-                evidence_bytes(root,report["ref"],report["sha256"])
-                if canonical_digest(capture_v2_baseline(root,controls=source.get("controls"),frontier=source["baseline"]))!=identity["mutation_delta"]["post_workspace_digest"]:
-                    raise ImpactError("Source workspace drifted before draft publication")
-    except (CheckError,ImpactError,OSError,ValueError) as exc:
+    except (CheckError,OSError,ValueError) as exc:
         raise BuilderError(2,f"Draft source changed or is unsafe: {exc}") from exc
     return {
         "draft": True,
