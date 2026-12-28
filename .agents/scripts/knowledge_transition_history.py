@@ -315,7 +315,14 @@ def missing_knowledge_repair(root,state,records):
     key=("missing-knowledge",state["workflow_id"],i)
     if key not in memo:
         d,v=verify_retained_entry(root,state,i,records)
-        memo[key]=None if v.get("completion") is None else verify_missing_knowledge(root,state["workflow_id"],d,v)
+        if v.get("completion") is None:
+            # Only a proved findings or advisor route falls back to ordinary scope; `effective_work` shares this key.
+            route=(state["workflow_id"],history[i]["sequence"])
+            if route not in memo:
+                memo[route]=verify_route(root,state,i,records)
+            memo[key]=None
+        else:
+            memo[key]=verify_missing_knowledge(root,state["workflow_id"],d,v)
     paths=memo[key]
     if paths is not None:
         # The edge is immutable; the approval belongs to each boundary.
@@ -379,7 +386,7 @@ def repair_scope(root,state,records,scope,*,remediation_paths=None,boundary=None
         reject("Missing-knowledge repair requires an exact path list")
     from knowledge_operations import _writer_scope, remediation_scope
     from knowledge_plan_trace import is_knowledge_path, verify_dispatch
-    if remediation_paths is None and boundary is not None and sorted(scope)!=documents:
+    if remediation_paths is None and boundary is not None:
         remediation_paths=remediation_scope(root,state,boundary,historical=historical)
     debt=remediation_paths is not None
     # Derived even for a documents-only scope: damaged test evidence refuses every repair dispatch.

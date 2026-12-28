@@ -1791,7 +1791,7 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         root, workflow, state_ref = ctx["root"], ctx["workflow"], ctx["state_ref"]
         dispatch_value = json.loads((root / ctx["boundary"]["dispatch"]["ref"]).read_text(encoding="utf-8"))
         dispatch_id, changed_path = dispatch_value["dispatch_id"], ctx["changed_path"]
-        written = [changed_path] if delta else []
+        written = ctx.get("changed_paths", [changed_path]) if delta else []
         prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
         variant = dispatch_value.get("variant", "implementer.change")
         phase = ctx["boundary"]["state"]
@@ -2260,6 +2260,16 @@ class S6IntegratedDebtTests(unittest.TestCase):
         # the cancel itself, so the whole-workflow audit cannot isolate the missing arm.
         state, boundary, resolution, replay_boundary = self.boundary_replay(repair)
         self.assertEqual(boundary["allowed_paths"], [S6_INDEX])
+        # N2: the same committed arm under a settled boundary that claims every document.
+        from test_knowledge_candidate_integration import _claiming
+        forged, new, swaps = _claiming(repair["root"], state, resolution["boundary"], [S6_INDEX, S6_DOC])
+        with self.subTest(n2="historical stage"), self.assertRaisesRegex(
+                CheckError, "Missing-knowledge repair must write exactly"):
+            replay_boundary(forged, self.swapped(repair, resolution, swaps), core.pointer(
+                repair["root"], repair["workflow"], new, historical=True))
+        with self.subTest(n2="live context of the closed boundary"), self.assertRaisesRegex(
+                CheckError, "Missing-knowledge repair must write exactly"):
+            core.context(repair["root"], forged)
         replay_boundary(state, resolution)  # control: with its arm evidence the settled boundary replays
         with self.assertRaisesRegex(CheckError, "Missing-knowledge repair must write exactly"):
             replay_boundary({**state, "operation_head": preimage}, resolution)
@@ -2275,11 +2285,122 @@ class S6IntegratedDebtTests(unittest.TestCase):
                          and old["intent_digest"] == boundary["intent_digest"]), None)
         intent = core.pointer(root, ctx["workflow"], k["intent"], historical=True)
 
-        def replay_boundary(value, entry):
-            recovery.historical_stage(root, value, intent, boundary, entry, previous,
+        def replay_boundary(value, entry, recorded=boundary):
+            recovery.historical_stage(root, value, intent, recorded, entry, previous,
                                       prior_records=records[:-1])
 
         return state, boundary, resolution, replay_boundary
+
+    def swapped(self, ctx, resolution, swaps):
+        """The rewritten file of `resolution` among `swaps`."""
+        new, = [new for old, new in swaps
+                if json.loads((ctx["root"] / old["ref"]).read_bytes()) == resolution]
+        return core.pointer(ctx["root"], ctx["workflow"], new, historical=True)
+
+    def test_s6_n1_review_entry_without_its_completion_must_prove_its_route(self):
+        """N1: an accepted review without a completion pointer or advisor route is no ordinary findings entry."""
+        from knowledge_transition_history import missing_knowledge_repair
+        from test_runtime_state_publication import pointer_file
+        ctx = self.s6()
+        root, workflow, state = ctx["root"], ctx["workflow"], self.state(ctx)
+        k = state["execution"]["project_knowledge"]
+        records = core.closed(root, workflow, k)
+        history = state["history"]
+        edge = next(i for i in reversed(range(len(history)))
+                    if history[i]["from_state"] == "CODE_REVIEW" and history[i].get("ordinary_decision"))
+        position = sum(bool(h.get("ordinary_decision")) for h in history[:edge])
+        value = core.pointer(root, workflow, k["transition_provenance"][position])
+        self.assertIsNotNone(value["completion"])
+        prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
+        damaged = copy.deepcopy(state)
+        damaged["execution"]["project_knowledge"]["transition_provenance"][position] = pointer_file(
+            root, prefix + "s6-no-completion.json", {**value, "completion": None})
+
+        dispatch = core.pointer(root, workflow, ctx["boundary"]["dispatch"])
+        dispatch = pointer_file(root, prefix + "s6-n1-dispatch.json", {**dispatch, "dispatch_id": "s6-n1"})
+
+        def prepare(value, paths):
+            idle = copy.deepcopy(value)  # nothing held: ordinary scope rules would apply to the first arm
+            idle["execution"]["project_knowledge"]["outstanding_boundary"] = None
+            return core.prepare(root, idle, {"dispatch": dispatch, "allowed_paths": paths})
+
+        documents = [S6_INDEX, S6_DOC]
+        extension = ["src/refund/additional.py"]
+        with self.subTest(control="intact entry, also after a blocked review"):
+            self.assertEqual(missing_knowledge_repair(root, state, records), documents)
+            blocked = {**state, "history": [*history, {**history[-1], "from_state": "CODE_REVIEW",
+                                                       "event": "blocked", "to_state": "BLOCKED"}]}
+            self.assertEqual(missing_knowledge_repair(root, blocked, records), documents)
+            prepare(state, documents)
+            with self.assertRaisesRegex(CheckError, "Missing-knowledge repair must write exactly"):
+                prepare(state, extension)
+        refusal = "Route differs from the ordinary return it applies"
+        with self.subTest(n1="repair selector"), self.assertRaisesRegex(CheckError, refusal):
+            missing_knowledge_repair(root, damaged, records)
+        with self.subTest(n1="ordinary scope dispatch"), self.assertRaisesRegex(CheckError, refusal):
+            prepare(damaged, extension)
+
+    def test_s6_n2_narrow_debt_arm_refuses_a_boundary_claiming_every_document(self):
+        """N2: the recorded arm binds the index receipt only, at claim, resolution and live context."""
+        from knowledge_execution_units import current_projection, verify_boundary
+        from knowledge_operations import remediation_scope
+        from knowledge_transition_history import repair_scope
+        from test_knowledge_candidate_integration import _claiming
+        from test_runtime_state_publication import claim_payload_for_state
+        documents = [S6_INDEX, S6_DOC]
+        refusal = "Missing-knowledge repair must write exactly"
+        armed = self.arm_debt(self.debted())
+        root, workflow = armed["root"], armed["workflow"]
+        state = self.state(armed)
+        forged, new, _ = _claiming(root, state, state["execution"]["project_knowledge"]["outstanding_boundary"],
+                                   documents)
+        boundary = core.pointer(root, workflow, new)
+        k = forged["execution"]["project_knowledge"]
+        records = core.closed(root, workflow, k)
+        # control: the real lookup of the committed arm still answers with the index receipt alone
+        self.assertEqual(remediation_scope(root, forged, boundary), [S6_INDEX])
+        payload, _ = claim_payload_for_state(root, workflow, armed["state_ref"])
+        claim = core.pointer(root, workflow, payload["claim"])
+        from test_runtime_state_publication import pointer_file
+        claim = pointer_file(root, f".agents/orchestration/runtime/{workflow}-evidence/s6-n2-claim.json",
+                             {**claim, "boundary": new})
+        with self.subTest(n2="recorded-boundary lookup"), self.assertRaisesRegex(CheckError, refusal):
+            repair_scope(root, forged, records, documents, boundary=boundary)
+        with self.subTest(n2="claim"), self.assertRaisesRegex(CheckError, refusal):
+            core.claim_dispatch(root, forged, {"boundary": new, "claim": claim})
+        with self.subTest(n2="live context of the open boundary"), self.assertRaisesRegex(CheckError, refusal):
+            core.context(root, forged)
+
+        claimed = self.claim_armed(armed)
+        state = self.state(claimed)
+        forged, new, _ = _claiming(root, state, state["execution"]["project_knowledge"]["outstanding_boundary"],
+                                   documents)
+        k = forged["execution"]["project_knowledge"]
+        boundary = core.pointer(root, workflow, new)
+        # `resolve` verifies the claimed boundary with exactly this call.
+        with self.subTest(n2="resolution"), self.assertRaisesRegex(CheckError, refusal):
+            verify_boundary(root, forged, current_projection(root, forged),
+                            core.pointer(root, workflow, boundary["dispatch"]), boundary,
+                            core.closed(root, workflow, k), settling=True)
+
+    def test_s6_n2_full_scope_stays_valid_ordinary_and_as_a_debt_union(self):
+        """N2 controls: both documents, first as the ordinary repair, then as the union of one failed receipt."""
+        ctx = self.start_attempt(self.claim_armed(self.s6()))
+        core.context(ctx["root"], self.state(ctx))
+        doc = Path(ctx["workspace"]) / S6_DOC
+        doc.parent.mkdir(parents=True, exist_ok=True)
+        doc.write_text(f"# Refund fixture\n\nChange {ctx['workflow']}. [history](../../../.agents/plans/b07/)\n",
+                       encoding="utf-8", newline="\n")
+        ctx = self.finish_attempt(ctx, change=True, integrate=True, content=S6_INDEX_BYTES)
+        ctx["changed_paths"] = [S6_INDEX, S6_DOC]
+        self.finalize(ctx, "s6-fail", success=False)
+        receipt = self.receipt(ctx)["receipt_id"]
+        consent = self.decision(ctx, f"approve both documents of {receipt}")
+        request = self.arm_request(ctx, [S6_INDEX, S6_DOC], debt_refs=[receipt], consent=consent)
+        self.assertEqual(self.submit(ctx, "s6-remediation", "arm", request)["status"], "committed")
+        claimed = self.claim_armed({**ctx, "boundary": self.active_boundary(ctx)})
+        self.assertEqual(claimed["boundary"]["allowed_paths"], [S6_INDEX, S6_DOC])
+        core.context(claimed["root"], self.state(claimed))
 
     def test_s6_case_8_a_source_receipt_union_cannot_leave_the_repair(self):
         # No boundary is armed after `debted`; over an armed one, prepare keeps that arm's own debt binding.
@@ -2317,6 +2438,7 @@ class S6IntegratedDebtTests(unittest.TestCase):
                 self.assertEqual(index.read_bytes(), S6_INDEX_BYTES + b"\n")
                 error = self.refused(ctx, "drift", "finalize-return",
                                      self.return_request(ctx, success=success), recorded=True)
+                self.assertEqual(error.code, "registry_conflict")
                 self.assertIn("Registry bytes changed after preflight", str(error))
                 index.write_bytes(S6_INDEX_BYTES)
                 self.finalize(ctx, "s6-restored", success=success, delta=False)
@@ -2338,8 +2460,9 @@ class S6IntegratedDebtTests(unittest.TestCase):
             return {**resolution, "receipt": pointer_file(ctx["root"], prefix + name, value)}
 
         replay_boundary(state, repinned("s6-same-receipt.json", receipt))  # control: repinning alone passes
-        with self.assertRaisesRegex(CheckError, "Registry bytes changed after preflight"):
+        with self.assertRaisesRegex(CheckError, "Registry bytes changed after preflight") as drifted:
             replay_boundary(state, repinned("s6-drifted-receipt.json", {**receipt, "registry_digest": "0" * 64}))
+        self.assertEqual((drifted.exception.code, drifted.exception.path), ("registry_conflict", S6_INDEX))
 
     def test_s6_case_9_replacement_claim_keeps_the_narrow_scope_and_arm_binding(self):
         held = self.claim_armed(self.arm_debt(self.debted()))

@@ -92,6 +92,78 @@ def _repinned(state, swaps):
     return walk(copy.deepcopy(state))
 
 
+def _claiming(root, state, old, paths, *, wrote=()):
+    """`(state copy, boundary pointer, swaps)` in which the recorded boundary `old` claims `paths`.
+
+    The boundary, its claim, native lifecycle, attempt, receipt, resolution and operation lineage are
+    rewritten as new hash-valid files; nothing already pinned is edited, and a committed arm keeps its
+    `debt_refs`. `wrote` adds files to the actual changes of a closed boundary.
+    Unchanged `paths` keep the boundary digest, which names the native records, so pass a throwaway root.
+    """
+    from knowledge_lifecycle import lifecycle_ref
+    from knowledge_operations import _request_digest
+    from test_runtime_state_publication import pointer_file
+    workflow = state["workflow_id"]
+
+    def read(ref):
+        return json.loads((root / ref["ref"]).read_bytes())
+
+    def save(value):
+        name = "widened-" + sha256(canonical_bytes(value)) + ".json"
+        return pointer_file(root, f".agents/orchestration/runtime/{workflow}-evidence/{name}", value)
+
+    boundary = read(old)
+    new = save({**boundary, "allowed_paths": paths})
+    swaps = [(old, new)]
+    k = state["execution"]["project_knowledge"]
+    pin = k.get("attempts", {}).get(boundary["attempt_id"])
+    claims = [k.get("dispatch_claim"), read(pin).get("claim") if pin else None]
+    closing = [ref for ref in k["boundary_history"] if read(ref)["boundary"] == old]
+    claims += [read(ref).get("claim") for ref in closing]
+    for claim in claims:
+        if claim and read(claim)["boundary"] == old and all(claim != done for done, _ in swaps):
+            swaps.append((claim, save(_repinned(read(claim), swaps))))
+    for ref in closing:
+        # The native records live at paths named after the boundary digest, each citing the earlier ones.
+        chain = read(ref).get("native_lifecycle") or {}
+        for phase, name in (("admitted", "admission"), ("started", "started"), ("terminal", "terminal")):
+            if chain.get(name):
+                swaps.append((chain[name], pointer_file(root, lifecycle_ref(workflow, new, phase),
+                                                        _repinned(read(chain[name]), swaps))))
+        resolution = read(ref)
+        if wrote:
+            diagnostic = read(resolution["diagnostic"])
+            changed = sorted({*diagnostic["actual_changed_paths"], *wrote})
+            swaps.append((resolution["diagnostic"], save({**diagnostic, "actual_changed_paths": changed})))
+        # The receipt cites the boundary, claim and diagnostic, and `closed` compares it with the resolution.
+        if resolution.get("receipt"):
+            swaps.append((resolution["receipt"], save(_repinned(read(resolution["receipt"]), swaps))))
+        swaps.append((ref, save(_repinned(resolution, swaps))))
+    if pin:
+        swaps.append((pin, save(_repinned(read(pin), swaps))))
+    forged = _repinned(state, swaps)
+    records, head = [], state.get("operation_head")
+    while head is not None:
+        records.append(read(head))
+        head = records[-1]["previous"]
+    for record in reversed(records):
+        record = _repinned(record, swaps)
+        request = record["request"]
+        if request["action"] == "arm" and request["payload"].get("boundary") == new:
+            request["payload"]["allowed_paths"] = paths
+        record.update(previous=head, request_sha256=_request_digest(request))
+        # `corrections_pinned` compares the correction log with the newest postimage's.
+        if record.get("postimage"):
+            record["postimage"] = save({**_repinned(read(record["postimage"]), swaps), "operation_head": head})
+        if record.get("reservation"):
+            record["reservation"] = save({**_repinned(read(record["reservation"]), swaps),
+                                          "request": request, "previous": head})
+        head = save(record)
+    if records:
+        forged["operation_head"] = head
+    return forged, new, swaps
+
+
 def _user_decision(root, workflow, label):
     """Retain one user decision for a host cancel; each cancel consumes its own."""
     return _host_request(root, "put-evidence", {
@@ -2068,6 +2140,73 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_s6_b3_traced_missing_knowledge_authority_across_reentries(self):
         self.run_stages(lifecycle=True,active_v6=True,capture="greenfield",s6="b3",
                         planning_trace=True,trace_units=True,limits={"max_review_cycles":1,"testing_max_cycles":1})
+
+    def test_s6_n3_untraced_post_unit_repair_cannot_exempt_retained_code(self):
+        """N3: a repair boundary claiming retained unit code must refuse, never leave it out of the snapshot."""
+        from test_check_knowledge_targets import INDEX
+        source, expanded = "src/refund/new.py", "src/refund/additional.py"
+        repair = sorted([INDEX, ".agents/domain/shop/refund.md", expanded])
+        captured = {}
+
+        def open_capture(point, stage, root, extra=None):
+            if point != "armed":
+                return
+            if stage == "REMEDIATION" and sorted(extra["scope"]) == repair:
+                name = "open"
+            elif stage == "TESTING" and "open" in captured and "closed" not in captured:
+                name = "closed"
+            else:
+                return
+            captured[name] = Path(tempfile.mkdtemp(prefix=f"s6-n3-{name}-")).resolve()
+            self.addCleanup(remove_git_dir, captured[name])
+            shutil.copytree(root, captured[name], dirs_exist_ok=True)
+
+        self.run_stages(lifecycle=True, active_v6=True, capture="greenfield", s6="b2", remediation="production",
+                        expand_scope=True, remediation_units=True, open_capture=open_capture,
+                        limits={"max_review_cycles": 1, "testing_max_cycles": 1})
+        self.assertEqual(sorted(captured), ["closed", "open"])
+
+        @contextlib.contextmanager
+        def drifted(root, path):
+            original = (root / path).read_bytes()
+            (root / path).write_bytes(original + b"\n# drift\n")
+            try:
+                yield
+            finally:
+                (root / path).write_bytes(original)
+
+        for name, root in sorted(captured.items()):
+            state = json.loads((root / f".agents/orchestration/runtime/{WORKFLOW_ID}.json").read_bytes())
+            k = state["execution"]["project_knowledge"]
+            if name == "open":
+                old = k["outstanding_boundary"]
+            else:
+                closed_refs = [json.loads((root / ref["ref"]).read_bytes())["boundary"]
+                               for ref in k["boundary_history"]]
+                old = next(ref for ref in reversed(closed_refs)
+                           if json.loads((root / ref["ref"]).read_bytes())["allowed_paths"] == repair)
+            with self.subTest(control="documents plus disjoint extension code", boundary=name):
+                context(root, state)
+                with drifted(root, expanded):
+                    if name == "open":
+                        context(root, state)
+                with drifted(root, source), self.assertRaisesRegex(
+                        CheckError, "retained implementation snapshot is stale"):
+                    context(root, state)
+            with self.subTest(control="rewritten records agree", boundary=name):
+                # Same paths rewrite the native records in place, hence the copy.
+                copied = Path(tempfile.mkdtemp(prefix=f"s6-n3-{name}-control-")).resolve()
+                self.addCleanup(remove_git_dir, copied)
+                shutil.copytree(root, copied, dirs_exist_ok=True)
+                context(copied, _claiming(copied, state, old, repair)[0])
+            forged = _claiming(root, state, old, sorted([*repair, source]),
+                               wrote=[source] if name == "closed" else ())[0]
+            refusal = "Post-unit remediation cannot mutate retained implementation ownership"
+            with self.subTest(boundary=name, retained="changed"), drifted(root, source), \
+                    self.assertRaisesRegex(CheckError, refusal):
+                context(root, forged)
+            with self.subTest(boundary=name, retained="unchanged"), self.assertRaisesRegex(CheckError, refusal):
+                context(root, forged)
 
     def _host_testing_publication(self, root, state_ref, workflow, expected, request, edges):
         """A transition through the real host: one CAS, one history edge, and the recorded result reads back."""

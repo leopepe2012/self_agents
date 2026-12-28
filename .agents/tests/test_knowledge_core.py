@@ -1,4 +1,5 @@
 """B03 staged core guard fixtures; no installed runtime claims."""
+import contextlib
 import sys
 import unittest
 from pathlib import Path
@@ -115,6 +116,58 @@ class CoreBoundaryTests(unittest.TestCase):
                     patch.object(core, "logical_slot", return_value="other-work"):
                 with self.assertRaisesRegex(CheckError, "same work") as busy:
                     core.prepare(Path("."), state, {}, review=review)
+                self.assertEqual(busy.exception.code, "slot_busy")
+
+    def test_outstanding_same_slot_admits_only_the_exact_work(self):
+        """In the held slot `same_work` decides: another scope (arm) or cycle (review) stays busy."""
+        for key, role, review in (("outstanding_boundary", "implementer", False),
+                                  ("expected_review", "code_reviewer", True)):
+            k = {key: {"ref": "x"}, "intent": {"sha256": "a" * 64}}
+            intent = {"planned_paths": ["src/a.py", "src/b.py"], "approval_ref": "approved"}
+            current = "CODE_REVIEW" if review else "IMPLEMENTATION"
+            state = {"workflow_id": "w", "current_state": current, "history": [], "approval": {},
+                     "execution": {"review_cycle": 1, "project_knowledge": k}}
+            held = {"slot_id": "held-work", "state": current, "role": role, "intent_digest": "a" * 64,
+                    **({"contract": core.REVIEW, "cycle": 1} if review else
+                       {"contract": core.MUTATION, "allowed_paths": ["src/a.py"],
+                        "scope_digest": core.canonical_digest(intent["planned_paths"])})}
+            result = ({"ref": "result", "sha256": "b" * 64}, {"outcome": "passed"})
+            tested = [({"state": "TESTING", "slot_id": "tested", "dispatch_id": "d-1"},
+                       {"outcome": "accepted", "receipt": result[0]})] if review else []
+            with self.subTest(key=key), contextlib.ExitStack() as stack:
+                for replaced in (
+                        patch("knowledge_operations._pending_integration", return_value=None),
+                        patch("knowledge_operations.remediation_receipts", return_value=None),
+                        patch("knowledge_execution_units.current_projection", return_value=None),
+                        patch("knowledge_execution_units.dispatch_fields", return_value={}),
+                        patch("knowledge_execution_units.slot_arguments", return_value={}),
+                        patch("knowledge_execution_units.verify_handover_baseline"),
+                        patch("knowledge_execution_units.verify_unit_before_baseline"),
+                        patch.object(core.worktree, "require_parent_idle"),
+                        patch.object(core, "context", return_value=(k, intent, "w")),
+                        patch.object(core, "closed", return_value=tested),
+                        patch.object(core, "pointer", return_value=held),
+                        patch.object(core, "dispatch_identity",
+                                     return_value=({"dispatch_id": "d-2"}, role, "production")),
+                        patch.object(core, "logical_slot", return_value="held-work"),
+                        patch.object(core, "_admission_frontier", return_value={}),
+                        patch.object(core, "_live_authority", return_value={}),
+                        patch.object(core, "latest", return_value=result),
+                        patch.object(core, "reconcile", return_value={"snapshot_digest": "s"}),
+                        patch.object(core, "_require_role_scope"),
+                        patch.object(core, "trusted_controls", return_value=[]),
+                        patch.object(core, "strict_v6_git_boundary"),
+                        patch.object(core, "capture_v2_baseline", return_value={})):
+                    stack.enter_context(replaced)
+                request = {"dispatch": {"ref": "d"}, **({} if review else {"allowed_paths": ["src/a.py"]})}
+                self.assertEqual(core.prepare(Path("."), state, request, review=review)["boundary"]["slot_id"],
+                                 "held-work")
+                if review:
+                    state["execution"]["review_cycle"] = 2
+                else:
+                    request["allowed_paths"] = ["src/b.py"]
+                with self.assertRaisesRegex(CheckError, "exact work") as busy:
+                    core.prepare(Path("."), state, request, review=review)
                 self.assertEqual(busy.exception.code, "slot_busy")
 
     def test_history_cannot_drop_accepted_result(self):
