@@ -1295,6 +1295,13 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         return self.reconcile("result", "--dispatch-baseline", baseline,
                               "--dispatch-baseline-sha256", self.digest(baseline), *extra, code=code)
 
+    def pin_with_misc(self) -> None:
+        """Approve the tracked SRC_MISC too, so its index bits and presence are inside the judged scope."""
+        self.ws.declare(fence(self.body + "no_knowledge_rationale:\n  - capability: unmapped\n"
+                              "    code: no_capability\n    capture_class: mechanical\n"
+                              f"    paths: [{SRC_MISC}]\n    note: Mechanical.\n"))
+        self.pin(paths=self.paths + [SRC_MISC])
+
     def write_feature(self) -> None:
         self.ws.write(self.source, "new behavior\n")
         self.ws.write(INDEX, INDEX_HEAD + ROW_REFUND)
@@ -1358,10 +1365,6 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
                     targets.reconcile_intent(self.root, args, {"outcome": "passed", "findings": []},
                                              observe_policy_drift=False)
                 registry.assert_called_once()
-            self.ws.touch(SRC_MISC)
-            output = {"outcome": "passed", "findings": []}
-            targets.reconcile_intent(self.root, args, output, observe_policy_drift=False)
-            self.assertIn("actual_path_unapproved", self.codes(output))
             live_policy.assert_not_called()
         # Standalone inspection retains its real drift diagnostic.
         with patch.object(targets, "resolve_knowledge_policy",
@@ -1561,9 +1564,9 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         self.assertIn("revision_obligation_removed", self.codes(data))
 
     def test_strict_delta_mode_and_hidden_index(self) -> None:
-        self.pin()
+        self.pin_with_misc()
         if os.name != "nt":
-            target = self.root / SRC_MISC
+            target = self.root / SRC_A
             target.chmod(target.stat().st_mode | 0o111)
             self.assertIn("actual_path_unapproved", self.codes(self.result(code=1)))
             target.chmod(target.stat().st_mode & ~0o111)
@@ -1578,10 +1581,10 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         original = (self.root / SRC_MISC).read_bytes()
         self.ws.delete(SRC_MISC)
         self.baseline = self.ws.capture_v2("deleted")
-        self.pin()
-        self.assertEqual(self.reconcile("preflight")["outcome"], "ready")
+        self.pin_with_misc()
+        self.assertEqual(self.reconcile("preflight")["changed_paths"], [])
         (self.root / SRC_MISC).write_bytes(original)
-        self.assertIn("actual_path_unapproved", self.codes(self.reconcile("preflight", code=1)))
+        self.assertEqual(self.reconcile("preflight")["changed_paths"], [SRC_MISC])
 
     def test_revision_registry_transition_and_rollback(self) -> None:
         self.pin()
@@ -1649,7 +1652,8 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         self.ws.touch(SRC_MISC)
         data = self.bind(
             "--previous-intent", self.intent, "--previous-intent-sha256", self.intent_digest,
-            "--previous-result", prior, "--previous-result-sha256", digest, code=1)
+            "--previous-result", prior, "--previous-result-sha256", digest, code=1,
+            paths=self.paths + [SRC_A, SRC_MISC])
         finding = next(item for item in data["findings"] if item["code"] == "revision_unreconciled_delta")
         detail = finding["detail"]
         paths = sorted([SRC_A, SRC_MISC])
@@ -1695,12 +1699,11 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         result = self.reconcile("review")
         self.assertEqual(result["outcome"], "enabled_no_capture_required")
         self.assertFalse((self.root / INDEX).exists())
-        # An actual config mutation is also scope drift, never an opt-out.
+        # A live config mutation is reported as drift, never taken as an opt-out.
         self.ws.write(".agents/project-knowledge.json", '{"mode":"disabled"}')
-        data = self.reconcile("review", code=1)
+        data = self.reconcile("review")
         self.assertTrue(data["enabled"])
         self.assertTrue(data["policy_drift"])
-        self.assertIn("actual_path_unapproved", self.codes(data))
 
     def test_register_only_doc_is_pinned(self) -> None:
         self.ws.write(self.doc, "# Verified existing refund")

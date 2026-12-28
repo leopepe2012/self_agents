@@ -467,7 +467,8 @@ class CandidateIntegrationTests(unittest.TestCase):
     def exercise_disabled_intent(self, *, recovery=False,veto=False,registry_conflict=False,multi_unit=False,
                                  shared_handover=False,post_repair=None,independent_units=False,
                                  host_attempts=False, failure_scope=None, named_pre=False,
-                                 unit_specs=None, pre_probe=None, unit_probe=None, optional_unit=False):
+                                 unit_specs=None, pre_probe=None, unit_probe=None, optional_unit=False,
+                                 prepare_repo=None):
         if independent_units:
             self.assertTrue(multi_unit and not shared_handover and (not post_repair or failure_scope))
         for name in (("wf_feature_development",) if recovery or registry_conflict or multi_unit or named_pre else
@@ -523,6 +524,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                 shutil.copy2(REPO_ROOT / GATE, root / GATE)
                 subprocess.run(["git", "add", "-f", "--", plan], cwd=root, check=True, capture_output=True)
                 ws.commit("plan fixture")
+                binding_baseline = prepare_repo(ws, plan) if prepare_repo else None
                 ws.write(".agents/project-knowledge.json", '{"mode":"opt_in"}' if registry_conflict else '{"mode":"disabled"}')
                 status = {}
                 status_preview(root, argparse.Namespace(policy_snapshot=None), status)
@@ -600,9 +602,10 @@ class CandidateIntegrationTests(unittest.TestCase):
                 publish_transition(root, state_ref, before["sha256"],
                     {"candidate": save(folder+"ordinary-approval.json", approved_state)}, update=True)
                 state = json.loads((root / state_ref).read_text(encoding="utf-8"))
-                baseline = save(folder+"aggregate.json", capture_v2_baseline(root))
+                baseline = save(folder+"aggregate.json", binding_baseline or capture_v2_baseline(root))
                 req = {"plan_check": checked, "baseline": baseline}
-                intent = bind_checked(root, state, req)
+                intent = (self.admitted("bind with CLI baseline captured before P", lambda: bind_checked(root, state, req))
+                          if binding_baseline else bind_checked(root, state, req))
                 self.assertEqual(intent["outcome"], "not_enabled",intent)
                 req["intent"] = save(folder+"intent.json", intent["knowledge_intent"])
                 original = save(state_ref, state)
@@ -838,7 +841,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                 publish_advance("approved", "PRE_IMPLEMENT_TESTING")
                 pre_did="pre_implement_testing-1-1"
                 pre_boundaries=[]
-                def settle_pre(visit,*,success,scope=None,write=None,debt=None,consent=None,unit_id=None):
+                def settle_pre(visit,*,success,scope=None,write=None,debt=None,consent=None,unit_id=None,
+                               interfere=None):
                     nonlocal persisted,pre_did
                     paths = [verification] if scope is None else scope
                     written = paths if write is None else write
@@ -889,6 +893,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                         self.assertEqual(pre_armed["status"], "committed")
                     else:
                         pre_armed = publish_update(root, state_ref, save(state_ref, persisted)["sha256"], "arm", pre_request)
+                    if interfere:
+                        interfere("armed", pre_request)
                     pre_claim = save(pre_prefix+"claim.json", {"contract": CLAIM, "workflow_id": workflow,
                         "boundary": pre_request["boundary"], "dispatch_id": pre_did,
                         "intent_digest": req["intent"]["sha256"]})
@@ -1073,7 +1079,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         return {"dispatch":save(folder+did+"-dispatch.json",envelope),
                                 "allowed_paths":paths}
                     second_scope=[second_source]+([source] if shared_handover else [])+knowledge_paths
-                    def finalize_unit(uid,did,path,*,success=True,mutate=True):
+                    def finalize_unit(uid,did,path,*,success=True,mutate=True,interfere=None):
                         nonlocal persisted
                         racing=independent_units and uid=="TASK-001" and not did.endswith("-repair")
                         scope=second_scope if uid=="TASK-002" else [path]
@@ -1083,6 +1089,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                         r["preflight"]=save(folder+did+"-preflight.json",q["preflight"])
                         r["boundary"]=save(folder+did+"-boundary.json",
                             {**q["boundary"],"baseline":r["baseline"],"preflight":r["preflight"]})
+                        if interfere:
+                            interfere("prepared",r)
                         before=save(state_ref,persisted)
                         if racing:
                             from runtime_state_publication import StateConflictError
@@ -1136,6 +1144,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                                     publish_update(root,state_ref,armed["state_sha256"],"claim",
                                                    {"boundary":other["boundary"],"claim":wrong_claim})
                                 self.assertEqual((root/state_ref).read_bytes(),armed_bytes)
+                        if interfere:
+                            interfere("armed",r)
                         claim=save(folder+did+"-claim.json",{"contract":CLAIM,"workflow_id":workflow,
                             "boundary":r["boundary"],"dispatch_id":did,"intent_digest":req["intent"]["sha256"]})
                         if host_attempts:
@@ -1177,6 +1187,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                             else:
                                 ws.write(item,"fixture unit "+uid+" "+did+"\n")
                         if host_attempts:
+                            if interfere:
+                                interfere("writing",unit_attempt["workspace"])
                             host_finish(r["boundary"], unit_attempt)
                             persisted = json.loads((root/state_ref).read_text(encoding="utf-8"))
                         payload=build_result(root,workflow_id=workflow,dispatch_id=did,
@@ -1270,7 +1282,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         if advance:
                             publish_advance(test_event,"CODE_REVIEW" if success else "IMPLEMENTATION")
                         return q["boundary"]
-                    def settle_review(did,*,success=True,advance=True,blocked=False):
+                    def settle_review(did,*,success=True,advance=True,blocked=False,interfere=None):
                         nonlocal persisted
                         review_event="blocked" if blocked else ("review_accepted" if success else "findings_found")
                         envelope=build_dispatch(workflow_id=workflow,dispatch_id=did,current_state="CODE_REVIEW",
@@ -1283,6 +1295,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                         request["boundary"]=save(folder+did+"-boundary.json",
                             {**q["boundary"],"readiness":request["readiness"]})
                         armed=publish_update(root,state_ref,sha256((root/state_ref).read_bytes()),"review-arm",request)
+                        if interfere:
+                            interfere("armed",request)
                         claim=save(folder+did+"-claim.json",{"contract":CLAIM,"workflow_id":workflow,
                             "boundary":request["boundary"],"dispatch_id":did,"intent_digest":req["intent"]["sha256"]})
                         publish_update(root,state_ref,armed["state_sha256"],"claim",
@@ -1954,6 +1968,466 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertEqual(refused.returncode, 2, refused.stderr)
                     self.assertTrue((root / residue).exists())
 
+    # --- S4: freshness only over the approved scope (verification-plan A1, A2) ---
+
+    @staticmethod
+    def _s4_git(root, *args):
+        return subprocess.run(["git", "-c", "user.name=s4", "-c", "user.email=s4@example.invalid",
+                               "-c", "commit.gpgsign=false", *args], cwd=root, check=True,
+                              capture_output=True).stdout
+
+    def _s4_units(self, probe, **kwargs):
+        """Two independent units on host attempts; `probe` continues from IMPLEMENTATION."""
+        self.exercise_disabled_intent(multi_unit=True, independent_units=True, host_attempts=True,
+                                      unit_probe=probe, **kwargs)
+
+    def _s4_claim(self, p, request):
+        boundary = json.loads((p.root / request["boundary"]["ref"]).read_bytes())
+        claim = p.save(p.folder + "s4-probe-claim.json", {"contract": CLAIM, "workflow_id": p.workflow,
+            "boundary": request["boundary"], "dispatch_id": boundary["dispatch_id"], "intent_digest": p.intent})
+        return publish_update(p.root, p.state_ref, sha256((p.root / p.state_ref).read_bytes()), "claim",
+                              {"boundary": request["boundary"], "claim": claim})
+
+    def _s4_must_refuse(self, p, label, change, restore, call, admitted):
+        """`call` must refuse while `change` holds; a wrong admission is recorded and rolled back."""
+        state_path = p.root / p.state_ref
+        before = state_path.read_bytes()
+        change()
+        try:
+            try:
+                result = call()
+                refused = isinstance(result, dict) and bool(result.get("findings"))
+            except (CheckError, _knowledge_operations.OperationError):
+                refused = True
+            if refused:
+                self.assertEqual(state_path.read_bytes(), before, f"{label}: a refusal must not change state")
+            else:
+                admitted.append(label)
+        finally:
+            restore()
+            state_path.write_bytes(before)
+
+    def _s4_receipt_paths(self, p, boundary):
+        from knowledge_core import pointer
+        k = p.reload()["execution"]["project_knowledge"]
+        attempt = pointer(p.root, p.workflow, k["attempts"][boundary["attempt_id"]])
+        return pointer(p.root, p.workflow, attempt["receipt"])["paths"]
+
+    def _s4_full_chain_beside(self, noise, path):
+        """A1a-c: bind, host claim, integration, TESTING, review and completion beside `noise` on `path`."""
+        seen = {}
+        def observe(root):
+            target = root / path
+            return (self._s4_git(root, "ls-files", "--stage", "--", path),
+                    self._s4_git(root, "ls-tree", "HEAD", "--", path),
+                    target.read_bytes() if target.is_file() else None)
+        def prepare_repo(ws, plan):
+            noise(ws)
+            seen["before"] = observe(ws.root)
+            self.admitted("scope check beside outside noise", lambda: make_scope_check(
+                ws.root, WORKFLOW_ID, plan, "a" * 64, ["src/refund/new.py"], {"implementation_plan": plan}, [plan]))
+        def probe(p):
+            def chain():
+                p.finalize_unit("TASK-001", "s4-one-repair", p.source)
+                p.finalize_unit("TASK-002", "s4-two-repair", p.second_source)
+                p.publish_advance(p.event, "TESTING")
+                p.settle_tester("s4-test", success=True)
+                p.settle_review("s4-review")
+            self.admitted("full chain beside outside noise", chain)
+            self.assertEqual(p.reload()["status"], "completed")
+            self.assertEqual(observe(p.root), seen["before"], "outside index, tree and bytes must be untouched")
+        self._s4_units(probe, prepare_repo=prepare_repo)
+
+    def test_s4_a1a_full_chain_beside_a_staged_outside_file(self):
+        def noise(ws):
+            path = "docs/s4-staged.txt"
+            ws.write(path, "committed\n")
+            ws.commit("outside file")
+            ws.write(path, "staged\n")
+            self._s4_git(ws.root, "add", "--", path)
+            ws.write(path, "worktree\n")
+        self._s4_full_chain_beside(noise, "docs/s4-staged.txt")
+
+    def _s4_submodule(self, ws):
+        dependency = ws.outside / "dep"
+        dependency.mkdir()
+        self._s4_git(dependency, "init", "-q")
+        self._s4_git(dependency, "commit", "--allow-empty", "-qm", "dep")
+        self._s4_git(ws.root, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+                     str(dependency), "vendor/dep")
+        ws.commit("submodule")
+
+    def test_s4_a1b_full_chain_beside_a_committed_clean_submodule(self):
+        self._s4_full_chain_beside(self._s4_submodule, "vendor/dep")
+
+    def test_s4_a1c_full_chain_beside_an_index_only_gitlink(self):
+        def noise(ws):
+            head = self._s4_git(ws.root, "rev-parse", "HEAD").decode().strip()
+            self._s4_git(ws.root, "update-index", "--add", "--cacheinfo", f"160000,{head},vendor/other")
+        self._s4_full_chain_beside(noise, "vendor/other")
+
+    def test_s4_a1_cli_baseline_before_scope_binds_the_staged_plan(self):
+        def prepare_repo(ws, plan):
+            ws.write(plan, (ws.root / plan).read_text(encoding="utf-8") + "staged before CLI baseline\n")
+            self._s4_git(ws.root, "add", "-f", "--", plan)
+            ref = ws.capture_v2("s4-before-scope")
+            return json.loads((ws.root / ref).read_bytes())
+        def probe(p):
+            self.admitted("prepare and claim after bind with CLI baseline before P",
+                          lambda: p.finalize_unit("TASK-001", "s4-one-repair", p.source))
+        self._s4_units(probe, prepare_repo=prepare_repo)
+
+    def test_s4_a1_staged_plan_control_keeps_its_pinned_identity_at_claim(self):
+        plan_ref = ".agents/plans/b07/implementation.md"
+        def prepare_repo(ws, plan):
+            ws.write(plan, (ws.root / plan).read_text(encoding="utf-8") + "staged before planning\n")
+            self._s4_git(ws.root, "add", "-f", "--", plan)
+        def probe(p):
+            target = p.root / plan_ref
+            raw = target.read_bytes()
+            mode = stat.S_IMODE(target.stat().st_mode)
+            admitted = []
+            def interfere(point, value):
+                if point != "armed":
+                    return
+                self._s4_must_refuse(p, "plan bytes changed", lambda: target.write_bytes(raw + b"x\n"),
+                                     lambda: target.write_bytes(raw), lambda: self._s4_claim(p, value), admitted)
+                self._s4_must_refuse(p, "plan mode changed", lambda: os.chmod(target, stat.S_IREAD),
+                                     lambda: os.chmod(target, mode),
+                                     lambda: self._s4_claim(p, value), admitted)
+                self._s4_git(p.root, "commit", "--allow-empty", "-qm", "commit the pinned plan", "--", plan_ref)
+            self.admitted("claim after committing the pinned plan bytes and mode",
+                          lambda: p.finalize_unit("TASK-001", "s4-one-repair", p.source, interfere=interfere))
+            self.assertEqual(admitted, [])
+        self._s4_units(probe, prepare_repo=prepare_repo)
+
+    def test_s4_a1d_outside_drift_before_claim_keeps_the_dispatch_current(self):
+        for label, at, commit, success in (
+                ("edit between prepare and arm", "prepared", None, True),
+                ("outside commit between prepare and arm", "prepared", "outside", True),
+                ("edit between arm and claim, failed with empty delta", "armed", None, False),
+                ("outside commit between arm and claim", "armed", "outside", True),
+                ("empty HEAD move between arm and claim", "armed", "empty", True)):
+            with self.subTest(label):
+                def prepare_repo(ws, plan):
+                    with (ws.root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+                        handle.write("/s4-ignored.txt\n")
+                    ws.write("docs/s4-dirty.txt", "dirty before the workflow\n")
+                def probe(p, at=at, commit=commit, success=success):
+                    def interfere(point, value):
+                        if point != at:
+                            return
+                        if commit == "empty":
+                            self._s4_git(p.root, "commit", "--allow-empty", "-qm", "empty")
+                            return
+                        (p.root / "docs/s4-dirty.txt").write_text("changed by others\n", encoding="utf-8")
+                        (p.root / "s4-ignored.txt").write_text("ignored noise\n", encoding="utf-8")
+                        if commit:
+                            self._s4_git(p.root, "add", "--", "docs/s4-dirty.txt")
+                            self._s4_git(p.root, "commit", "-qm", "outside", "--", "docs/s4-dirty.txt")
+                    boundary = self.admitted("claim and resolve despite drift outside scope",
+                        lambda: p.finalize_unit("TASK-001", "s4-one-repair", p.source, success=success,
+                                                mutate=success, interfere=interfere))
+                    self.assertEqual(self._s4_receipt_paths(p, boundary), [p.source] if success else [])
+                self._s4_units(probe, prepare_repo=prepare_repo)
+
+    def test_s4_a1d_pre_tester_preseal_ignores_outside_drift(self):
+        first = "tests/test_refund.py"
+        def prepare_repo(ws, plan):
+            ws.write("docs/s4-dirty.txt", "dirty before the original baseline\n")
+        def probe(p):
+            def interfere(point, value):
+                p.ws.write("docs/s4-dirty.txt", "changed by others\n")
+            self.admitted("PRE claim, preseal and resolve despite drift outside scope",
+                          lambda: p.settle_pre(1, success=True, scope=[first], unit_id="U1", interfere=interfere))
+            self.assertEqual(self._s4_receipt_paths(p, p.boundaries[-1]), [first])
+        self._pre_probe_run([self._unit("U1", [first])], probe, host_attempts=True, prepare_repo=prepare_repo)
+
+    def test_s4_a1d_in_scope_drift_before_claim_is_still_refused(self):
+        def probe(p):
+            target = p.root / "tests/test_refund.py"
+            raw = target.read_bytes()
+            mode = stat.S_IMODE(target.stat().st_mode)
+            admitted, reached = [], []
+            def commit():
+                target.write_bytes(raw + b"committed\n")
+                self._s4_git(p.root, "add", "--", "tests/test_refund.py")
+                self._s4_git(p.root, "commit", "-qm", "in scope", "--", "tests/test_refund.py")
+            def uncommit():
+                self._s4_git(p.root, "reset", "-q", "HEAD~1")
+                target.write_bytes(raw)
+            def interfere(point, value):
+                if point != "armed":
+                    return
+                reached.append(True)
+                for label, change, restore in (
+                        ("clean commit in scope", commit, uncommit),
+                        ("mode in scope", lambda: os.chmod(target, stat.S_IREAD),
+                         lambda: os.chmod(target, mode)),
+                        ("lost file in scope", target.unlink,
+                         lambda: (target.write_bytes(raw), os.chmod(target, mode)))):
+                    self._s4_must_refuse(p, label, change, restore, lambda: self._s4_claim(p, value), admitted)
+            p.finalize_unit("TASK-001", "s4-one-repair", p.source, interfere=interfere)
+            self.assertEqual((reached, admitted), ([True], []))
+        self._s4_units(probe)
+
+    def test_s4_a1d_writer_violations_and_head_move_are_refused_before_integration(self):
+        tracked = "docs/s4-tracked.txt"
+        def commit_tracked(ws, plan):
+            ws.write(tracked, "tracked outside\n")
+            ws.commit("tracked outside file")
+        def submodule(ws, plan):
+            self._s4_submodule(ws)
+            self.admitted("scope check beside a committed submodule", lambda: make_scope_check(
+                ws.root, WORKFLOW_ID, plan, "a" * 64, ["src/refund/new.py"], {"implementation_plan": plan}, [plan]))
+        def move_gitlink(p, workspace):
+            inner = workspace / "vendor/dep"
+            inner.mkdir(parents=True, exist_ok=True)
+            self._s4_git(inner, "init", "-q")
+            self._s4_git(inner, "commit", "--allow-empty", "-qm", "moved")
+        for label, setup, violate in (
+                ("add outside", commit_tracked,
+                 lambda p, w: (w / "docs/s4-foreign.txt").write_text("x\n", encoding="utf-8")),
+                ("modify outside", commit_tracked,
+                 lambda p, w: (w / tracked).write_text("changed\n", encoding="utf-8")),
+                ("delete outside", commit_tracked, lambda p, w: (w / tracked).unlink()),
+                ("rename across the boundary", commit_tracked,
+                 lambda p, w: os.replace(w / tracked, w / p.source)),
+                ("gitlink move", submodule, move_gitlink),
+                ("target HEAD moved after provisioning", commit_tracked,
+                 lambda p, w: self._s4_git(p.root, "commit", "--allow-empty", "-qm", "moved HEAD"))):
+            with self.subTest(label):
+                def probe(p, violate=violate):
+                    reached = []
+                    def interfere(point, value):
+                        if point == "writing":
+                            violate(p, value)
+                            reached.append(True)
+                    try:
+                        p.finalize_unit("TASK-001", "s4-one-repair", p.source, interfere=interfere)
+                    except (CheckError, _knowledge_operations.OperationError, AssertionError) as refusal:
+                        self.assertTrue(reached, f"refused before the writer ran: {refusal}")
+                    else:
+                        self.fail("the writer's violation was integrated")
+                    self.assertFalse((p.root / p.source).exists(), "nothing may reach the target checkout")
+                self._s4_units(probe, prepare_repo=setup)
+
+    def _s4_ignored_input_noise(self, root):
+        first, added = root / "local-inputs/a.dat", root / "local-inputs/b.dat"
+        raw = first.read_bytes()
+        return (("ignored bytes", lambda: first.write_bytes(b"changed\n"), lambda: first.write_bytes(raw)),
+                ("ignored match added", lambda: added.write_bytes(b"new\n"), added.unlink),
+                ("ignored match removed", first.unlink, lambda: first.write_bytes(raw)))
+
+    def _s4_declared_inputs_run(self, enabled, on):
+        """One lifecycle whose PRE unit declares an ignored glob and the implementation source.
+
+        `on(point, p, request)` runs at "implementation_armed", "review_prepare", "review_armed" and "completing".
+        """
+        verification = "tests/test_refund.py"
+        unit = self._unit("U1", [verification], inputs=["local-inputs/*.dat", "src/refund/new.py"])
+        def ignored_input(root):
+            with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+                handle.write("\n/local-inputs/\n")
+            (root / "local-inputs").mkdir()
+            (root / "local-inputs/a.dat").write_bytes(b"declared\n")
+        if not enabled:
+            def pre(p):
+                p.settle_pre(1, success=True, scope=[verification], unit_id="U1")
+                p.publish_advance("baseline_ready", "IMPLEMENTATION")
+            def probe(p):
+                def armed(point):
+                    return lambda kind, value: on(point, p, value) if kind == "armed" else None
+                p.finalize_unit("TASK-001", "s4-one-repair", p.source, interfere=armed("implementation_armed"))
+                p.finalize_unit("TASK-002", "s4-two-repair", p.second_source)
+                p.publish_advance(p.event, "TESTING")
+                self.admitted("TESTING after a legal change to a declared input",
+                              lambda: p.settle_tester("s4-test", success=True))
+                envelope = build_dispatch(workflow_id=p.workflow, dispatch_id="s4-t5-review",
+                    current_state="CODE_REVIEW", agent="code_reviewer", variant="reviewer.review",
+                    allowed_events=["review_accepted", "findings_found", "blocked"],
+                    mutation_boundary={"ownership": "review_reports", "write_intent": "none",
+                                       "baseline_required": False})
+                envelope["agent_config"]["repository_root"] = str(p.root)
+                on("review_prepare", p, {"dispatch": p.save(p.folder + "s4-t5-dispatch.json", envelope)})
+                p.settle_review("s4-review", advance=False, interfere=armed("review_armed"))
+                on("completing", p, None)
+                p.publish_advance("review_accepted", "COMPLETED",
+                                  completion=p.save(p.folder + "s4-completion.json", complete(p.root, p.reload())))
+            self.exercise_disabled_intent(named_pre=True, unit_specs=[unit], pre_probe=pre, multi_unit=True,
+                                          independent_units=True, host_attempts=True, unit_probe=probe,
+                                          prepare_repo=lambda ws, plan: ignored_input(ws.root))
+            return
+        folder = f".agents/orchestration/runtime/{WORKFLOW_ID}-evidence/"
+        state_ref = f".agents/orchestration/runtime/{WORKFLOW_ID}.json"
+        def host(root):
+            def save(ref, value):
+                raw = canonical_bytes(value)
+                (root / ref).write_bytes(raw)
+                return {"ref": ref, "sha256": sha256(raw)}
+            return SimpleNamespace(root=root, workflow=WORKFLOW_ID, folder=folder, state_ref=state_ref, save=save,
+                                   reload=lambda: json.loads((root / state_ref).read_bytes()))
+        def capture(point, stage, root, extra=None):
+            if point == "pre_open" and stage == "PRE_IMPLEMENT_TESTING":
+                ignored_input(root)
+                path = root / folder / "pre-plan.json"
+                plan = json.loads(path.read_bytes())
+                plan["obligations"][0]["pre_obligation_id"] = unit["vector_ids"][0]
+                plan["pre_units"] = [unit]
+                path.write_bytes(canonical_bytes(plan))
+            elif point == "armed" and stage in ("IMPLEMENTATION", "CODE_REVIEW"):
+                p, request = host(root), {"boundary": extra["boundary"]}
+                p.intent = json.loads((root / extra["boundary"]["ref"]).read_bytes())["intent_digest"]
+                on("implementation_armed" if stage == "IMPLEMENTATION" else "review_armed", p, request)
+        self.admitted("enabled lifecycle with declared PRE inputs", lambda: self.run_stages(
+            lifecycle=True, active_v6=True, capture="greenfield", open_capture=capture,
+            freshness_hook=lambda point, root, request: on(point, host(root), request)))
+
+    def test_s4_a1g_ignored_declared_input_is_compared_at_every_claim_and_completion(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                admitted, reached = [], []
+                def on(point, p, request):
+                    if point == "review_prepare":
+                        return
+                    reached.append(point)
+                    call = ((lambda: complete(p.root, p.reload())) if point == "completing"
+                            else (lambda: self._s4_claim(p, request)))
+                    for name, change, restore in self._s4_ignored_input_noise(p.root):
+                        self._s4_must_refuse(p, f"{point}: {name}", change, restore, call, admitted)
+                self._s4_declared_inputs_run(enabled, on)
+                self.assertEqual((reached, admitted),
+                                 (["implementation_armed", "review_armed", "completing"], []))
+
+    def test_s4_a1_t5_review_prepare_requires_the_tested_snapshot(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                reached = []
+                def on(point, p, request):
+                    if point != "review_prepare":
+                        return
+                    reached.append(point)
+                    state_path = p.root / p.state_ref
+                    def review_prepare():
+                        before = state_path.read_bytes()
+                        try:
+                            return prepare(p.root, p.reload(), request, review=True)
+                        finally:
+                            self.assertEqual(state_path.read_bytes(), before, "review prepare wrote state")
+                    source = p.root / "src/refund/new.py"
+                    raw = source.read_bytes()
+                    admitted = []
+                    for name, change, restore in (
+                            ("source edited, same changed set", lambda: source.write_bytes(raw + b"late\n"),
+                             lambda: source.write_bytes(raw)), *self._s4_ignored_input_noise(p.root)):
+                        self._s4_must_refuse(p, name, change, restore, review_prepare, admitted)
+                    with self.subTest("changed snapshot"):
+                        self.assertEqual(admitted, [], "review prepare admitted a snapshot TESTING never accepted")
+                    # Contained so a refused control cannot abort the driver and add cascade failures.
+                    with self.subTest("restored snapshot"):
+                        self.admitted("review prepare on the restored snapshot", review_prepare)
+                    outside = p.root / "docs/s4-outside.txt"
+                    outside.parent.mkdir(exist_ok=True)
+                    outside.write_text("outside\n", encoding="utf-8")
+                    with self.subTest("outside edit"):
+                        try:
+                            self.admitted("review prepare beside an outside edit", review_prepare)
+                        finally:
+                            outside.unlink()
+                self._s4_declared_inputs_run(enabled, on)
+                self.assertEqual(reached, ["review_prepare"])
+
+    def test_s4_a1g_not_enabled_preflight_carries_a_snapshot_digest(self):
+        from test_runtime_state_publication import armed_operations_fixture, claim_payload_for_state
+        root, workflow, state_ref = armed_operations_fixture(self, "armed_implementation")
+        payload, boundary = claim_payload_for_state(root, workflow, state_ref)
+        target = root / "src/refund/new.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        before = (root / state_ref).read_bytes()
+        original = target.read_bytes() if target.exists() else None
+        target.write_bytes(b"changed inside P before claim\n")
+        with self.assertRaises((CheckError, _knowledge_operations.OperationError)):
+            _submit_request(root, workflow, sha256(before), f"{workflow}:s4-claim", "claim", payload)
+        target.write_bytes(original) if original is not None else target.unlink()
+        preflight = json.loads((root / boundary["preflight"]["ref"]).read_bytes())
+        self.assertRegex(preflight.get("snapshot_digest") or "", r"^[0-9a-f]{64}$", sorted(preflight))
+
+    def test_s4_a1g_ignored_noise_without_declared_inputs_keeps_claim_current(self):
+        from test_runtime_state_publication import armed_operations_fixture, claim_payload_for_state
+        root, workflow, state_ref = armed_operations_fixture(self, "armed_implementation")
+        payload, boundary = claim_payload_for_state(root, workflow, state_ref)
+        with (root / ".git/info/exclude").open("a", encoding="utf-8") as handle:
+            handle.write("/s4-undeclared-input/\n")
+        (root / "s4-undeclared-input").mkdir()
+        (root / "s4-undeclared-input/a.dat").write_bytes(b"unrelated ignored input\n")
+        self.admitted("host claim beside undeclared ignored input", lambda: _submit_request(
+            root, workflow, sha256((root / state_ref).read_bytes()), f"{workflow}:s4-ignored-claim",
+            "claim", payload))
+
+    def test_s4_a1g_enabled_preflights_carry_a_snapshot_digest(self):
+        digests = []
+        def capture(point, stage, root, extra=None):
+            if point == "armed" and stage != "CODE_REVIEW" and extra["role"] != "code_reviewer":
+                boundary = json.loads((root / extra["boundary"]["ref"]).read_bytes())
+                preflight = json.loads((root / boundary["preflight"]["ref"]).read_bytes())
+                digests.append((stage, preflight.get("snapshot_digest")))
+        self.run_stages(lifecycle=True, active_v6=True, capture="greenfield", open_capture=capture)
+        self.assertIn("IMPLEMENTATION", [stage for stage, _ in digests])
+        self.assertEqual([stage for stage, digest in digests if not digest], [], digests)
+
+    def test_s4_a1g_enabled_missing_doc_remediates_despite_outside_noise(self):
+        noisy = []
+        def capture(point, stage, root, extra=None):
+            if point == "pre_open" and stage == "TESTING" and not noisy:
+                (root / "docs").mkdir(exist_ok=True)
+                (root / "docs/s4-noise.txt").write_text("outside approval\n", encoding="utf-8")
+                noisy.append(True)
+        self.admitted("missing-doc remediation beside outside noise", lambda: self.run_stages(
+            lifecycle=True, active_v6=True, capture="greenfield", s6="b1", open_capture=capture,
+            limits={"max_review_cycles": 1, "testing_max_cycles": 1}))
+        self.assertTrue(noisy)
+
+    def _s4_two_units(self, probe, *, first_inputs=None, second_inputs=None):
+        first, other = "tests/test_refund.py", "tests/test_second.py"
+        self._pre_probe_run([self._unit("U1", [first], inputs=first_inputs),
+                             self._unit("U2", [other], inputs=second_inputs)],
+                            lambda p: probe(p, first, other), host_attempts=True)
+
+    def test_s4_a2b_units_writing_their_own_files_do_not_stale_each_other(self):
+        def probe(p, first, second):
+            p.settle_pre(1, success=True, scope=[first], unit_id="U1")
+            p.settle_pre(2, success=True, scope=[second], unit_id="U2")
+            self.admitted("aggregate and baseline_ready without reopening U1",
+                          lambda: p.publish_advance("baseline_ready", "IMPLEMENTATION"))
+            self.assertEqual(len(p.boundaries), 2)
+        self._s4_two_units(probe)
+
+    def test_s4_a2d_declared_input_integrated_by_another_unit_reopens_only_that_unit(self):
+        def probe(p, first, second):
+            p.settle_pre(1, success=True, scope=[first], unit_id="U1")
+            p.settle_pre(2, success=True, scope=[second], unit_id="U2")
+            self.admitted("only U1 reopens", lambda: p.settle_pre(3, success=True, scope=[first], unit_id="U1"))
+            self.assertEqual(p.boundaries[-1]["pre_unit"]["occurrence"], 2)
+            self.admitted("U2 stayed fresh", lambda: p.publish_advance("baseline_ready", "IMPLEMENTATION"))
+        self._s4_two_units(probe, first_inputs=["tests/test_second.py"], second_inputs=["tests/test_second.py"])
+
+    def test_s4_a2d_read_only_input_is_not_writable(self):
+        def probe(p, first, second):
+            request = self._scope_request(p, [first, second])
+            with self.assertRaisesRegex(CheckError, "Named PRE dispatch scope"):
+                prepare(p.root, p.reload(), request)
+        self._s4_two_units(probe, first_inputs=["tests/test_second.py"])
+
+    def test_s4_a2e_restoring_the_other_units_file_does_not_reopen_the_first(self):
+        def probe(p, first, second):
+            p.settle_pre(1, success=True, scope=[first], unit_id="U1")
+            self.assertFalse((p.root / second).exists())
+            p.settle_pre(2, success=True, scope=[second], unit_id="U2")
+            (p.root / second).unlink()
+            opened = p.stage_tool("open", "--case-id", "VP-001", "--requirement-id", "REQ-001")
+            self.assertEqual([opened["pre_unit"]["unit_id"], opened["pre_unit"]["occurrence_id"][-1]], ["U2", 2])
+        self._s4_two_units(probe)
+
     def historical_stage_fixture(self):
         """Retained PRE history that passes every upstream historical_stage check.
 
@@ -2333,11 +2807,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertEqual(knowledge(), before, label)
                     return denied.exception
                 old_claim, old = claim_payload_for_state(root, workflow, state_ref)
-                if not review:
-                    # Baseline drift that stays inside the approved scope: only HEAD moves.
-                    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
-                                    "user.email=fixture@example.invalid", "commit", "--allow-empty",
-                                    "-qm", "s3 baseline drift"], check=True)
                 dispatch = json.loads((root / old["dispatch"]["ref"]).read_bytes())
                 dispatch["dispatch_id"] = old["dispatch_id"] + "-rearm"
                 request = {"dispatch": save("rearm-dispatch.json", dispatch)}
@@ -2605,7 +3074,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                    preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
                    resume=False, revision=False, expand_scope=False,active_v6=False,supplied_plan=False,capture=None,reject_review=False,reject_mutation=False,shared_workspace=None,incident_close=False,blocker_preflight=False,foreign_scope=False,
                    full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,closure_unindexed=False,captured_units=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False,remediation_units=False,verification_reapproval=False,capture_post_revision=False,capture_pre_revision=False,publisher_s2=None,
-                   s6=None,limits=None,host_attempt=None):
+                   s6=None,limits=None,host_attempt=None,freshness_hook=None):
         # s6 ("b1"|"b2"|"b3"): captured greenfield. Only source is written before the
         # first accepted review; `core-complete` then opens findings_found -> REMEDIATION for doc/index.
         if s6:
@@ -4018,6 +4487,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                         self.assertEqual((root/state_ref).read_bytes(),state_bytes)
                     if directive.get("wide"):
                         s6_failed_repair(request, directive)
+                    if freshness_hook is not None and review:
+                        freshness_hook("review_prepare", root, request)
                     proposal = prepare(root, persisted, request, review=review)
                     # Charged attempts are cumulative per approved work across entries (plan :22,:24): every earlier
                     # visit charged all of its attempts. The resume branch already supplies its cumulative ordinal.
@@ -5334,6 +5805,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                             s6_row(test_stage)
                         s6_row(review_stage)
                     elif review:
+                        if freshness_hook is not None:
+                            freshness_hook("completing", root, None)
                         completion=save(folder+"completion.json",complete(root,persisted))
                         if host_review:
                             report_path=root/persisted["artifacts"]["review_report"]
@@ -5843,7 +6316,9 @@ class CandidateIntegrationTests(unittest.TestCase):
             p.publish_advance("baseline_ready", "IMPLEMENTATION")
             persisted = self._finish_cancelled(p, "named-lifecycle")
             probe_exit(p, persisted, decision)
-        self._pre_probe_run([self._unit("U1", [first]), self._unit("U2", [second], inputs=["docs/pre-input.md"]),
+        # U1 declares U2's file as an input, so U2's delivery is what makes U1 stale.
+        self._pre_probe_run([self._unit("U1", [first], inputs=[second]),
+                             self._unit("U2", [second], inputs=["docs/pre-input.md"]),
                              self._unit("U3", [third], required=False)], probe)
 
     def test_pre_o_012_exit_declaration_is_the_closing_boundary_one(self):
@@ -6685,7 +7160,9 @@ class CandidateIntegrationTests(unittest.TestCase):
 
     def test_final_quarantined_skip_decision_reopens_pre_after_testing_opened(self):
         first, second = "tests/test_refund.py", "tests/test_second.py"
-        units = [self._unit("U1", [first]), self._unit("U2", [second], required=False)]
+        # U1 declares the production file the implementation writes, so only U1 goes stale.
+        units = [self._unit("U1", [first], inputs=["src/refund/new.py"]),
+                 self._unit("U2", [second], required=False)]
         for again in (False, True):
             skip = {}
             def before_exit(p):
@@ -6712,14 +7189,14 @@ class CandidateIntegrationTests(unittest.TestCase):
                 self.assertEqual(result["rewind_to"], "PRE_IMPLEMENT_TESTING")
                 self.assertEqual([item["pointer"] for item in
                                   p.reload()["execution"]["project_knowledge"]["quarantine"]], [skip["ref"]])
-                # The implementation changed the workspace, so the required unit runs again first.
+                # The implementation changed U1's declared input, so the required unit runs again first.
                 p.settle_pre(2, success=True, scope=[first], write=[], unit_id="U1")
                 if again:
                     decision = _user_decision(p.root, p.workflow, "skip-u2-again")
                     p.stage_tool("skip-unit", "--unit-id", "U2", "--decision-ref", json.dumps(decision))
                     p.reload()
                 else:
-                    # Writing nothing keeps U1 fresh: its inputs are the whole workspace.
+                    # Writing nothing leaves U1's input and file unchanged, so only U2 is left to run.
                     p.settle_pre(3, success=True, scope=[second], write=[], unit_id="U2")
                     latest = p.reload()["execution"]["project_knowledge"]["boundary_history"][-1]
                     boundary = json.loads((p.root / latest["ref"]).read_bytes())["boundary"]

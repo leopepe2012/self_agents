@@ -193,6 +193,24 @@ class SnapshotIntegrationTests(unittest.TestCase):
         return {"role": role, "allowed_paths": list(allowed),
                 "path_kinds": dict(kinds or {"src/x.py": "production"})}
 
+    def staged_outside(self, root):
+        """Stage an out-of-scope file that differs from its worktree bytes; the check asserts both survive a commit."""
+        path = "docs/staged.txt"
+        self.write(root, path, b"staged\n")
+        self.git(root, "add", path)
+        self.write(root, path, b"worktree\n")
+
+        def state():
+            return self.git(root, "ls-files", "--stage", "--", path), (root / path).read_bytes()
+
+        before = state()
+
+        def unchanged(oid):
+            self.assertEqual(state(), before)
+            self.assertEqual(self.git(root, "ls-tree", oid, "--", path), "", "staged noise must not be committed")
+
+        return unchanged
+
     def prepared(self, module, attempt_id="attempt-1"):
         root, target_ref, base_oid = self.repository()
         workspace = module.provision(root, attempt_id, target_ref, base_oid)["workspace"]
@@ -295,6 +313,7 @@ class SnapshotIntegrationTests(unittest.TestCase):
         self.git(root, "commit", "-qm", "config")
         base_oid = self.git(root, "rev-parse", "HEAD")
         self.write(root, ".omp/config.yml", b"dirty local config\n")
+        unchanged = self.staged_outside(root)
         workspace = module.provision(root, "attempt-unrelated-dirt", target_ref, base_oid,
                                      allowed_paths=["src/x.py"])["workspace"]
         workspace_path = Path(workspace["path"])
@@ -303,6 +322,7 @@ class SnapshotIntegrationTests(unittest.TestCase):
         self.assertEqual(integrated["disposition"], "integrated")
         self.assertEqual((root / "src/x.py").read_bytes(), b"v1\n")
         self.assertEqual((root / ".omp/config.yml").read_bytes(), b"dirty local config\n")
+        unchanged(integrated["oid"])
 
     def test_p1_v009_approved_plan_publication_provisions_and_rejects_changed_bytes(self):
         module = self.require_snapshot_module()
@@ -322,9 +342,11 @@ class SnapshotIntegrationTests(unittest.TestCase):
         self.assertEqual(changed.exception.code, "plan_artifact_changed")
         self.assertEqual(self.git(root, "rev-parse", target_ref), base_oid)
         self.write(root, plan_path, approved_bytes)
+        unchanged = self.staged_outside(root)
         published = module.publish_plan(root, target_ref, base_oid, approved)
         self.assertEqual(published["disposition"], "published")
         self.assertNotEqual(published["oid"], base_oid)
+        unchanged(published["oid"])
         self.assertEqual(self.git(root, "rev-parse", target_ref), published["oid"])
         self.assertEqual((root / ".omp/config.yml").read_bytes(), b"dirty local config\n")
         self.assertEqual((root / plan_path).read_bytes(), approved_bytes)
@@ -337,6 +359,7 @@ class SnapshotIntegrationTests(unittest.TestCase):
         snapshot = self.frozen(module, root, workspace, workspace_path)
         self.assertEqual(module.integrate(root, snapshot, self.scope(), "implementer",
                                           published["oid"])["disposition"], "integrated")
+        unchanged(self.git(root, "rev-parse", target_ref))
         self.assertEqual((root / plan_path).read_bytes(), approved_bytes)
         self.assertEqual((root / ".omp/config.yml").read_bytes(), b"dirty local config\n")
         self.assertEqual((root / "src/x.py").read_bytes(), b"v1\n")
@@ -536,6 +559,7 @@ class SnapshotIntegrationTests(unittest.TestCase):
             pass
 
         root, target_ref, base_oid, workspace, workspace_path = self.prepared(module, "attempt-lost")
+        unchanged = self.staged_outside(root)
         snapshot = self.frozen(module, root, workspace, workspace_path)
         approved = self.scope()
         seen = []
@@ -556,6 +580,7 @@ class SnapshotIntegrationTests(unittest.TestCase):
         self.assertEqual(reconciled["target_oid"], snapshot["oid"])
         self.assertEqual((root / "src/x.py").read_bytes(), b"v1\n")
         self.assertEqual(self.git(root, "rev-list", "--count", target_ref), "2")
+        unchanged(reconciled["oid"])
 
         conflict_root, conflict_ref, conflict_base, conflict_workspace, conflict_path = self.prepared(
             module, "attempt-lost-conflict")

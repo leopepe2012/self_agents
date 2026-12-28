@@ -526,12 +526,14 @@ class ScopeEvidenceTests(unittest.TestCase):
         """VP-003/VP-018: control index drift invents no downstream delta."""
         baseline_ref = self.folder + "kgf-baseline.json"
         self.save(baseline_ref, capture_v2_baseline(self.root))
+        controls = self.check()["controls"]
         self.ws.write(self.plan, "# index-only replacement\n")
         self.git("add", "--", self.plan)
         self.ws.write(self.plan, "# initial\n")
-        self.assertEqual(changed_paths_v2(self.root, baseline_ref), set())
+        self.assertEqual(changed_paths_v2(self.root, baseline_ref, controls=controls), set())
         self.ws.write(self.plan, "# real unauthorized change\n")
-        self.assertIn(self.plan, changed_paths_v2(self.root, baseline_ref))
+        with self.assertRaises(CheckError):
+            changed_paths_v2(self.root, baseline_ref, controls=controls)
 
     def test_staged_only_and_unborn_repository_block(self):
         self.ws.write(self.plan, "# staged change\n")
@@ -552,6 +554,106 @@ class ScopeEvidenceTests(unittest.TestCase):
             subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
             with self.assertRaises(CheckError):
                 capture_v2_baseline(root)
+
+    def _s4_outside_noise_is_ignored(self, path, add_noise):
+        """Scope check and delta stay as they were: noise outside the approved paths is never a delivery."""
+        self.kgf_accept("control scope", self.check)
+        add_noise()
+        def index():
+            return subprocess.run(["git", "ls-files", "--stage", "--", path], cwd=self.root,
+                                  check=True, capture_output=True).stdout
+        def content():
+            target = self.root / path
+            return target.read_bytes() if target.is_file() else None
+        before = index(), content()
+        checked = self.kgf_accept("scope beside outside noise", self.check)
+        self.kgf_accept("control verification", verify_scope_controls, self.root, checked)
+        ref = self.folder + "s4-baseline.json"
+        self.save(ref, self.kgf_accept("baseline capture", capture_v2_baseline, self.root))
+        self.ws.write(self.source, "delivery\n")
+        self.assertEqual(self.kgf_accept("delta", changed_paths_v2, self.root, ref), {self.source})
+        self.assertEqual((index(), content()), before)
+
+    def test_s4_a1a_staged_file_outside_scope_does_not_block(self):
+        path = "docs/s4-staged.txt"
+        def noise():
+            self.ws.write(path, "committed\n")
+            self.ws.commit("outside file")
+            self.ws.write(path, "staged\n")
+            self.git("add", "--", path)
+            self.ws.write(path, "worktree\n")
+        self._s4_outside_noise_is_ignored(path, noise)
+
+    def test_s4_a1b_committed_clean_submodule_does_not_block(self):
+        dependency = self.ws.outside / "dep"
+        def noise():
+            dependency.mkdir()
+            for args in (["init", "-q"], ["-c", "user.name=s4", "-c", "user.email=s4@example.invalid",
+                                          "commit", "--allow-empty", "-qm", "dep"]):
+                subprocess.run(["git", *args], cwd=dependency, check=True, capture_output=True)
+            self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(dependency), "vendor/dep")
+            self.ws.commit("submodule")
+        self._s4_outside_noise_is_ignored("vendor/dep", noise)
+
+    def test_s4_a1c_index_only_gitlink_does_not_block(self):
+        # Unchanged, the gitlink is noise; a regular file taking its path after the baseline is a change.
+        for committed in (False, True):
+            for directory in (False, True):
+                with self.subTest(committed=committed, directory=directory):
+                    self.setUp()
+                    path = self.root / "vendor/other"
+                    def noise():
+                        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.root, check=True,
+                                              capture_output=True, text=True).stdout.strip()
+                        (path if directory else path.parent).mkdir(parents=True)
+                        self.git("update-index", "--add", "--cacheinfo", f"160000,{head},vendor/other")
+                        if committed:
+                            self.git("commit", "-qm", "gitlink")
+                    self._s4_outside_noise_is_ignored("vendor/other", noise)
+                    if directory:
+                        path.rmdir()
+                    path.write_text("not a submodule\n", encoding="utf-8")
+                    self.assertEqual(changed_paths_v2(self.root, self.folder + "s4-baseline.json"),
+                                     {self.source, "vendor/other"})
+
+    def test_s4_untracked_link_outside_scope_is_recorded_without_reading_its_target(self):
+        for kind in ("directory link", "file symlink"):
+            with self.subTest(kind):
+                self.setUp()
+                targets = [self.ws.outside / name for name in ("s4-first", "s4-second")]
+                for target in targets:
+                    target.mkdir()
+                    (target / "data.txt").write_text(target.name + "\n", encoding="utf-8")
+                link = "docs/s4-link"
+                (self.root / "docs").mkdir(exist_ok=True)
+                if kind == "directory link":
+                    self.link(targets[0], self.root / link)
+                    inside, remove = link + "/data.txt", os.rmdir if os.name == "nt" else os.unlink
+                else:
+                    targets = [target / "data.txt" for target in targets]
+                    try:
+                        os.symlink(targets[0], self.root / link)
+                    except (OSError, NotImplementedError) as exc:
+                        self.skipTest(f"file symlinks unavailable: {exc}")
+                    inside, remove = link, os.unlink
+                # Negative control: inside the approved paths a link is still refused.
+                with self.assertRaises(CheckError):
+                    self.check(paths=[inside])
+                ref = self.folder + "s4-link-baseline.json"
+                self.save(ref, self.kgf_accept("baseline beside an outside link", capture_v2_baseline, self.root))
+                delta = lambda: self.kgf_accept("delta beside an outside link", changed_paths_v2, self.root, ref)
+                self.assertEqual(delta(), set())
+                data = targets[0] / "data.txt" if targets[0].is_dir() else targets[0]
+                data.write_text("bytes outside the checkout changed\n", encoding="utf-8")
+                self.assertEqual(delta(), set(), "the link target must not be read")
+                remove(self.root / link)
+                if kind == "directory link":
+                    self.link(targets[1], self.root / link)
+                else:
+                    os.symlink(targets[1], self.root / link)
+                changed = delta()
+                self.assertTrue(changed, "a retargeted link must show in the whole-tree delta")
+                self.assertTrue(all(p == link or p.startswith(link + "/") for p in changed), changed)
 
     def test_preexisting_dirty_support_not_attributed_to_delivery(self):
         self.ws.write(self.spec, "# preapproval support")

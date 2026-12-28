@@ -8,7 +8,7 @@ Distinguish a child's schema-valid context receipt from independent evidence tha
 
 - Default v6 accepts a core return only through [`finalize-return`](../../orchestration/contracts/RUNTIME_CONTRACT.md#core-return-finalization), reviews included. One state CAS writes the index, receipt, resolution and result and clears the claim and boundary. Evidence written before it is not a result. A valid failure stays a failure. Retired S/Harness records fail closed; they have no indexing, resolution or correction route.
 - Exact committed replay returns the same resolution, receipt and acceptance pointers without a state write. Look up the original operation after reply loss. Altered replay refuses. When normalization was needed, the resolution retains `normalized_return`; history re-derives it from retained bytes and compares raw, acceptance, ordinary and envelope evidence.
-- `local_legacy_ref` still checks implementation and remediation report membership. The selector uses the current delta, not a planner-specific mutation receipt. Static fingerprints and witnesses do not authorize cross-instance reuse.
+- `local_legacy_ref` still checks implementation and remediation report membership. The selector uses the current delta, not a planner-specific mutation receipt.
 
 - Declared `result-contract/v1` dispatches never downgrade to legacy.
 - Capture only after the original attempt's admission, start and terminal agree with its boundary, claim and child. `session_sha256` identifies the canonical child session path; `session_digest` hashes transcript bytes. Neither grants authority to a main. Preserve metadata and digests, not message bodies. Unknown lifecycle, a late callback on a retired or replaced attempt or another child's transcript cannot certify a return.
@@ -23,7 +23,7 @@ Distinguish a child's schema-valid context receipt from independent evidence tha
 - Impact paths and CLI changed-file arguments are exact, never trimmed. C0/DEL yields `<field>[<index>]: control character U+XXXX`; existing absolute/traversal/symlink/case-alias checks remain.
 
 - Native observation distinguishes known instruction-discovery-only semicolon glob patterns from mixed task-source discovery. Duplicate same-model initialization before work without fallback is not a new epoch; an empty late response from the prior failed provider before the fallback's first task action does not prove work. Other actual-model mismatches remain unverified. Missing non-gate tool arguments count as work, not proof of a gate read.
-- Mutation-delta capture, authoritative source resolution and execution-plan build use trusted plan controls and the immutable baseline frontier when comparing workspace digests. Exact delta and digest checks remain mandatory. Projection loading may hash supplied retained verification source bytes instead of current disk bytes; the pinned source SHA still must match. No source hash proves semantic projection fidelity.
+- Authoritative source resolution and execution-plan build compare the approved paths with the dispatch baseline under trusted plan controls. That delta must equal the committed delta and every declared list; no list defines the scope. The builder emits only `execute` decisions. Projection loading may hash supplied retained verification source bytes instead of current disk bytes; the pinned source SHA still must match. No source hash proves semantic projection fidelity.
 
 ## Reasons and decisions
 
@@ -52,6 +52,7 @@ Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/c
 
 ## Change history
 
+- [Source delta limited to the approved paths, no result reuse](../../plans/2026-12-26-guard-simplification-s5/).
 - [Warning-only attempt, review and TESTING results without evidence changes](../../plans/2026-12-26-guard-simplification-s3/).
 
 - [Veto self-closure, terminal-free non-delivery and exact terminal reconciliation](../../plans/2026-12-26-guard-simplification-s2/).

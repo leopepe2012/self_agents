@@ -1,4 +1,4 @@
-"""D09 level-one draft normalization; no dispatch or reuse authority.
+"""D09 level-one draft normalization; no dispatch authority.
 
 A caller must obtain the baseline pointer from the existing authoritative
 mutation boundary, not capture it after execution. This adapter verifies
@@ -81,7 +81,7 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
         worktree.require_parent_idle(root,workflow)
         from knowledge_core import trusted_controls
         controls=trusted_controls(root,intent)
-        strict_v6_git_boundary(root,controls)
+        strict_v6_git_boundary(root,intent["planned_paths"],controls)
         records=closed(root,workflow,k)
         if not records:
             raise ImpactError("No committed source dispatch")
@@ -117,7 +117,7 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
                   "resolution":k["boundary_history"][-1],"source_report":report_pointer}
         return {"identity":identity,"baseline":boundary["baseline"],"changed_paths":delta,
                 "mutation_lineage":lineage,"source_gap":"UNPINNED_POST_MUTATION_SNAPSHOT",
-                "controls":controls,
+                "controls":controls,"paths":intent["planned_paths"],
                 "state":{"ref":state_ref,"sha256":state_sha256}}
     except (CheckError,OSError,ValueError,KeyError,TypeError,AttributeError) as exc:
         raise ImpactError(f"Authoritative source unavailable: {exc}") from exc
@@ -168,7 +168,8 @@ def normalize(root, handoff, cli_paths, *, baseline_ref=None, baseline_sha256=No
             raise ImpactError("Invalid delta baseline digest")
         try:
             raw=evidence_bytes(root,baseline_ref,baseline_sha256)
-            actual=changed_paths_v2(root,baseline_ref,controls=source.get("controls") if source else None)
+            actual=changed_paths_v2(root,baseline_ref,controls=source.get("controls") if source else None,
+                                    paths=source.get("paths") if source else None)
             if digest_bytes(evidence_bytes(root,baseline_ref))!=digest_bytes(raw):
                 raise ImpactError("Delta baseline changed during normalization")
             actual=exact_paths(actual)
@@ -300,7 +301,6 @@ def normalize(root, handoff, cli_paths, *, baseline_ref=None, baseline_sha256=No
             "source_change":source["identity"] if source else None,
             "source_change_digest":canonical_digest(source["identity"]) if source and source.get("identity") else None,
             "mutation_lineage":source["mutation_lineage"] if source else None,
-            "reuse_freshness":"requires_existing_reuse_validation",
             "consumer_relationships":relationships,"verification_relevant_gaps":gaps,
             "structural_completeness":{"declared":declared_completeness,"effective":effective},
             "delta_baseline":baseline}

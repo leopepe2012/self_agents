@@ -1455,12 +1455,7 @@ class PreUnitVectorTests(CoreStageFixture):
     OTHER_FILE = ".agents/tests/fixtures/p2_pre_unit_other.txt"
 
     def write_input(self, relative, text):
-        """Write a unit input into the workspace without moving the approved exact scope.
-
-        The armed boundary reconciles the live tree against the intent baseline, so any visible new file
-        is an unapproved actual path (knowledge_core.reconcile -> actual_path_unapproved). A unit input is
-        a test-owned byte source, not a delivery path: keep it Git-excluded (``.git/info/exclude``, as the
-        other fixtures do) so only its bytes, never its membership, are observable."""
+        """Write a Git-ignored file: declared PRE inputs must be fingerprinted even when Git ignores them."""
         path = self.root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
@@ -1850,12 +1845,42 @@ class PreUnitVectorTests(CoreStageFixture):
         self.assertEqual(closed["unit_id"], unit_id)
         return closed
 
-    def test_p2_v014_unit_without_declared_inputs_is_stale_after_any_later_write(self):
+    def test_s4_a2a_unrelated_ignored_file_does_not_reopen_a_unit_without_inputs(self):
         self.install_units([self.unit("U1", ["PRE-O-001"], inputs=None, scope=[self.DELIVERY_SCOPE]),
                             self.unit("U2", ["PRE-O-002"], inputs=[self.OTHER_FILE])])
         self.dispatched_close("U1")
-        self.write_input("docs/p2-any-later-write.txt", "written after the observation\n")
-        self.dispatched(self.open_unit(), "U1", 2)
+        self.write_input("docs/s4-unrelated.txt", "written after the observation\n")
+        self.dispatched(self.open_unit(), "U2", 1)
+
+    def test_s4_a2c_empty_inputs_still_reopen_on_the_units_own_scope_file(self):
+        unit = self.unit("U1", ["PRE-O-001"], inputs=None, scope=[self.DELIVERY_SCOPE])
+        unit["inputs"] = []
+        self.install_units([unit, self.unit("U2", ["PRE-O-002"], inputs=[self.OTHER_FILE])])
+        opened = self.open_unit()
+        first = self.dispatched(opened, "U1", 1)
+        self.close_unit(opened["cycle_token"])
+        self.write_input(self.DELIVERY_SCOPE, "# changed after the unit closed\n")
+        self.assertEqual(self.dispatched(self.open_unit(), "U1", 2)["work_id"], first["work_id"])
+
+    def test_s4_a2d_declared_glob_and_missing_input_changes_reopen_only_their_unit(self):
+        pattern, first, marker = "s4-inputs/*.txt", "s4-inputs/a.txt", "s4-marker.cfg"
+        for label, change, reopened in (
+                ("added match", lambda: self.write_input("s4-inputs/b.txt", "b\n"), True),
+                ("removed match", lambda: (self.root / first).unlink(), True),
+                ("renamed match", lambda: (self.write_input("s4-inputs/c.txt", "a\n"),
+                                           (self.root / first).unlink()), True),
+                ("missing marker created", lambda: self.write_input(marker, "now present\n"), True),
+                ("file outside the pattern", lambda: self.write_input("s4-inputs/a.md", "other\n"), False)):
+            with self.subTest(label):
+                self.snapshot()
+                self.baseline_committed = False
+                self.write_input(first, "a\n")
+                self.install_units([
+                    self.unit("U1", ["PRE-O-001"], inputs=[pattern, marker], scope=[self.DELIVERY_SCOPE]),
+                    self.unit("U2", ["PRE-O-002"], inputs=[self.OTHER_FILE])])
+                self.dispatched_close("U1")
+                change()
+                self.dispatched(self.open_unit(), *(("U1", 2) if reopened else ("U2", 1)))
 
     def test_p2_v014_recorded_skip_is_not_a_pass_and_the_aggregate_has_one_fresh_result_per_vector(self):
         self.write_input(self.TEST_FILE, "# unit U1 test\n")
@@ -1900,6 +1925,58 @@ class PreUnitVectorTests(CoreStageFixture):
         self.install_zero_obligations(units=[])
         aggregate = self.surface(self.close_unit(), self.AGGREGATE_FIELD, "empty PRE aggregate")
         self.assertEqual((aggregate["vector_ids"], aggregate["results"]), ([], {}))
+
+
+class PreInputsResolverTests(unittest.TestCase):
+    """The PRE input fingerprint itself, on a small checkout with a submodule and a directory link out."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name).resolve()
+        self.root, self.outside, dependency = base / "checkout", base / "outside", base / "dependency"
+        for path in (self.root / "pkg", self.root / "tests", self.outside, dependency):
+            path.mkdir(parents=True)
+        for path in (dependency / "data.dat", self.outside / "helper.py", self.outside / "data.dat",
+                     self.root / "pkg/helper.py", self.root / "pkg/data.dat",
+                     self.root / "tests/test_a.py", self.root / "tests/test_[ab].py"):
+            path.write_text("v1\n", encoding="utf-8")
+        identity = ("-c", "user.name=s4", "-c", "user.email=s4@example.invalid", "-c", "commit.gpgsign=false")
+        for cwd, args in ((dependency, ("init", "-q")), (dependency, ("add", "-A")),
+                          (dependency, (*identity, "commit", "-qm", "dep")), (self.root, ("init", "-q")),
+                          (self.root, ("-c", "protocol.file.allow=always", "submodule", "add", "-q",
+                                       str(dependency), "vendor/dep"))):
+            subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+        # A junction on Windows even when symlinks are allowed: it is the link a symlink check misses.
+        if sys.platform == "win32":
+            import _winapi
+            _winapi.CreateJunction(str(self.outside), str(self.root / "link"))
+        else:
+            (self.root / "link").symlink_to(self.outside, target_is_directory=True)
+
+    def assert_digest(self, inputs, changed_file, moves, *, scope=()):
+        from knowledge_execution_units import pre_inputs_sha256
+        before = pre_inputs_sha256(self.root, list(scope), inputs)
+        changed_file.write_text(changed_file.read_text(encoding="utf-8") + "changed\n", encoding="utf-8")
+        check = self.assertNotEqual if moves else self.assertEqual
+        check(pre_inputs_sha256(self.root, list(scope), inputs), before)
+
+    def test_s4_inputs_never_read_through_a_link_or_into_an_unrelated_submodule(self):
+        for label, inputs, changed_file, moves in (
+                ("literal file control", ["pkg/helper.py"], self.root / "pkg/helper.py", True),
+                ("literal through a link out", ["link/helper.py"], self.outside / "helper.py", False),
+                ("glob file control", ["**/*.dat"], self.root / "pkg/data.dat", True),
+                ("glob through a link out", ["**/*.dat"], self.outside / "data.dat", False),
+                ("glob into an unrelated submodule", ["**/*.dat"], self.root / "vendor/dep/data.dat", False),
+                ("literal inside the submodule", ["vendor/dep/data.dat"], self.root / "vendor/dep/data.dat", True),
+                ("glob rooted in the submodule", ["vendor/dep/*.dat"], self.root / "vendor/dep/data.dat", True)):
+            with self.subTest(label):
+                self.assert_digest(inputs, changed_file, moves)
+
+    def test_s4_a2c_scope_paths_are_literal_not_glob_patterns(self):
+        for name, moves in (("tests/test_a.py", False), ("tests/test_[ab].py", True)):
+            with self.subTest(name):
+                self.assert_digest(None, self.root / name, moves, scope=["tests/test_[ab].py"])
 
 
 # CR-002 tester-stage reconciliation gate vectors.

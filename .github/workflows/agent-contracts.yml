@@ -168,8 +168,6 @@ jobs:
         run: python -m unittest discover -s .agents/tests -p "test_stage_clock.py" -v
       - name: Test stage-return dispatch checks
         run: python -m unittest discover -s .agents/tests -p "test_check_dispatch_return.py" -v
-      - name: Test static-check reuse cache
-        run: python -m unittest discover -s .agents/tests -p "test_run_cached_check.py" -v
       - name: Test workflow lifecycle smoke paths
         run: python -m unittest discover -s .agents/tests -p "test_workflow_lifecycle_smoke.py" -v
       - name: Test test-scope selector contract

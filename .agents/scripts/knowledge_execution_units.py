@@ -8,11 +8,12 @@ import fnmatch
 import os
 import re
 import stat
+from itertools import takewhile
 from pathlib import Path
 
 from check_knowledge_targets import (
     CheckError, canonical_digest, digest_bytes, fenced_parts, flow_values,
-    parse_fields, relative_posix, scalar, COMMENT,
+    link_ancestor, parse_fields, relative_posix, scalar, COMMENT,
 )
 
 CONTRACT = "knowledge-execution-units/v1"
@@ -1260,17 +1261,23 @@ def _pre_join(directory, name):
     return name if directory == "." else directory + "/" + name
 
 
-def _pre_workspace(root):
-    """Every non-control file path, including dirty, untracked and ignored ones; links are not followed."""
+def _pre_workspace(root, base):
+    """Every non-control file path below `base`, including dirty, untracked and ignored ones.
+
+    Links and nested repositories are listed, never entered; a `base` inside a repository opens that one.
+    """
+    if any((base + "/").startswith(excluded + "/") for excluded in PRE_EXCLUDED):
+        return []
     found = []
-    for current, dirs, files in os.walk(root):
+    for current, dirs, files in os.walk(root / base):
         directory = Path(current).relative_to(root).as_posix()
         kept = []
         for name in dirs:
             rel = _pre_join(directory, name)
-            if rel in PRE_EXCLUDED:
+            if name == ".git" or rel in PRE_EXCLUDED:
                 continue
-            if os.path.islink(os.path.join(current, name)):
+            path = Path(current, name)
+            if path.is_symlink() or path.is_junction() or os.path.lexists(path / ".git"):
                 found.append(rel)
             else:
                 kept.append(name)
@@ -1279,48 +1286,58 @@ def _pre_workspace(root):
     return sorted(found)
 
 
-def _pre_entry(root, rel):
+def _pre_entry(root, rel, overrides=None):
+    if overrides and rel in overrides:
+        info = overrides[rel]
+        return {"kind": "file", "mode": 0o755 if info["mode"] & 0o100 else 0o644, "sha256": info["sha256"]}
+    link = link_ancestor(root, rel)
+    if link:
+        # Record the link itself, also for a path behind it; never read through it.
+        target = os.readlink(root / link).replace("\\", "/")
+        inside = Path(os.path.realpath(root / link)).is_relative_to(root)
+        return {"kind": "symlink", "target": target, "escapes": not inside}
     path = root / rel
     try:
         info = os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
         return {"kind": "missing"}
-    if stat.S_ISLNK(info.st_mode):
-        # Record the link itself; never read through a link that leaves the checkout.
-        target = os.readlink(path).replace("\\", "/")
-        inside = Path(os.path.realpath(path)).is_relative_to(root)
-        return {"kind": "symlink", "target": target, "escapes": not inside}
     if stat.S_ISREG(info.st_mode):
         return {"kind": "file", "mode": 0o755 if info.st_mode & 0o100 else 0o644,
                 "sha256": digest_bytes(path.read_bytes())}
     return {"kind": "directory" if stat.S_ISDIR(info.st_mode) else "other"}
 
 
-def pre_inputs_sha256(root, inputs):
-    """Canonical fingerprint of a unit's declared inputs on the current checkout.
+def pre_inputs_sha256(root, scope, inputs, *, overrides=None):
+    """Canonical fingerprint of a unit's own files and declared inputs on the current checkout.
 
-    Absent ``inputs`` (None) fingerprints the whole workspace, so any later write stales
-    the unit. A pattern with no match keeps an explicit sentinel, so add, delete and
-    rename all change the digest. Checkout OID is provenance only and is not hashed.
+    ``scope`` paths are literal; only ``inputs`` (None or empty adds nothing) follow the glob and
+    directory rules. A pattern with no match keeps an explicit sentinel, so add, delete and rename
+    all change the digest. A pattern whose literal prefix passes a link is that link.
+    Checkout OID is provenance only and is not hashed.
     """
     root = Path(root).resolve()
-    if inputs is None:
-        return canonical_digest({"inputs": None,
-                                 "files": {rel: _pre_entry(root, rel) for rel in _pre_workspace(root)}})
-    workspace = None
+    listings = {}
     patterns = {}
-    for pattern in sorted(set(inputs)):
-        exact = root / pattern
-        if _GLOB.search(pattern) or (exact.is_dir() and not exact.is_symlink()):
-            if workspace is None:
-                workspace = _pre_workspace(root)
+    for pattern in sorted(set(inputs or ())):
+        base = "/".join(takewhile(lambda part: not _GLOB.search(part), pattern.split("/")))
+        link = link_ancestor(root, base)
+        if link:
+            matched = [link]
+        elif base != pattern or (root / pattern).is_dir():
+            if base not in listings:
+                listings[base] = _pre_workspace(root, base)
             prefix = pattern.rstrip("/") + "/"
-            matched = [rel for rel in workspace
+            matched = [rel for rel in listings[base]
                        if fnmatch.fnmatchcase(rel, pattern) or rel.startswith(prefix)]
         else:
             matched = [pattern]
-        patterns[pattern] = {rel: _pre_entry(root, rel) for rel in matched} or {"": "no_match"}
-    return canonical_digest({"inputs": patterns})
+        patterns[pattern] = {rel: _pre_entry(root, rel, overrides) for rel in matched} or {"": "no_match"}
+    return canonical_digest({"scope": {rel: _pre_entry(root, rel, overrides) for rel in sorted(set(scope))},
+                             "inputs": patterns})
+
+
+def pre_unit_sha256(root, unit):
+    return pre_inputs_sha256(root, unit["test_write_scope"], unit.get("inputs"))
 
 
 def pre_ledger(units, prior):
@@ -1339,26 +1356,56 @@ def withdrawn_heads(root, state):
     return view["invalidated"] if view else {}
 
 
-def _pre_exit_skips(root, state, units, records):
-    """Skip rows of the latest PRE exit, verified at its own frontier; none once the declaration changed."""
+def _pre_exit(root, state):
+    """History index of the latest PRE exit and the named aggregate it retained; `(None, None)` before one."""
     from knowledge_core import pointer
-    from knowledge_projection import transition_seqs
-    digest = canonical_digest(units)
-    last = next((b for b, _ in reversed(records) if b["state"] == PRE_UNIT_STATE), {})
-    if (last.get("pre_unit") or {}).get("units_digest") != digest:
-        return []
+    from knowledge_transition_history import _last_departure
     history, k = state["history"], state["execution"]["project_knowledge"]
-    index = next((i for i in reversed(range(len(history)))
-                  if (history[i]["from_state"], history[i]["event"]) == (PRE_UNIT_STATE, "baseline_ready")), None)
+    index = _last_departure(history, PRE_UNIT_STATE, ("baseline_ready",))
     if index is None:
-        return []
+        return None, None
     position = sum(bool(entry.get("ordinary_decision")) for entry in history[:index])
     refs = k.get("transition_provenance") or []
     provenance = (pointer(root, state["workflow_id"], refs[position], historical=True)
                   if position < len(refs) else {})
     if provenance.get("entry") != history[index]:
         reject("Retained PRE exit differs from its transition provenance")
-    value = provenance.get("pre_unit_aggregate")
+    return index, provenance.get("pre_unit_aggregate")
+
+
+def declared_inputs(root, state, receipt=None):
+    """Input patterns of the PRE units in force now, or when the retained result `receipt` was taken.
+
+    Only the declaration is read: hashes observed in PRE never judge later code.
+    """
+    from knowledge_core import pointer
+    returned = (state.get("execution") or {}).get("dispatch_return") or {}
+    boundary = None
+    if receipt is not None:
+        boundary = pointer(root, state["workflow_id"], receipt["boundary"], historical=True)
+        state = {**state, "current_state": boundary["state"], "history": state["history"][:boundary["entry_sequence"]]}
+    units = None
+    if state["current_state"] != PRE_UNIT_STATE:
+        units = (_pre_exit(root, state)[1] or {}).get("units")
+    elif boundary is not None:
+        units = (boundary.get("pre_unit") or {}).get("units")
+    elif isinstance(returned.get("pre_units"), dict):
+        from knowledge_stage_evidence import tester_plan
+        units, errors = pre_units(pointer(root, state["workflow_id"], tester_plan(root, state)))
+        if errors:
+            reject("Named PRE units changed after open: " + "; ".join(errors))
+    return sorted({pattern for unit in units or () for pattern in unit.get("inputs") or ()})
+
+
+def _pre_exit_skips(root, state, units, records):
+    """Skip rows of the latest PRE exit, verified at its own frontier; none once the declaration changed."""
+    from knowledge_projection import transition_seqs
+    digest = canonical_digest(units)
+    last = next((b for b, _ in reversed(records) if b["state"] == PRE_UNIT_STATE), {})
+    if (last.get("pre_unit") or {}).get("units_digest") != digest:
+        return []
+    history, k = state["history"], state["execution"]["project_knowledge"]
+    index, value = _pre_exit(root, state)
     if value is None or value["units_digest"] != digest:
         return []
     prefix = [row for row in records if row[0]["entry_sequence"] <= index]
@@ -1392,7 +1439,7 @@ def pre_work_id(workflow, unit_id):
 
 def pre_fresh(root, unit, result):
     return (isinstance(result, dict)
-            and result["observation"]["inputs_sha256"] == pre_inputs_sha256(root, unit.get("inputs")))
+            and result["observation"]["inputs_sha256"] == pre_unit_sha256(root, unit))
 
 
 def pre_next_unit(root, units, ledger):
@@ -1512,28 +1559,15 @@ def pre_sealed(root, workflow, active, boundary, receipt):
     return value
 
 
-def _pre_wrote(root, workflow, k, boundary, resolution):
-    """Whether one closed attempt is proven to have written: its verified delta or its integration receipt."""
-    from knowledge_core import pointer
-    from knowledge_result_lineage import committed_pointer
-    if resolution.get("return") is not None:
-        ref = committed_pointer(root, workflow, boundary, resolution, "diagnostic", historical=True)
-        if pointer(root, workflow, ref, historical=True).get("actual_changed_paths"):
-            return True
-    ref = (k.get("attempts") or {}).get(boundary.get("attempt_id"))
-    receipt = pointer(root, workflow, ref, historical=True).get("receipt") if ref else None
-    return bool(receipt and pointer(root, workflow, receipt, historical=True).get("paths"))
-
-
 def _pre_slot(state, unit):
     from knowledge_core import logical_slot
     return logical_slot(state, None, pre_unit_id=unit["unit_id"])
 
 
 def _pre_heads(root, state, units, records, before=None):
-    """Effective accepted result per unit: its sealed pointer and record, and whether PRE wrote after it."""
+    """Effective accepted result per unit: its sealed pointer and record."""
     from knowledge_core import effective_work, pointer
-    workflow, k = state["workflow_id"], state["execution"]["project_knowledge"]
+    workflow = state["workflow_id"]
     works = effective_work(root, state, records, before=before)
     heads = {}
     for unit in units:
@@ -1543,17 +1577,14 @@ def _pre_heads(root, state, units, records, before=None):
         boundary, resolution = records[index]
         receipt = pointer(root, workflow, resolution["receipt"], historical=True)
         value = pre_sealed(root, workflow, resolution["boundary"], boundary, receipt)
-        # Without declared inputs any later PRE write stales the result, even if the bytes came back.
-        written = unit.get("inputs") is None and any(
-            b["state"] == PRE_UNIT_STATE and _pre_wrote(root, workflow, k, b, e) for b, e in records[index + 1:])
-        heads[unit["unit_id"]] = {"sealed": receipt["pre_unit_observation"], "value": value, "written": written}
+        heads[unit["unit_id"]] = {"sealed": receipt["pre_unit_observation"], "value": value}
     return heads
 
 
 def _pre_settled(row, head, digest):
-    """Skipped, or fresh: same declaration, no later write and the fingerprint its close sealed."""
+    """Skipped, or fresh: same declaration and the fingerprint its close sealed."""
     return row["skip"] is not None or (
-        head is not None and not head["written"] and head["value"]["units_digest"] == digest
+        head is not None and head["value"]["units_digest"] == digest
         and head["value"]["observation"]["inputs_sha256"] == row["inputs_sha256"])
 
 
@@ -1578,7 +1609,7 @@ def _pre_observe(root, state, units, records, skips, *, complete=False):
     for unit in units:
         head, skip = heads.get(unit["unit_id"]), decisions.get(unit["unit_id"])
         rows.append({"unit_id": unit["unit_id"], "result": (head or {}).get("sealed"), "skip": skip,
-                     "inputs_sha256": None if skip else pre_inputs_sha256(root, unit.get("inputs"))})
+                     "inputs_sha256": None if skip else pre_unit_sha256(root, unit)})
         if not complete and not _pre_settled(rows[-1], head, digest):
             break
     return {"units": units, "units_digest": digest, "observations": rows}
@@ -1689,7 +1720,7 @@ def pre_effective(root, state, units, prior):
         uid: {"occurrence": head["value"]["occurrence"], "vector_ids": head["value"]["vector_ids"],
               "observation": head["value"]["observation"], "sealed": head["sealed"]}
         for uid, head in _pre_heads(root, state, units, records).items()
-        if not head["written"] and head["value"]["units_digest"] == ledger["units_digest"]}
+        if head["value"]["units_digest"] == ledger["units_digest"]}
     return ledger, {unit["unit_id"]: _pre_occurrence(state, unit, records) for unit in units}
 
 

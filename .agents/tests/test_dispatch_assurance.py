@@ -7,6 +7,7 @@ import copy
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -456,7 +457,8 @@ class AssuranceTests(unittest.TestCase):
                 "test_execution_plan_ref": "plan/final.json",
                 "testing_source_state": "IMPLEMENTATION",
                 "case_results": [
-                    {"case_id": "VP-001", "result": "passed", "evidence_refs": ["evidence.json"]}
+                    {"case_id": "VP-001", "result": "passed", "evidence_mode": "executed",
+                     "evidence_refs": ["evidence.json"]}
                 ],
             }
         }
@@ -522,6 +524,8 @@ class AssuranceTests(unittest.TestCase):
         final_cases: list[tuple[str, Any]] = [
             ("empty approved expectations", lambda value: value["role_payload"]["verification_handoff"].update({"approved_expectations": []})),
             ("empty decisions", lambda value: value["role_payload"].update({"decisions": []})),
+            ("reuse decision", lambda value: value["role_payload"].update(
+                {"decisions": [{"case_id": "VP-001", "mode": "reuse"}]})),
             ("malformed decision container", lambda value: value["role_payload"].update({"decisions": ["VP-001"]})),
             ("malformed final case id", lambda value: value["role_payload"]["decisions"][0].update({"case_id": []})),
         ]
@@ -547,7 +551,6 @@ class AssuranceTests(unittest.TestCase):
             "config": lambda fixture: _write_text(fixture.root / ".codex/agents/tester.toml", "changed\n"),
             "input": lambda fixture: _write_text(fixture.root / "input.json", fixture.input_path.read_text(encoding="utf-8") + "\n"),
             "runtime": lambda fixture: _write_text(fixture.root / "runtime.json", fixture.runtime_path.read_text(encoding="utf-8") + "\n"),
-            "baseline": lambda fixture: _write_text(fixture.root / "preexisting.txt", "changed after prepare\n"),
             "prompt": lambda fixture: _write_text(fixture.root / EVIDENCE_DIR / "submitted-prompt.txt", fixture.root.joinpath(EVIDENCE_DIR, "prompt.txt").read_text(encoding="utf-8") + "tampered\n"),
         }
         for label, mutate in cases.items():
@@ -930,6 +933,132 @@ class AssuranceTests(unittest.TestCase):
                         f"{candidate.evidence_dir}/submitted-prompt.txt",
                     ),
                 )
+
+    def _s4_submit_prompt(self, fixture: CliFixture) -> None:
+        _write_text(fixture.root / EVIDENCE_DIR / "submitted-prompt.txt",
+                    (fixture.root / EVIDENCE_DIR / "prompt.txt").read_bytes().decode("utf-8"))
+
+    def _s4_accept_result(self, fixture: CliFixture, binding: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+        return self._run(fixture, "accept", "--binding-sha256", binding["binding_sha256"],
+                         "--submitted-prompt", f"{fixture.evidence_dir}/submitted-prompt.txt")
+
+    def _s4_bound(self, fixture: CliFixture) -> tuple[dict[str, Any], dict[str, Any]]:
+        prepared = self._prepare(fixture)
+        return prepared, self._bind(fixture, prepared)
+
+    def _s4_allowed_write(self, fixture: CliFixture, prepared: dict[str, Any], binding: dict[str, Any]) -> None:
+        self._handoff(fixture, prepared, binding, changed_paths=["work/result.txt"])
+        _write_text(fixture.root / "work/result.txt", "approved work\n")
+
+    def test_s4_a1e_unrelated_change_between_prepare_and_bind_is_accepted(self) -> None:
+        fixture = self._fixture()
+        prepared = self._prepare(fixture)
+        self._s4_submit_prompt(fixture)
+        _write_text(fixture.root / "preexisting.txt", "changed by someone else after prepare\n")
+        bound = self._run(fixture, "bind", "--bundle-sha256", prepared["bundle_sha256"],
+                          "--submitted-prompt", f"{fixture.evidence_dir}/submitted-prompt.txt")
+        binding = self._assert_success(bound)
+        self._s4_allowed_write(fixture, prepared, binding)
+        accepted = self._assert_success(self._s4_accept_result(fixture, binding))
+        self.assertEqual(accepted.get("changed_paths"), ["work/result.txt"])
+
+    def test_s4_a1e_change_after_bind_is_refused_even_on_a_path_changed_before_bind(self) -> None:
+        fixture = self._fixture()
+        prepared = self._prepare(fixture)
+        _write_text(fixture.root / "preexisting.txt", "changed before bind\n")
+        binding = self._bind(fixture, prepared)
+        self._s4_allowed_write(fixture, prepared, binding)
+        _write_text(fixture.root / "preexisting.txt", "changed again after bind\n")
+        self._assert_rejected(self._s4_accept_result(fixture, binding))
+
+    def test_s4_a1e_worktree_or_staged_mode_change_after_bind_is_refused(self) -> None:
+        for label in ("worktree", "staged"):
+            with self.subTest(label):
+                fixture = self._fixture()
+                prepared, binding = self._s4_bound(fixture)
+                self._s4_allowed_write(fixture, prepared, binding)
+                if label == "staged":
+                    fixture._git("update-index", "--chmod=+x", ".gitignore")
+                else:
+                    # Windows exposes only the read-only bit as a worktree mode change.
+                    os.chmod(fixture.root / "preexisting.txt", stat.S_IREAD if os.name == "nt" else 0o755)
+                    self.addCleanup(os.chmod, fixture.root / "preexisting.txt", stat.S_IREAD | stat.S_IWRITE)
+                self._assert_rejected(self._s4_accept_result(fixture, binding))
+
+    def _s4_gitlink_fixture(self) -> CliFixture:
+        fixture = self._fixture()
+        head = fixture._git("rev-parse", "HEAD").stdout.strip()
+        fixture._git("update-index", "--add", "--cacheinfo", f"160000,{head},vendor/other")
+        return fixture
+
+    def test_s4_a1e_gitlink_oid_change_after_bind_is_refused(self) -> None:
+        control = self._s4_gitlink_fixture()
+        prepared, binding = self._s4_bound(control)
+        self._s4_allowed_write(control, prepared, binding)
+        self._assert_success(self._s4_accept_result(control, binding))
+
+        fixture = self._s4_gitlink_fixture()
+        prepared, binding = self._s4_bound(fixture)
+        self._s4_allowed_write(fixture, prepared, binding)
+        fixture._git("update-index", "--cacheinfo", f"160000,{'1' * 40},vendor/other")
+        self._assert_rejected(self._s4_accept_result(fixture, binding))
+
+    def test_s4_a1e_unchanged_uninitialized_submodule_directory_is_accepted(self) -> None:
+        # A gitlink unchanged since bind is accepted; a regular file taking its path afterwards is not.
+        for label, directory, replaced in (("directory, unchanged", True, False),
+                                           ("no directory, unchanged", False, False),
+                                           ("directory replaced by a file", True, True),
+                                           ("file created where nothing was", False, True)):
+            with self.subTest(label):
+                fixture = self._s4_gitlink_fixture()
+                path = fixture.root / "vendor/other"
+                (path if directory else path.parent).mkdir(parents=True)
+                prepared, binding = self._s4_bound(fixture)
+                self._s4_allowed_write(fixture, prepared, binding)
+                if replaced:
+                    if directory:
+                        path.rmdir()
+                    _write_text(path, "not a submodule\n")
+                completed = self._s4_accept_result(fixture, binding)
+                self._assert_rejected(completed) if replaced else self._assert_success(completed)
+
+    def test_s4_a1e_swapped_baseline_in_binding_is_refused(self) -> None:
+        fixture = self._fixture()
+        prepared, binding = self._s4_bound(fixture)
+        self._s4_allowed_write(fixture, prepared, binding)
+        path = fixture.root / EVIDENCE_DIR / "binding.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIsInstance(record.get("baseline"), dict, "the binding must hold the bind-time baseline")
+        record["baseline"].pop("preexisting.txt")
+        unsigned = {key: value for key, value in record.items() if key != "binding_sha256"}
+        record["binding_sha256"] = hashlib.sha256(
+            json.dumps(unsigned, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+        _write_json(path, record)
+        self._assert_rejected(self._s4_accept_result(fixture, binding))
+
+    def test_s4_a3d_accept_takes_only_an_executed_case(self) -> None:
+        executed = self._successful_role_result(self._fixture("tester", "TESTING"))["test_report"]["case_results"][0]
+        row = {key: value for key, value in executed.items() if key != "evidence_mode"}
+        reused = {**row, "evidence_mode": "reused", "origin_evidence_ref": "plan/implementation-report.md",
+                  "validity_rationale": "unchanged"}
+        unnamed = {key: value for key, value in executed.items() if key != "case_id"}
+        for label, rows, ok in (
+                ("executed control", [executed], True),
+                ("reused", [reused], False),
+                ("no mode", [row], False),
+                ("reused then executed for one case", [reused, executed], False),
+                ("executed then reused for one case", [executed, reused], False),
+                ("row for an unassigned case", [executed, {**executed, "case_id": "VP-999"}], False),
+                ("row without case_id", [executed, unnamed], False)):
+            with self.subTest(label):
+                fixture = self._fixture("tester", "TESTING")
+                prepared, binding = self._s4_bound(fixture)
+                result = self._successful_role_result(fixture)
+                result["test_report"]["case_results"] = rows
+                self._handoff(fixture, prepared, binding, changed_paths=["work/result.txt"], result=result)
+                _write_text(fixture.root / "work/result.txt", "approved work\n")
+                completed = self._s4_accept_result(fixture, binding)
+                self._assert_success(completed) if ok else self._assert_rejected(completed)
 
     def test_paths_outputs_and_control_capabilities_fail_closed(self) -> None:
         cases = {

@@ -8,7 +8,7 @@ from pathlib import Path
 from check_knowledge_targets import (
     CheckError, bind_intent, capture_v2_baseline, digest_bytes, evidence_bytes, ignored_runtime_ref,
     load_intent, make_scope_check, prospective_preview, read_scope_check,
-    strict_json, strict_v6_git_boundary,
+    strict_json,
 )
 from knowledge_bootstrap import canonical_bytes, verify_default_policy, _temporary, _sync_dir
 from knowledge_core import (arm, context, latest, pointer, closed, approved_scope, claim_dispatch, complete,
@@ -107,8 +107,9 @@ def plan_check(root, state, request, *, retained_receipt=None):
     if not isinstance(superseded, list) or (superseded and not previous):
         reject("Supersession requires a prior intent")
     if previous:
+        from knowledge_execution_units import declared_inputs
         old = load_intent(root, previous["ref"], previous["sha256"], workflow)
-        last, _ = latest(root, workflow, k)
+        last, result = latest(root, workflow, k)
         bind_intent(root, argparse.Namespace(**common, workflow_id=workflow,
                     approved_plan_sha256=checked["plan_digest"], approval_ref="candidate-only",
                     baseline=old["baseline_ref"], baseline_sha256=old["baseline_digest"],
@@ -117,7 +118,8 @@ def plan_check(root, state, request, *, retained_receipt=None):
                     previous_result=(last or {}).get("ref"), previous_result_sha256=(last or {}).get("sha256"),
                     control_path=list(checked["controls"]),
                     scope_check=scope_pointer["ref"], scope_check_sha256=scope_pointer["sha256"],
-                    supersede_rationale=superseded), output)
+                    supersede_rationale=superseded), output,
+                    inputs=declared_inputs(root, state, result) if last else ())
         proposed=output.pop("knowledge_intent",None)
         if proposed and not output["findings"]:
             output["findings"].extend(revision_feasibility(root,state,proposed))
@@ -353,7 +355,7 @@ def bind_checked(root, state, request):
                 or approval_ref==previous_intent["approval_ref"] or "revision_decision" in request):
             reject("Explicit unit revision requires new explicit approval at checked "+required_state)
         unit_revision_approval(root,workflow,plan,approval)
-    baseline_value = pointer(root, workflow, baseline)
+    pointer(root, workflow, baseline)
     previous = k.get("intent")
     if previous:
         old = load_intent(root, previous["ref"], previous["sha256"], workflow)
@@ -370,11 +372,8 @@ def bind_checked(root, state, request):
         verify_same_approval_revision(pointer(root,workflow,k["plan_check"]),plan,direct=direct_revision)
     if previous and plan.get("verification_revision") and (direct_revision or approval_ref==old["approval_ref"]):
         reject("Verification revision requires separate new ordinary plan approval")
-    last, _ = latest(root, workflow, k) if previous else (None, None)
-    from check_knowledge_targets import baseline_matches
-    strict_v6_git_boundary(root,checked["controls"])
-    if not previous and not baseline_matches(root,baseline_value,checked["controls"]):
-        reject("Initial aggregate baseline differs from current capture")
+    from knowledge_execution_units import declared_inputs
+    last, result = latest(root, workflow, k) if previous else (None, None)
     if previous:
         closed(root, workflow, k)
     output = {"outcome": "passed", "findings": [], "transition_authorized": False}
@@ -387,7 +386,8 @@ def bind_checked(root, state, request):
                 scope_check_sha256=plan["scope_check"]["sha256"],
                 previous_intent=(previous or {}).get("ref"), previous_intent_sha256=(previous or {}).get("sha256"),
                 previous_result=(last or {}).get("ref"), previous_result_sha256=(last or {}).get("sha256"),
-                supersede_rationale=plan["superseded_rationales"]), output, direct_revision=direct_revision)
+                supersede_rationale=plan["superseded_rationales"]), output, direct_revision=direct_revision,
+                inputs=declared_inputs(root, state, result) if last else ())
     if output.get("knowledge_intent") and not output["findings"]:
         verify_knowledge_writer(root, plan, approval, output["knowledge_intent"])
     if previous and output.get("knowledge_intent") and not output["findings"]:
@@ -487,7 +487,8 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         operations = {
             "finalize-return": finalize_return,
             "bind": bind_fragment,
-            "claim": claim_dispatch,
+            # The host claims through knowledge_operations; this publisher's writer works in the shared checkout.
+            "claim": lambda r, s, q: claim_dispatch(r, s, q, shared_checkout=True),
             "complete": completion_fragment,
             "arm": arm,
             "review-arm": lambda r, s, q: arm(r, s, q, review=True),

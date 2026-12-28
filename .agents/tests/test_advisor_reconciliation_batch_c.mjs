@@ -18,6 +18,7 @@ const markAcceptedReview = requireExport(advisorCore, 'markAcceptedReview');
 const saveLedger = requireExport(advisorCore, 'saveLedger');
 const loadLedger = requireExport(advisorCore, 'loadLedger');
 const recordNativeDispatches = requireExport(advisorCore, 'recordNativeDispatches');
+const recordReviewerLifecycle = requireExport(advisorCore, 'recordReviewerLifecycle');
 const recordNativeChildLifecycle = requireExport(advisorCore, 'recordNativeChildLifecycle');
 const transcriptDriftIssues = requireExport(advisorEnforcement, 'transcriptDriftIssues');
 const checkpointVerdict = requireExport(advisorEnforcement, 'checkpointVerdict');
@@ -314,27 +315,11 @@ test('session_stop skips cancelled checkpoint assessments but not active ones', 
   assert.deepEqual(afterCancelled, before, 'cancelled checkpoint must not create inventory files');
 });
 
-test('workspace fingerprint catches content edits without HEAD movement',t=>{
+test('an unsafe or unreadable approved file refuses fingerprint',t=>{
   const f=fixture(t);
-  assert.equal(call(['init','-q'],f.root).status,0);
-  assert.equal(call(['config','user.email','test@example.invalid'],f.root).status,0);
-  assert.equal(call(['config','user.name','test'],f.root).status,0);
-  const tracked=path.join(f.root,'source.txt');fs.writeFileSync(tracked,'old\n');
-  assert.equal(call(['add','source.txt'],f.root).status,0);
-  assert.equal(call(['commit','-qm','initial'],f.root).status,0);
-  const initial=workspaceFingerprint(f.root);
-  fs.writeFileSync(tracked,'new\n');
-  const changed=workspaceFingerprint(f.root);
-  assert.notEqual(initial,changed);
-  const untracked=path.join(f.root,'different.log');fs.writeFileSync(untracked,'X\n');
-  const withUntracked=workspaceFingerprint(f.root);
-  fs.writeFileSync(untracked,'Y\n');
-  assert.notEqual(workspaceFingerprint(f.root),withUntracked);
-});
-
-test('unknown or unavailable git snapshot refuses fingerprint',t=>{
-  const f=fixture(t);
-  assert.throws(()=>workspaceFingerprint(f.root),/git_snapshot_unavailable/);
+  const approved=file=>({approval:{approved_scope:[file]}});
+  assert.throws(()=>workspaceFingerprint(f.root,approved('../escape.txt')),/unsafe_session_ref/);
+  assert.throws(()=>workspaceFingerprint(f.root,approved('.agents')),/missing_or_unsafe_source/);
 });
 
 test('terminal stop hook is read-only even when ledger writer lock exists',async t=>{
@@ -346,20 +331,6 @@ test('terminal stop hook is read-only even when ledger writer lock exists',async
   const events=new Map();advisorReconciliationGate({on:(event,fn)=>events.set(event,fn)});
   assert.equal(await events.get('session_stop')({}, {agent:{kind:'main'},cwd:f.root,sessionManager:{getSessionFile:()=>f.mainSession}}),undefined);
   assert.equal(fs.readFileSync(lock,'utf8'),'locked');
-});
-
-test('workspace snapshot excludes generated workflow ledger housekeeping',t=>{
-  const f=fixture(t);
-  assert.equal(call(['init','-q'],f.root).status,0);
-  assert.equal(call(['config','user.email','test@example.invalid'],f.root).status,0);
-  assert.equal(call(['config','user.name','test'],f.root).status,0);
-  fs.writeFileSync(path.join(f.root,'README.md'),'hello\n');
-  assert.equal(call(['add','README.md'],f.root).status,0);
-  assert.equal(call(['commit','-qm','initial'],f.root).status,0);
-  const old=workspaceFingerprint(f.root);
-  const internal=path.join(f.dir,`${f.workflowId}-evidence/advisor-concerns.json`);
-  fs.writeFileSync(internal,'{"new":true}\n');
-  assert.equal(workspaceFingerprint(f.root),old);
 });
 
 test('one reconciliation per completed review event; duplicate invocation neither scans nor writes', t => {
@@ -430,6 +401,65 @@ test('p1-v010: checkpoint assessment and decisions resolve by workflow ID withou
   assert.equal(assessment.completion_profile, null);
   assert.deepEqual(fs.readFileSync(ledgerFile), before,
     'workflow-scoped assessment must be read-only and need no main-session selection');
+});
+
+// S4 A1f: a checkpoint that passes through reconcile + check, then judged against later edits.
+function s4Reviewed(t, {workflowName='wf_quick_update', state='CODE_REVIEW', approvedScope=['src/a.txt','src/untracked.log']}={}) {
+  const f=fixture(t);
+  f.runtime.workflow_name=workflowName;f.runtime.current_state=state;
+  if(approvedScope) f.runtime.approval.approved_scope=approvedScope;
+  fs.writeFileSync(f.runtimePath,JSON.stringify(f.runtime));
+  for(const args of [['init','-q'],['config','user.email','test@example.invalid'],['config','user.name','test']])
+    assert.equal(call(args,f.root).status,0);
+  fs.mkdirSync(path.join(f.root,'src'));
+  for(const [name,text] of [['.gitignore','sessions/\n'],['src/a.txt','approved\n'],['other.txt','outside\n']])
+    fs.writeFileSync(path.join(f.root,name),text);
+  assert.equal(call(['add','.gitignore','src/a.txt','other.txt'],f.root).status,0);
+  assert.equal(call(['commit','-qm','initial'],f.root).status,0);
+  fs.writeFileSync(path.join(f.root,'src/untracked.log'),'approved untracked\n');
+  const ledger=loadLedger(f.root,f.workflowId);
+  recordReviewerLifecycle(ledger,state,{agent:'code_reviewer',status:'completed',id:'reviewer-1',index:0,
+    parentToolCallId:'review-tool',sessionFile:path.join(f.sessionRoot,'reviewer-1.jsonl')},0);
+  saveLedger(f.root,ledger);
+  const args=['--root',f.root,'--workflow-id',f.workflowId];
+  assert.equal(run(['reconcile',...args]).status,'reconciled');
+  const check=()=>run(['check',...args]);
+  const control=check();
+  assert.equal(control.status,'pass',JSON.stringify(control));
+  return {...f,check};
+}
+
+test('S4 A1f edits outside the approved list keep the checkpoint passing', t => {
+  const f=s4Reviewed(t);
+  fs.writeFileSync(path.join(f.root,'other.txt'),'changed outside\n');
+  fs.writeFileSync(path.join(f.root,'untracked.log'),'new outside\n');
+  const result=f.check();
+  assert.equal(result.status,'pass',JSON.stringify(result.problems));
+});
+
+test('S4 A1f editing an approved tracked or untracked file reports workspace_changed_since_review', t => {
+  for (const file of ['src/a.txt','src/untracked.log']) {
+    const f=s4Reviewed(t);
+    fs.writeFileSync(path.join(f.root,file),'changed approved\n');
+    assert(f.check().problems.includes('workspace_changed_since_review'),file);
+  }
+});
+
+test('S4 A1f DIFF_REVIEW without a file list passes with a coverage warning', t => {
+  const f=s4Reviewed(t,{workflowName:'wf_code_review',state:'DIFF_REVIEW',approvedScope:null});
+  const result=f.check();
+  assert.equal(result.status,'pass',JSON.stringify(result.problems));
+  assert(result.coverage_warnings.includes('file_freshness_not_checked_no_approved_paths'),
+    JSON.stringify(result.coverage_warnings));
+});
+
+test('S4 A1f DIFF_REVIEW without a file list still refuses a changed report or transcript', t => {
+  const report=s4Reviewed(t,{workflowName:'wf_code_review',state:'DIFF_REVIEW',approvedScope:null});
+  fs.writeFileSync(path.join(report.root,report.runtime.artifacts.review_report),'changed report\n');
+  assert.notEqual(report.check().status,'pass');
+  const transcript=s4Reviewed(t,{workflowName:'wf_code_review',state:'DIFF_REVIEW',approvedScope:null});
+  fs.appendFileSync(transcript.advice,'{"type":"message"}\n');
+  assert.notEqual(transcript.check().status,'pass');
 });
 
 test('terminal checkpoint rejects missing one-shot review event receipt', t => {

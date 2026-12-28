@@ -43,25 +43,25 @@ Expansion signals: shared/core utility behavior, public contracts or schema, sec
 
 - These selections and risk overrides hold regardless of any semantic signal.
 - A semantic resolver may never invent dependencies, compensate for weak impact discovery, admit a case without a verified relation, or narrow a case at medium/low structural confidence.
-- Final policy combines deterministic requirements, confidence/completeness, relation class, risks/triggers, semantic assessment when available, rollout mode and reuse/freshness validity. Only that policy yields the canonical decision.
+- Final policy combines deterministic requirements, confidence/completeness, relation class, risks/triggers, semantic assessment when available and rollout mode. Only that policy yields the canonical decision.
 - Scope outside the approved verification catalog needs the normal scope-expansion approval.
 
 ## 3. Record provenance
 
-`test_execution_plan.decisions` (shape in `TESTING_CONTRACT.md`) is canonical: `case_id`, `mode: execute | reuse`, `selection_source`, `assessment_ref`, `reason`, `evidence_ref`, `validity_assessment`. Active sources are `deterministic`, `risk_override` and `fallback_conservative`. Link resolver provenance only through `selection_source` and `assessment_ref`; never copy the final decision into a semantic assessment or treat provenance as execution authority.
+`test_execution_plan.decisions` (shape in `TESTING_CONTRACT.md`) is canonical: `case_id`, `mode: execute`, `selection_source`, `assessment_ref`, `reason`. Active sources are `deterministic`, `risk_override` and `fallback_conservative`. Link resolver provenance only through `selection_source` and `assessment_ref`; never copy the final decision into a semantic assessment or treat provenance as execution authority.
 
-`python .agents/scripts/build_test_execution_plan.py`, fed from the approved verification plan, may draft `always` cases, `impact_paths` glob matches and evaluated triggers. It lists every other case in `unresolved_cases` and never excludes one. The draft is not dispatchable until the orchestrator resolves it here. It cannot authorize reuse, risk expansion or semantic narrowing, or reconstruct a mutation receipt.
+`python .agents/scripts/build_test_execution_plan.py`, fed from the approved verification plan, may draft `always` cases, `impact_paths` glob matches and evaluated triggers. It lists every other case in `unresolved_cases` and never excludes one. The draft is not dispatchable until the orchestrator resolves it here. It cannot authorize risk expansion or semantic narrowing, or reconstruct a mutation receipt.
 
 ## 4. PRE and first final cycle
 
 - `PRE_IMPLEMENT_TESTING` is outside this selector: it follows the approved `verification_plan` and `pre_test_execution_plan`, has no delta, builds no frontier, makes no `impact_based`/`trigger_based` selection and never invokes Jev here.
 - PRE evidence is never reusable by `TESTING`, even when the file set is unchanged. `implementation_feedback` is never reusable or counted as `executed` or `satisfied`.
-- The first post-implementation cycle fresh-runs every direct base obligation, then applies this selector to the actual delta.
+- The first post-implementation cycle runs every direct base obligation, then applies this selector to the actual delta.
 
 ## 5. Remediation cycles
 
 - Always rebuild impact assessment from the current remediation delta, not the original frontier or Jev assessment.
-- Rerun the check that exposed the repaired defect. Invalidate reuse whose evidence assumptions the repair affects.
+- Rerun the check that exposed the repaired defect.
 - Broaden scope when review/test evidence shows a wider blast radius, within the approval rule above.
 
 ## 6. Tester boundary
@@ -74,4 +74,4 @@ The optional Jev resolver (`jev_judge_batch`) stays `disabled`. Shadow runs only
 
 ## 8. Changing this policy
 
-Validation scenarios must still cover: always, active-trigger and direct cases stay selected; high-risk expansion cannot be narrowed; remediation uses its own delta; tester ownership is unchanged; PRE evidence and `implementation_feedback` are never reused; the first post-implementation cycle fresh-runs direct obligations. Keep workflow lifecycle validators and smoke tests green.
+Validation scenarios must still cover: always, active-trigger and direct cases stay selected; high-risk expansion cannot be narrowed; remediation uses its own delta; tester ownership is unchanged; PRE evidence and `implementation_feedback` are never reused; the first post-implementation cycle runs direct obligations. Keep workflow lifecycle validators and smoke tests green.

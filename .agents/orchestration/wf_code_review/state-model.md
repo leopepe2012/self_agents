@@ -13,7 +13,7 @@ Review an existing Git change set, triage findings, optionally remediate approve
 
 `PRE_IMPLEMENT_TESTING` remains defined for historical resume compatibility; new review remediation enters `REMEDIATION` directly after approval; `TESTING` remains the final post-remediation gate and consumes the orchestrator's inline verification mapping/handoff. Review-only paths never enter PRE, and test-only remediation goes straight to `TESTING`. Both phases are defined in [`ORCHESTRATOR.md`](../contracts/TESTING_CONTRACT.md#two-phase-testing-contract).
 
-`compile_validation` and `test_report` may record `executed` or valid `reused` evidence; selected obligations do not pass without current execution or valid same-workflow origin evidence.
+`compile_validation` may record `executed` or valid `reused` evidence. Every case selected for `TESTING` must run and pass in the current cycle.
 
 | State | Agent | Approval | Terminal |
 |---|---|---|---|

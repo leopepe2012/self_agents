@@ -848,7 +848,7 @@ def close_pre_unit(root, state, candidate, delivered):
     stales it. A repeated close of the same occurrence keeps the first observation. A
     named core boundary seals it as evidence, which its accepted delivery then pins.
     """
-    from knowledge_execution_units import pre_units, pre_ledger, pre_inputs_sha256, pre_aggregate, seal_pre_unit
+    from knowledge_execution_units import pre_units, pre_ledger, pre_unit_sha256, pre_aggregate, seal_pre_unit
     returned = candidate["execution"]["dispatch_return"]
     plan = load_json_object(root / state["artifacts"][PLAN_SLOT[PRE_STATE]])
     units, errors = pre_units(plan)
@@ -867,7 +867,7 @@ def close_pre_unit(root, state, candidate, delivered):
             k = candidate["execution"].get("project_knowledge") or {}
             result = {"occurrence": occurrence, "vector_ids": unit["vector_ids"], "observation": {
                 "checkout_oid": git_head(root),
-                "inputs_sha256": pre_inputs_sha256(root, unit.get("inputs")),
+                "inputs_sha256": pre_unit_sha256(root, unit),
                 "publication_seq": k.get("publication_seq", 0)}}
             active = k.get("outstanding_boundary")
             if active:
@@ -980,8 +980,8 @@ def preseal_parent(root, state, expected_state_sha256, phase):
     completed native lifecycle, a delta inside the boundary scope, and the
     boundary's own plan and cycle.
     """
-    from check_knowledge_targets import changed_paths_v2, evidence_bytes, strict_v6_git_boundary
-    from knowledge_core import context, pointer, require_claim, trusted_controls
+    from check_knowledge_targets import evidence_bytes, strict_v6_git_boundary
+    from knowledge_core import context, pointer, require_claim, trusted_controls, writer_delta
     from knowledge_lifecycle import for_resolution
     from knowledge_stage_evidence import tester_plan
     import knowledge_worktree as worktree
@@ -1005,9 +1005,9 @@ def preseal_parent(root, state, expected_state_sha256, phase):
     if not lifecycle or lifecycle.get("status") != "completed":
         _preseal_uncertain("Positive completed parent lifecycle required for preseal recovery")
     controls = trusted_controls(root, intent)
-    strict_v6_git_boundary(root, controls)
+    strict_v6_git_boundary(root, intent["planned_paths"], controls)
     pointer(root, workflow, boundary["baseline"])
-    if changed_paths_v2(root, boundary["baseline"]["ref"], controls=controls) - set(boundary["allowed_paths"]):
+    if writer_delta(root, workflow, k, boundary, controls) - set(boundary["allowed_paths"]):
         _preseal_uncertain("PRE delta outside parent scope")
     plan_ref = tester_plan(root, state)
     if plan_ref != boundary.get("tester_plan"):

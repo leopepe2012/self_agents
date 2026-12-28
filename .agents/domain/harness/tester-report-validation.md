@@ -16,7 +16,8 @@ Validate canonical fenced PRE Markdown and final JSON report evidence before tes
 - `check_dispatch_return.py` compares the decoded PRE `cycle_token`, so plain, single- and double-quoted spellings with an optional separated comment are one token. A missing, conflicting or malformed value in any matching fence never delivers, even beside a valid one. It judges liveness only; close still applies the full grammar. JSON report and sidecar tokens compare as strings.
 - There is no tester return correction. A malformed or unsupported report is refused at close and keeps the original cycle token; a substituted cycle token never delivers. Never edit, execute tests for or invent evidence in a refused report.
 
-- Delivery sealing uses `tester_report_evidence_paths`. It collects PRE observation and non-null blocker evidence; final case evidence, origin evidence, failure stack-trace/file/artifact refs. The manifest is pinned separately; report dependency pointers are resolved in sorted order and rechecked before seal CAS. `tester_cycle_bindings` projects current-cycle identity only. Typed declarations do not grant runtime reuse. Require ordinary same-instance freshness.
+- Delivery sealing uses `tester_report_evidence_paths`. It collects PRE observation and non-null blocker evidence; final case evidence and failure stack-trace/file/artifact refs. The manifest is pinned separately; report dependency pointers are resolved in sorted order and rechecked before seal CAS. `tester_cycle_bindings` projects current-cycle identity only. Typed declarations grant no runtime binding.
+- Every final plan decision must be `execute`. A passed or failed case needs `evidence_mode: executed` with evidence refs; a case that could not run may omit the mode. The label does not prove that the command ran.
 - `baseline_ready` needs the actual PRE report and manifest; `tests_passed` needs a current real POST execution. Never synthesize a passing payload or receipt.
 
 ## Reasons and decisions
@@ -51,6 +52,7 @@ Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/c
 
 ## Change history
 
+- [Final cases accepted only as executed in the current cycle](../../plans/2026-12-26-guard-simplification-s5/).
 - [Decoded cycle-token comparison](../../plans/2026-12-22-review-remediation/).
 
 - [Retired Harness and S return correction and S raw-versus-effective results](../../plans/2026-12-20-sessionless-phase2/).

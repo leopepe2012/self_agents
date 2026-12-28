@@ -126,8 +126,8 @@ def final_test(root, state):
             or data.get("cycle_token") != projected["cycle_token"]
             or report["ref"] != projected["report_ref"] or state["testing"].get("last_result") != expected_last):
         reject("Final tester evidence does not support completion")
-    # Existing normal testing guards remain authoritative for semantic validity
-    # of individual executed/reused cases. Reject explicit failure contradictions.
+    # verify_final_report below checks the individual executed cases.
+    # Reject explicit failure contradictions first.
     conclusion = data.get("conclusion") or {}
     if conclusion.get("result") != "passed" or conclusion.get("blocking_failures") or data.get("failures"):
         reject("Final test conclusion does not support completion")

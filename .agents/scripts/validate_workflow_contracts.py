@@ -810,22 +810,13 @@ def validate_runtime_template(model: StateModel) -> None:
         fail(path, "workflow with approval states must expose an approval runtime section")
 
 
-def validate_reuse_contract(workflow_dir: Path, model: StateModel) -> None:
+def validate_evidence_contract(model: StateModel) -> None:
     """Check declared evidence gates; dynamic evidence validity remains tester work."""
-    shared_contract_text = read_text(TESTING_CONTRACT_PATH)
     planner_text = read_text(ROOT / ".agents" / "agent_instructions" / "planner.md")
-    state_text = read_text(model.path)
-    required_shared_markers = {
-        "freshness_policy": "orchestrator missing reuse/freshness declaration",
-        "verification_handoff:": "orchestrator missing verification handoff declaration",
-    }
-    for marker, message in required_shared_markers.items():
-        if marker not in shared_contract_text:
-            fail(TESTING_CONTRACT_PATH, message)
+    if "verification_handoff:" not in read_text(TESTING_CONTRACT_PATH):
+        fail(TESTING_CONTRACT_PATH, "orchestrator missing verification handoff declaration")
     if "verification_mapping:" not in planner_text:
         fail(ROOT / ".agents" / "agent_instructions" / "planner.md", "missing verification mapping declaration")
-    if "valid `reused` evidence" not in state_text:
-        fail(model.path, "missing executed/reused evidence state description")
     for transition in model.transitions:
         if transition.event == "tests_passed" and "valid_evidence" not in transition.guard:
             fail(model.path, "tests_passed guard must require valid evidence")
@@ -1211,7 +1202,7 @@ def main(root: Path = DEFAULT_ROOT) -> int:
         validate_pre_implement_testing(model, workflow_dir.name)
         validate_reachability(model)
         validate_runtime_template(model)
-        validate_reuse_contract(workflow_dir, model)
+        validate_evidence_contract(model)
 
     if errors:
         print("Workflow contract validation FAILED:", file=sys.stderr)

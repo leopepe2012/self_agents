@@ -144,7 +144,7 @@ def local_legacy_ref(state,ref):
     return ref
 
 
-def approved_evidence_requirements(raw,*,reuse_policies=False):
+def approved_evidence_requirements(raw):
     """Read one reserved, closed JSON declaration block from approved Markdown.
 
     No generic Markdown/YAML projection, URI syntax or interpolation. Legacy
@@ -152,9 +152,8 @@ def approved_evidence_requirements(raw,*,reuse_policies=False):
     of the reserved keys rather than silently treating them as legacy.
     """
     declarations={}
-    policies={}
     found=False
-    marker=re.compile(r'(?<![\w])["\']?(?:evidence_requirements?|static_reuse)["\']?\s*:')
+    marker=re.compile(r'(?<![\w])["\']?evidence_requirements?["\']?\s*:')
     try:
         text=raw.decode("utf-8-sig")
     except UnicodeError:
@@ -167,21 +166,9 @@ def approved_evidence_requirements(raw,*,reuse_policies=False):
             reject("Expected one closed evidence_requirements JSON block")
         found=True
         value=strict_json(body.encode("utf-8"),"verification-plan declaration","candidate_stage_evidence_invalid")
-        if (not isinstance(value,dict) or set(value)-{"evidence_requirements","static_reuse"}
-                or not isinstance(value.get("evidence_requirements"),list)
-                or not isinstance(value.get("static_reuse",[]),list)):
+        if (not isinstance(value,dict) or set(value)!={"evidence_requirements"}
+                or not isinstance(value["evidence_requirements"],list)):
             reject("Invalid approved evidence_requirements declaration")
-        from run_cached_check import ALLOWLIST
-        for policy in value.get("static_reuse",[]):
-            if (not isinstance(policy,dict) or set(policy)!={"case_id","freshness_policy","command","expectation"}
-                    or not isinstance(policy["case_id"],str) or not policy["case_id"].strip()
-                    or policy["case_id"]!=policy["case_id"].strip()
-                    or policy["case_id"] in policies
-                    or policy["freshness_policy"]!="reuse_if_valid"
-                    or not isinstance(policy["command"],str) or policy["command"] not in ALLOWLIST
-                    or not isinstance(policy["expectation"],str) or not policy["expectation"].strip()):
-                reject("Invalid approved static reuse policy")
-            policies[policy["case_id"]]=policy
         for row in value["evidence_requirements"]:
             if (not isinstance(row,dict) or set(row)!={"phase","evidence_requirement"}
                     or not isinstance(row["phase"],str) or row["phase"] not in CYCLE_SLOTS):
@@ -196,9 +183,7 @@ def approved_evidence_requirements(raw,*,reuse_policies=False):
             if key in declarations:
                 reject("Duplicate approved evidence requirement for case/phase")
             declarations[key]=requirement
-    if any(("TESTING",case) not in declarations for case in policies):
-        reject("Static reuse policy requires a declared final case")
-    return policies if reuse_policies else declarations
+    return declarations
 
 
 def tester_cycle_bindings(root,state,token):
@@ -263,6 +248,10 @@ def verify_final_report(root,state,plan,report,*,require_success=True):
     evidence_bytes(root,report["source_change_ref"])
     if plan.get("draft") is True or plan.get("unresolved_cases"):
         reject("Final execution plan is unresolved")
+    decisions=plan.get("decisions",[])
+    if (not isinstance(decisions,list)
+            or any(not isinstance(row,dict) or row.get("mode")!="execute" for row in decisions)):
+        reject("Final execution plan decisions must all be execute")
     selected=plan.get("selected_cases")
     if not isinstance(selected,dict) or not selected:
         reject("Final execution plan lacks selected case set")
@@ -333,17 +322,13 @@ def verify_final_report(root,state,plan,report,*,require_success=True):
     for row in rows:
         mode=row.get("evidence_mode")
         observed=row["result"] in ("passed","failed")
-        if mode not in ("executed","reused") and (observed or mode is not None):
-            reject("Missing current evidence mode")
+        if mode!="executed" and (observed or mode is not None):
+            reject("Final case evidence must be executed in the current cycle")
         refs=row.get("evidence_refs",[])
         if not isinstance(refs,list) or (observed and not refs):
             reject("Case evidence references required")
         for ref in string_ids(refs,"case evidence"):
             evidence_bytes(root,ref)
-        if mode=="reused":
-            if row["result"]!="passed" or not row.get("validity_rationale") or not row.get("origin_evidence_ref"):
-                reject("Reused case lacks valid passed origin and assessment")
-            evidence_bytes(root,row["origin_evidence_ref"])
     return {row["classification"] for row in failures}
 
 
@@ -604,8 +589,6 @@ def tester_report_evidence_paths(report,*,pre):
     else:
         for row in report["case_results"]:
             paths.update(row.get("evidence_refs",[]))
-            if row.get("origin_evidence_ref"):
-                paths.add(row["origin_evidence_ref"])
         for row in report.get("failures",[]):
             if row.get("stack_trace_ref"):
                 paths.add(row["stack_trace_ref"])
@@ -1019,8 +1002,6 @@ def dependent_evidence(root,state,payload,phase=None):
         paths=set()
         for row in report["case_results"]:
             paths.update(row["evidence_refs"])
-            if row.get("origin_evidence_ref"):
-                paths.add(row["origin_evidence_ref"])
         refs["case_evidence"]=[dependency_pointer(root,ref) for ref in sorted(paths)]
     return refs
 

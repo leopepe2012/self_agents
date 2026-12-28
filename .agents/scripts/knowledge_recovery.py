@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from check_knowledge_targets import CheckError, evidence_bytes, digest_bytes, strict_json, ignored_runtime_ref
 from knowledge_bootstrap import _sync_dir
-from knowledge_core import pointer, closed, MUTATION, REVIEW, PASS, ROLES, effective_pass
+from knowledge_core import approved_scope, pointer, closed, MUTATION, REVIEW, PASS, ROLES, effective_pass
 from check_knowledge_targets import canonical_digest, verify_dispatch_registry, RECONCILE_CONTRACT
 from knowledge_bootstrap import verify_default_policy
 from workflow_definition import requires_default, TERMINAL
@@ -390,7 +390,7 @@ def admission_codes_for_stage(stage):
 
 def admission_observation(root, state, did, *, excluded=()):
     """Observe uncertainty before reproducing an error; an error is not proof of a native veto."""
-    from check_knowledge_targets import canonical_digest, capture_v2_baseline
+    from check_knowledge_targets import review_snapshot
     workflow = state["workflow_id"]
     k = state["execution"]["project_knowledge"]
     prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
@@ -450,7 +450,7 @@ def admission_observation(root, state, did, *, excluded=()):
             "result_index": [row for row in state.get("metadata", {}).get("raw_context", {}).get("agent_outputs", [])
                              if isinstance(row, dict) and row.get("dispatch_id") == did],
             "records": records, "markers": markers,
-            "workspace_digest": canonical_digest(capture_v2_baseline(root))}
+            "workspace_digest": review_snapshot(root, approved_scope(state), None, {})}
 
 
 def admission_certain(observation, did):
