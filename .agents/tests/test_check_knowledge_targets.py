@@ -1307,6 +1307,29 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
     def codes(self, data: dict) -> set[str]:
         return {item["code"] for item in data["findings"]}
 
+    def obligations(self, data: dict) -> set[tuple]:
+        return {(item["code"], item["capability"], item["path"]) for item in data["findings"]}
+
+    def complete(self, *, code: int = 0) -> dict:
+        """Fresh review readiness for the current tree, then `complete` against that receipt."""
+        digest = self.accept_review()
+        return self.reconcile("complete", "--review-receipt", self.review, "--review-receipt-sha256", digest,
+                              code=code)
+
+    def two_capabilities(self, *blocks: str, paths=None) -> None:
+        self.declare_two(*blocks)
+        self.pin(paths=paths or [DOCS[COUPON], DOCS[ORDER], SRC_A, SRC_B])
+
+    def declare_two(self, *blocks: str) -> None:
+        """An existing registry with COUPON and ORDER; both `update` their doc unless `blocks` replaces the plan."""
+        self.ws.write(INDEX, INDEX_HEAD + ROW_A + ROW_B)
+        self.save(self.policy, self.cli("status", "--contract", "v2")["policy_snapshot"])
+        update = lambda cap: (f"  - capability: {cap}\n    doc: {DOCS[cap]}\n    operation: update\n"
+                              "    capture_class: new_behavior\n    tasks: [TASK-001]\n")
+        self.ws.declare(fence("knowledge_bootstrap: false\n" + ("".join(blocks) if blocks else
+                              "knowledge_targets:\n" + update(COUPON) + update(ORDER))))
+        self.baseline = self.ws.capture_v2("two-capabilities")
+
     def test_bound_reconciliation_skips_only_live_policy_not_required_registry(self) -> None:
         import argparse
         from unittest.mock import patch
@@ -1319,7 +1342,7 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         self.write_feature()
         args = argparse.Namespace(workflow_id=WORKFLOW_ID, intent=self.intent,
             intent_sha256=self.intent_digest, phase="review", control_path=[PLAN],
-            dispatch_baseline=None, dispatch_baseline_sha256=None, allow_pending=False,
+            dispatch_baseline=None, dispatch_baseline_sha256=None,
             dispatch_id=None, previous_result=None, previous_result_sha256=None,
             review_receipt=None, review_receipt_sha256=None)
         with patch.object(targets, "resolve_knowledge_policy",
@@ -1346,51 +1369,84 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
             with self.assertRaisesRegex(targets.CheckError, "live policy invalid"):
                 targets.reconcile_intent(self.root, args, {"outcome": "passed", "findings": []})
 
-    def test_standalone_staging_reader_and_reconcile_hold_without_runtime_import(self) -> None:
-        import argparse
-        from unittest.mock import patch
-        sys.path.insert(0, str(SCRIPT.parent))
-        try:
-            import check_knowledge_targets as targets
-        finally:
-            sys.path.pop(0)
-        legacy = {"writer_dispatch_id": "impl-1", "before_writer_dispatch_ids": ["pre-1"]}
-        logical = {"contract": targets.UNIT_SCHEDULE_CONTRACT, "writer_unit_id": "TASK-001",
-                   "allowed_before_writer_units": [],
-                   "allowed_before_writer_checkpoints": ["PRE_IMPLEMENT_TESTING"],
-                   "must_reconcile_by": "IMPLEMENTATION_EXIT"}
-        # Prohibit the runtime import explicitly, even when a broader test
-        # runner has already inserted scripts/ into sys.path.
-        with patch.dict(sys.modules, {"knowledge_staging_schedule": None}):
-            with patch.object(targets, "evidence_bytes", return_value=json.dumps(legacy).encode()):
-                self.assertEqual(targets.read_staging_schedule(self.root, "schedule.json"), legacy)
-                self.assertEqual(targets.read_staging_schedule(self.root, "schedule.json",
-                                                               planning_only=True), legacy)
-            with patch.object(targets, "evidence_bytes", return_value=json.dumps(logical).encode()):
-                with self.assertRaises(targets.CheckError) as caught:
-                    targets.read_staging_schedule(self.root, "schedule.json")
-                self.assertEqual(caught.exception.code, "unit_staging_not_enabled")
-            for pinned, effective in ((logical, logical), (logical, legacy), (None, logical)):
-                with self.subTest(pinned=pinned, effective=effective):
-                    args = argparse.Namespace(workflow_id=WORKFLOW_ID,
-                                              loaded_intent={"staging_schedule": pinned},
-                                              verified_schedule=(effective, None))
-                    output = {}
-                    with self.assertRaises(targets.CheckError) as caught:
-                        targets.reconcile_intent(self.root, args, output)
-                    self.assertEqual(caught.exception.code, "unit_staging_not_enabled")
-                    self.assertEqual(output, {})
-
     def test_approved_bootstrap_result_review_completion(self) -> None:
+        # A.1: the source changed, no index and no doc exist yet. Only `complete` judges what is missing.
         self.pin()
-        self.write_feature()
+        self.ws.write(self.source, "new behavior\n")
+        self.assertEqual(self.reconcile("preflight")["outcome"], "ready")
         self.assertEqual(self.result()["outcome"], "passed")
+        missing = self.complete(code=1)
+        self.assertEqual(missing["outcome"], "failed")
+        self.assertLessEqual({("target_doc_pending", REFUND, self.doc),
+                              ("registry_operation_pending", REFUND, INDEX)}, self.obligations(missing))
+        self.write_feature()
         digest = self.accept_review()
         self.assertEqual(self.reconcile("complete", "--review-receipt", self.review,
                                         "--review-receipt-sha256", digest)["outcome"], "passed")
         self.ws.touch(self.source)
         self.assertIn("review_snapshot_mismatch", self.codes(self.reconcile(
             "complete", "--review-receipt", self.review, "--review-receipt-sha256", digest, code=1)))
+
+    def test_approved_bootstrap_snapshot_error_is_reported_while_missing(self) -> None:
+        # A.1: touching the source after review is its own error even when the doc and index are still missing.
+        self.pin()
+        self.ws.write(self.source, "new behavior\n")
+        self.assertEqual(self.result()["outcome"], "passed")
+        digest = self.accept_review()
+        self.ws.touch(self.source)
+        data = self.reconcile("complete", "--review-receipt", self.review, "--review-receipt-sha256", digest, code=1)
+        self.assertIn("review_snapshot_mismatch", self.codes(data))
+
+    def test_existing_registry_only_changed_capability_needs_its_doc(self) -> None:
+        # A.2: only the first source changed; the second target is not demanded merely for being planned.
+        self.two_capabilities()
+        self.ws.touch(SRC_A)
+        self.ws.edit_doc(COUPON)
+        self.assertEqual(self.result()["outcome"], "passed")
+        self.assertEqual(self.complete()["outcome"], "passed")
+
+    def test_existing_registry_second_source_reports_only_the_second_doc(self) -> None:
+        self.two_capabilities()
+        self.ws.touch(SRC_A)
+        self.ws.touch(SRC_B)
+        self.ws.edit_doc(COUPON)
+        self.assertEqual(self.result()["outcome"], "passed")
+        self.assertEqual(self.obligations(self.complete(code=1)), {("target_doc_pending", ORDER, DOCS[ORDER])})
+
+    def test_existing_registry_reverted_doc_is_still_missing(self) -> None:
+        self.two_capabilities()
+        baseline_doc = (self.root / DOCS[ORDER]).read_text(encoding="utf-8")
+        self.ws.touch(SRC_A)
+        self.ws.touch(SRC_B)
+        self.ws.edit_doc(COUPON)
+        self.ws.edit_doc(ORDER)
+        self.ws.write(DOCS[ORDER], baseline_doc)
+        self.assertEqual(self.result()["outcome"], "passed")
+        self.assertEqual(self.obligations(self.complete(code=1)), {("target_doc_pending", ORDER, DOCS[ORDER])})
+
+    def test_existing_registry_exact_rationale_replaces_the_second_doc(self) -> None:
+        rationale = ("no_knowledge_rationale:\n"
+                     f"  - capability: {ORDER}\n    code: no_behavior_change\n    capture_class: mechanical\n"
+                     f"    paths: [{SRC_B}]\n    note: Mechanical.\n")
+        update = (f"knowledge_targets:\n  - capability: {COUPON}\n    doc: {DOCS[COUPON]}\n    operation: update\n"
+                  "    capture_class: new_behavior\n    tasks: [TASK-001]\n")
+        self.two_capabilities(update, rationale, paths=[DOCS[COUPON], SRC_A, SRC_B])
+        self.ws.touch(SRC_A)
+        self.ws.touch(SRC_B)
+        self.ws.edit_doc(COUPON)
+        self.assertEqual(self.result()["outcome"], "passed")
+        self.assertEqual(self.complete()["outcome"], "passed")
+
+    def test_existing_registry_rationale_for_another_path_is_refused(self) -> None:
+        rationale = ("no_knowledge_rationale:\n"
+                     f"  - capability: {ORDER}\n    code: no_behavior_change\n    capture_class: mechanical\n"
+                     f"    paths: [{SRC_MISC}]\n    note: Mechanical.\n")
+        update = (f"knowledge_targets:\n  - capability: {COUPON}\n    doc: {DOCS[COUPON]}\n    operation: update\n"
+                  "    capture_class: new_behavior\n    tasks: [TASK-001]\n")
+        self.declare_two(update, rationale)
+        data = self.bind(paths=[DOCS[COUPON], SRC_A, SRC_B, SRC_MISC], code=1)
+        self.assertIn("rationale_path_mismatch", self.codes(data))
+        self.assertNotIn("knowledge_intent", data)
 
     def test_scope_drift_and_mapping_conflict(self) -> None:
         self.pin()
@@ -1401,18 +1457,6 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         self.assertIn("actual_capability_uncovered", self.codes(data))
         self.ws.write(INDEX, INDEX_HEAD + ROW_REFUND.replace("src/refund/**", "src/**"))
         self.assertIn("registry_conflict", self.codes(self.result(code=1)))
-
-    def test_pending_is_explicit_and_never_review_ready(self) -> None:
-        stage = ".baselines/staging.json"
-        self.save(stage, {"writer_dispatch_id": "writer", "before_writer_dispatch_ids": ["early"]})
-        self.baseline = self.ws.capture_v2("staged")
-        self.pin("--staging-ref", stage)
-        self.ws.write(self.source, "new behavior\n")
-        self.assertEqual(self.result(None, "--allow-pending", "--dispatch-id", "early")["outcome"], "pending")
-        self.assertIn("registry_operation_pending", self.codes(self.result(code=1)))
-        self.assertIn("target_doc_pending", self.codes(self.reconcile("review", code=1)))
-        self.write_feature()
-        self.assertEqual(self.reconcile("review")["outcome"], "passed")
 
     def test_vp021_initial_bind_reports_pinned_registry_conflict(self) -> None:
         snapshot = (self.root / self.policy).read_bytes()
@@ -1456,21 +1500,6 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
                 self.assertEqual((self.root / self.policy).read_bytes(), snapshot)
                 self.assertNotIn("knowledge_intent", output)
 
-    def test_preflight_and_accepted_result_rollback(self) -> None:
-        stage = ".baselines/staging.json"
-        self.save(stage, {"writer_dispatch_id": "writer", "before_writer_dispatch_ids": ["early"]})
-        self.baseline = self.ws.capture_v2("staged")
-        self.pin("--staging-ref", stage)
-        self.assertEqual(self.reconcile("preflight")["outcome"], "ready")
-        self.write_feature()
-        previous = ".baselines/result.json"
-        digest = self.save(previous, self.result())
-        self.ws.delete(INDEX)
-        self.ws.delete(self.doc)
-        data = self.result(None, "--allow-pending", "--dispatch-id", "early", "--previous-result", previous,
-                           "--previous-result-sha256", digest, code=1)
-        self.assertIn("completed_obligation_rolled_back", self.codes(data))
-
     def test_extend_sources_intent_round_trip(self) -> None:
         self.ws.write(INDEX, INDEX_HEAD + ROW_A)
         self.save(self.policy, self.cli("status", "--contract", "v2")["policy_snapshot"])
@@ -1489,9 +1518,8 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         self.ws.edit_doc(COUPON)
         self.assertEqual(self.reconcile("review")["outcome"], "passed")
 
-    def test_pending_without_staging_ref_and_bad_evidence(self) -> None:
+    def test_bad_evidence_is_refused(self) -> None:
         self.pin()
-        self.result(None, "--allow-pending", code=2)
         self.reconcile("result", code=2)
         self.reconcile("complete", code=2)
         self.ws.touch(self.intent)
@@ -1573,8 +1601,11 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         self.ws.write(INDEX, INDEX_HEAD + ROW_REFUND.replace("src/refund/**", "src/refund/**, src/ledger/**"))
         self.ws.write(new_source, "new ledger behavior\n")
         self.assertEqual(self.result()["outcome"], "passed")
+        # Removing the written doc is a missing obligation, reported where completion is judged.
+        digest = self.accept_review()
         self.ws.delete(self.doc)
-        self.assertIn("completed_obligation_rolled_back", self.codes(self.reconcile("preflight", code=1)))
+        self.assertIn("target_doc_pending", self.codes(self.reconcile(
+            "complete", "--review-receipt", self.review, "--review-receipt-sha256", digest, code=1)))
 
     def test_revision_explicit_rationale_promotion(self) -> None:
         initial = ("knowledge_bootstrap: false\nknowledge_targets: []\n"
@@ -1640,129 +1671,6 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         finding = next(item for item in data["findings"] if item["code"] == "revision_unreconciled_delta")
         detail = finding["detail"].lower()
         self.assertTrue(self.source in detail or "unavailable" in detail or "path detail" in detail)
-
-    def test_kgf_raw_reconcile_accepts_verified_schedule_state(self) -> None:
-        """VP-010: a lone schedule-state input is a structured refusal, never argparse."""
-        self.pin()
-        self.save(".baselines/schedule-state.json", {"contract": "knowledge-runtime-state/v1"})
-        completed = subprocess.run(
-            [sys.executable, str(SCRIPT), "reconcile", "--contract", "v2",
-             "--workflow-id", WORKFLOW_ID, "--phase", "result",
-             "--intent", self.intent, "--intent-sha256", self.intent_digest,
-             "--control-path", PLAN, "--schedule-state", ".baselines/schedule-state.json",
-             "--root", str(self.root)],
-            cwd=self.root, capture_output=True, text=True, encoding="utf-8")
-        output = completed.stdout + completed.stderr
-        self.assertNotIn("unrecognized arguments", output,
-                         "reconcile must parse --schedule-state")
-        self.assertNotIn("invalid choice", output)
-        try:
-            data = json.loads(completed.stdout)
-        except ValueError:
-            self.fail(f"reconcile --schedule-state was rejected before execution: {completed.stderr.strip()}")
-        self.assertNotEqual(data.get("outcome"), "passed")
-        self.assertTrue(data.get("findings"), "a lone schedule-state input must refuse")
-
-    def test_kgf_effective_schedule_chain_applies_only_after_its_frontier(self) -> None:
-        """VP-009/VP-010: exact approval and chronology gate the effective schedule."""
-        sys.path.insert(0, str(SCRIPT.parent))
-        from knowledge_staging_schedule import APPROVAL, CONTRACT, effective_schedule, read_chain
-        from check_knowledge_targets import CheckError, canonical_digest
-
-        workflow = WORKFLOW_ID
-        folder = f".agents/orchestration/runtime/{workflow}-evidence/"
-
-        def write(name: str, value: object) -> dict:
-            ref = folder + name
-            self.ws.write(ref, json.dumps(value, sort_keys=True))
-            return {"ref": ref, "sha256": sha256((self.root / ref).read_bytes())}
-
-        prior = {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["P1"]}
-        amended = {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["P1", "T2"]}
-        intent_value = {"contract": "knowledge-intent/v2", "workflow_id": workflow,
-                        "staging_schedule": prior}
-        intent = write("kgf-intent.json", intent_value)
-        provenance = write("kgf-provenance.json", {
-            "intent": intent,
-            "authorization": {
-                "operation_id": f"{workflow}:bind-{'a' * 64}",
-                "revision": "a" * 64,
-            },
-        })
-        boundary = write("kgf-boundary.json", {"dispatch_id": "P1", "entry_sequence": 0})
-        resolution = write("kgf-resolution.json", {"boundary": boundary})
-
-        def amendment(name: str, *, count: int = 1, sequence: int = 0,
-                      history=(), boundary_prefix=None, prior_digest=None,
-                      approval_ref: str = "user-approval:amend-1",
-                      previous=None, new_schedule=None) -> dict:
-            body = {"contract": CONTRACT, "workflow_id": workflow, "intent": intent,
-                    "prior_schedule_digest": prior_digest or canonical_digest(prior),
-                    "new_schedule": new_schedule or amended,
-                    "previous_amendment": previous, "after_boundary_count": count,
-                    "boundary_prefix_digest": canonical_digest(
-                        boundary_prefix if boundary_prefix is not None else [resolution][:count]),
-                    "entry_sequence": sequence,
-                    "history_digest": canonical_digest(list(history)),
-                    "intent_provenance": provenance,
-                    "authorization": {
-                        "operation_id": f"{workflow}:amend-staging-schedule-{'c' * 64}",
-                        "revision": "c" * 64,
-                    },
-                    "reason": "fixture amendment"}
-            approval = write(name + "-approval.json", {"contract": APPROVAL,
-                                                       "confirmed": True,
-                                                       "approval_ref": approval_ref,
-                                                       "amendment": body})
-            return write(name + ".json", {**body, "approval": approval})
-
-        record = amendment("kgf-amendment")
-        knowledge = {"intent": intent, "boundary_history": [resolution],
-                     "intent_provenance": [provenance], "staging_amendments": [record]}
-        state = {"workflow_id": workflow, "history": [],
-                 "execution": {"project_knowledge": knowledge}}
-        self.assertEqual([ref for ref, _ in read_chain(self.root, state, historical=True)],
-                         [record])
-        self.assertEqual(effective_schedule(self.root, state, intent_value, frontier=0,
-                                            historical=True), (prior, None))
-        self.assertEqual(effective_schedule(self.root, state, intent_value, frontier=1,
-                                            historical=True), (amended, record))
-        unamended = {"workflow_id": workflow, "history": [],
-                     "execution": {"project_knowledge": {**knowledge,
-                                                         "staging_amendments": []}}}
-        self.assertEqual(read_chain(self.root, unamended, historical=True), [])
-        self.assertEqual(effective_schedule(self.root, unamended, intent_value, historical=True),
-                         (prior, None))
-
-        def refused(candidate: dict, pattern: str, state_value=state) -> None:
-            with self.assertRaisesRegex(CheckError, pattern):
-                read_chain(self.root, {**state_value,
-                                       "execution": {"project_knowledge": {
-                                           **state_value["execution"]["project_knowledge"],
-                                           "staging_amendments": [candidate]}}}, historical=True)
-
-        refused(amendment("kgf-wrong-approval", approval_ref="plan-approval"),
-                "Exact user approval")
-        refused(amendment("kgf-wrong-prior", prior_digest=canonical_digest(amended)),
-                "prior schedule")
-        history = [{"sequence": 1, "from_state": "PLANNING", "to_state": "PLAN_REVIEW"}]
-        past = {"workflow_id": workflow, "history": history,
-                "execution": {"project_knowledge": {**knowledge,
-                                                    "staging_amendments": []}}}
-        refused(amendment("kgf-past-boundary", count=0, sequence=1, history=history),
-                "cannot authorize a boundary in the past", past)
-        refused({"ref": folder + "missing.json", "sha256": "0" * 64},
-                "Missing evidence or SHA-256 mismatch")
-
-
-    def test_staging_rejects_writer_and_unknown_dispatch(self) -> None:
-        stage = ".baselines/staging.json"
-        self.save(stage, {"writer_dispatch_id": "writer", "before_writer_dispatch_ids": ["early"]})
-        self.pin("--staging-ref", stage)
-        for dispatch in ("writer", "unknown"):
-            self.assertIn("staging_deadline_reached", self.codes(self.result(
-                None, "--allow-pending", "--dispatch-id", dispatch, code=1)))
-        self.assertEqual(self.result(None, "--allow-pending", "--dispatch-id", "early")["outcome"], "pending")
 
     def test_removed_existing_registry_cannot_disable(self) -> None:
         self.ws.write(INDEX, INDEX_HEAD + ROW_A)
@@ -1830,12 +1738,17 @@ class KnowledgeV2EnforcementTests(unittest.TestCase):
         self.reconcile("review", "--control-path", self.doc, code=2)
 
     def test_history_and_nonempty_target_required(self) -> None:
+        # A.3: review stays ready; only `complete` reports a doc without its history link.
         self.pin()
         self.write_feature()
         self.ws.write(self.doc, "# No history\n")
-        self.assertIn("history_reference_missing", self.codes(self.reconcile("review", code=1)))
+        self.assertEqual(self.obligations(self.complete(code=1)), {("history_reference_missing", REFUND, self.doc)})
+
+    def test_history_and_nonempty_target_required_empty_doc(self) -> None:
+        self.pin()
+        self.write_feature()
         self.ws.write(self.doc, "")
-        self.assertIn("target_doc_empty", self.codes(self.reconcile("review", code=1)))
+        self.assertEqual(self.obligations(self.complete(code=1)), {("target_doc_empty", REFUND, self.doc)})
 
 
 

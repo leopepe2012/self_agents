@@ -7,7 +7,7 @@ No approval, new dispatch permission or mutable registry is created here.
 import re
 
 from check_knowledge_targets import (
-    CheckError, canonical_digest, digest_bytes, evidence_bytes, fenced_parts,
+    CheckError, DOMAIN, canonical_digest, digest_bytes, evidence_bytes, fenced_parts,
     read_optional_bytes, strict_json, relative_posix,
 )
 
@@ -267,16 +267,39 @@ def verify_context(graph, plan, *, approval=None, states=None):
             reject("Implementation tasks missing from execution-unit projection")
 
 
-def verify_dispatch(graph, plan, phase, role, scope, *, unit_id=None):
+def is_knowledge_path(path):
+    """The capability index or a document beside it; in a missing-knowledge repair anything else is code."""
+    return path.casefold().startswith(DOMAIN)
+
+
+def verify_implementer_ownership(graph, paths):
+    """Every path belongs to some implementer task, whatever its phase."""
+    if graph is None:
+        return
+    owned={p for task in graph["tasks"].values() if task["role"]=="implementer" for p in task["paths"]}
+    if not set(paths)<=owned:
+        reject("Knowledge paths lack an implementer task: "+", ".join(sorted(set(paths)-owned)))
+
+
+def verify_dispatch(graph, plan, phase, role, scope, *, unit_id=None, repair=None, partial=False):
+    """`repair` names the documents of a verified missing-knowledge repair: they are owned per file and
+    only the code beside them, if any, follows this phase's tasks. `partial` marks a bound debt union,
+    which may cover less than those tasks."""
     if graph is None or role=="code_reviewer":
         return
     if not isinstance(scope,list) or any(not isinstance(p,str) for p in scope):
         reject("Trace dispatch requires exact allowed_paths")
     tasks=[task for task in graph["tasks"].values() if task["state"]==phase and task["role"]==role]
     allowed={p for task in tasks for p in task["paths"]}
+    if repair is not None:
+        verify_implementer_ownership(graph,repair)
+        scope=set(scope)-set(repair)
+        if not scope:
+            return
+        allowed={p for p in allowed if not is_knowledge_path(p)}
     if not set(scope)<=allowed:
         reject(phase+": dispatch scope exceeds declared task ownership")
-    if role=="implementer" and unit_id is None and set(scope)!=allowed:
+    if role=="implementer" and unit_id is None and not partial and set(scope)!=allowed:
         reject(phase+": dispatch omits declared implementer task paths")
 
 

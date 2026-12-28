@@ -75,7 +75,7 @@ def verify_plan_contract(knowledge,plan,scope):
 def verify_live_plan(root,knowledge,plan,scope):
     verify_plan_contract(knowledge,plan,scope)
     from knowledge_execution_units import require_supported_execution
-    require_supported_execution(knowledge, plan, scope)
+    require_supported_execution(plan)
     if plan.get("verification_revision_identity"):
         from check_knowledge_targets import baseline_entry
         identity=retained_revision_identity(root,plan["workflow_id"],plan)

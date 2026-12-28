@@ -72,18 +72,16 @@ def main(argv: list[str] | None = None) -> int:
                                          "core-admission-refusal", "core-prepare", "core-arm", "core-resolve",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
                                          "core-complete", "core-history", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent"), required=True)
-    parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare","amend-staging-schedule","finalize-return"))
+    parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare","finalize-return"))
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
     parser.add_argument("--control-path", action="append", default=[])
-    parser.add_argument("--staging-ref")
     parser.add_argument("--verification-revision")
     parser.add_argument("--propose-opt-in-bootstrap", action="store_true")
     parser.add_argument("--supersede-rationale", action="append", type=sha_arg, default=[])
     parser.add_argument("--dispatch-id")
     parser.add_argument("--dispatch-baseline")
     parser.add_argument("--dispatch-baseline-sha256", type=sha_arg)
-    parser.add_argument("--allow-pending", action="store_true")
     parser.add_argument("--capture-boundary", action="store_true")
     output = {"outcome": "passed", "findings": [], "transition_authorized": False}
     args=root=state=None
@@ -111,12 +109,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.state != f".agents/orchestration/runtime/{workflow}.json":
             refuse("Core operation requires canonical state reference")
         journal(root,state)
-        if args.phase != "scope-plan" and (args.control_path or args.staging_ref or args.verification_revision):
+        if args.phase != "scope-plan" and (args.control_path or args.verification_revision):
             refuse("Scope arguments apply only to staged scope-plan")
         if (args.phase.startswith(("activation-", "core-")) and any((args.implementation_plan,
                 args.planned_path, args.propose_opt_in_bootstrap, args.supersede_rationale,
                 args.dispatch_id, args.dispatch_baseline, args.dispatch_baseline_sha256,
-                args.allow_pending, args.capture_boundary))):
+                args.capture_boundary))):
             refuse("Unexpected legacy checkpoint arguments for staged operation")
         preview_phases=("core-request-build","core-request-preflight")
         if args.expected_state_sha256:
@@ -157,9 +155,6 @@ def main(argv: list[str] | None = None) -> int:
                 from knowledge_activation import plan_check, bind_checked
                 preview=(plan_check if operation=="activation-plan" else bind_checked)(root,state,request)
                 output.update(outcome=preview["outcome"],findings=preview["findings"])
-            elif operation=="amend-staging-schedule":
-                from knowledge_staging_schedule import proposal
-                output.update(proposal(root,state,request))
             elif operation=="finalize-return":
                 # Shape and pinned bytes only; the live CAS revalidates all.
                 from knowledge_core import pointer, context, MUTATION, REVIEW
@@ -227,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
             if not requires_default(state) or state.get("current_state") in TERMINAL:
                 refuse("Scope-plan requires nonterminal v6 delivery candidate")
             if any((args.propose_opt_in_bootstrap, args.supersede_rationale, args.dispatch_id,
-                    args.dispatch_baseline, args.dispatch_baseline_sha256, args.allow_pending, args.capture_boundary)):
+                    args.dispatch_baseline, args.dispatch_baseline_sha256, args.capture_boundary)):
                 refuse("Unexpected checkpoint arguments for scope-plan")
             verify_default_policy(root, state)
             workflow = state["workflow_id"]
@@ -251,17 +246,16 @@ def main(argv: list[str] | None = None) -> int:
                                        "sha256":digest_bytes(evidence_bytes(root,args.verification_revision))}
             output.update(scope_check=make_scope_check(root, workflow, args.implementation_plan,
                           k["policy"]["sha256"], args.planned_path, obj(state.get("artifacts"), "Artifacts"),
-                          args.control_path, args.staging_ref,
-                          verification_revision=verification_revision,revision_state=state), outcome="scope_checked")
+                          args.control_path, verification_revision=verification_revision,revision_state=state), outcome="scope_checked")
         elif args.phase == "bootstrap":
             if any((args.implementation_plan, args.planned_path, args.propose_opt_in_bootstrap,
                     args.supersede_rationale, args.dispatch_id, args.dispatch_baseline,
-                    args.dispatch_baseline_sha256, args.allow_pending, args.capture_boundary)):
+                    args.dispatch_baseline_sha256, args.capture_boundary)):
                 refuse("Unexpected checkpoint arguments for bootstrap")
             output.update(propose(root, args.state, state))
         else:  # verify; phase_kind admitted core v6 only
             if any((args.implementation_plan,args.planned_path,args.propose_opt_in_bootstrap,args.supersede_rationale,
-                    args.dispatch_id,args.dispatch_baseline,args.dispatch_baseline_sha256,args.allow_pending,args.capture_boundary)):
+                    args.dispatch_id,args.dispatch_baseline,args.dispatch_baseline_sha256,args.capture_boundary)):
                 refuse("Core verification is read-only and accepts no legacy checkpoint arguments")
             issues=knowledge_runtime_errors(root,state)
             if issues:

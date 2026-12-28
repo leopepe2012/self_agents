@@ -58,7 +58,9 @@ def validate(root, value, source_path, *, knowledge=True, quarantined=()):
         reject("; ".join(errors))
 
 
-def current_return(root, state, event, *, advisor_route=False):
+def current_return(root, state, event, *, accepted_review=False):
+    """Latest return of this stage. `accepted_review` lets a verified advisor or missing-knowledge
+    route leave an accepted review on `findings_found`."""
     k, _, workflow = context(root, state)
     records = closed(root, workflow, k)
     if not records:
@@ -75,7 +77,7 @@ def current_return(root, state, event, *, advisor_route=False):
     payload, issues = committed_payload(root,workflow,boundary,resolution)
     report = pointer(root, workflow, committed_pointer(root,workflow,boundary,resolution,"acceptance"))
     matches_event = payload.get("proposed_event") == event or (
-        advisor_route and state["current_state"] == "CODE_REVIEW" and event == "findings_found"
+        accepted_review and state["current_state"] == "CODE_REVIEW" and event == "findings_found"
         and payload.get("proposed_event") == "review_accepted" and resolution["outcome"] == "accepted")
     if (issues or not matches_event or payload.get("dispatch_id") != boundary["dispatch_id"]
             or report["schema"]["outcome"] != "valid" or report["dispatch_boundary"]["outcome"] != "verified"
@@ -254,18 +256,16 @@ def settled_frontier(root,state):
 
 
 def implementation_exit_aggregate(root,state):
-    """Live mandatory-unit and logical debt gate for implementation exit."""
+    """Live mandatory-unit gate for implementation exit; reuse-only paths are reconciled once more."""
     from knowledge_execution_units import aggregate, current_projection, reuse_only_paths
     k=state["execution"]["project_knowledge"]
     workflow=state["workflow_id"]
     plan=current_projection(root,state)
     proof=aggregate(root,state,plan,closed(root,workflow,k),k["intent"]["sha256"])
-    if proof is not None and ("knowledge_writer_receipt" in proof or reuse_only_paths(plan)):
+    if proof is not None and reuse_only_paths(plan):
         from knowledge_core import reconcile
         current_k,intent,current_workflow=context(root,state)
-        preflight=reconcile(root,current_workflow,current_k,intent,"preflight",state=state)
-        if preflight.get("pending") != []:
-            reject("Implementation exit has live outstanding logical knowledge debt")
+        reconcile(root,current_workflow,current_k,intent,"preflight",state=state)
     return proof
 
 
@@ -288,6 +288,9 @@ def proposal(root, state, request, *, audit=None):
     from knowledge_request_validation import validate_request
     validate_request("transition-publish",request)
     event, target = request["event"], request["target"]
+    missing_knowledge = target != "COMPLETED" and "completion" in request
+    if missing_knowledge and source != "CODE_REVIEW":
+        reject("Missing-knowledge evidence applies only to CODE_REVIEW")
     if target not in ("BLOCKED","CANCELLED"):
         # Design §4.4: debt or a pending integrated return blocks every forward move, so a
         # direct or preflight proposal never approves what the publisher refuses.
@@ -387,11 +390,9 @@ def proposal(root, state, request, *, audit=None):
         reject("Pending direct revision cannot authorize another core entry")
     if source == "REMEDIATION_APPROVAL" and event == "approved":
         if target=="TESTING":
-            from knowledge_core import reconcile
-            current_k,intent,current_workflow=context(root,state)
-            preflight=reconcile(root,current_workflow,current_k,intent,"preflight",state=state)
-            if preflight.get("pending"):
-                reject("Test-only remediation cannot bypass outstanding knowledge writer obligations")
+            from knowledge_transition_history import missing_knowledge_repair
+            if missing_knowledge_repair(root,state,closed(root,workflow,k)) is not None:
+                reject("Test-only remediation cannot replace an open missing-knowledge repair")
         approval=state["approval"]
         if approval.get("remediation_status") not in ("approved", "granted"):
             reject("Recorded remediation approval required")
@@ -419,6 +420,11 @@ def proposal(root, state, request, *, audit=None):
                                           decision_pointer=request["decision"])
         audit["source_state_sha256"] = refusal["state_sha256"]
     elif source in CORE:
+        if missing_knowledge:
+            from knowledge_transition_history import verify_missing_knowledge
+            verify_missing_knowledge(root,workflow,decision,{"completion":request["completion"],
+                "resolution":(k.get("boundary_history") or [None])[-1],
+                "intent":k["intent"],"plan_check":k["plan_check"]},historical=False)
         advisor_route=source=="CODE_REVIEW" and event=="findings_found" and "advisor_check" in decision
         if advisor_route:
             audit["advisor"]=advisor_routing(root,state,decision)
@@ -441,7 +447,8 @@ def proposal(root, state, request, *, audit=None):
                 reject("Recovery BLOCKED decision differs from original logical slot or blocker")
             payload=None
         else:
-            _, resolution, payload = current_return(root, state, event, advisor_route=advisor_route)
+            _, resolution, payload = current_return(root, state, event,
+                                                    accepted_review=advisor_route or missing_knowledge)
         audit["resolution"]=k["boundary_history"][-1]
         if source=="IMPLEMENTATION" and target=="TESTING":
             proof=implementation_exit_aggregate(root,state)
@@ -481,12 +488,15 @@ def proposal(root, state, request, *, audit=None):
     result = copy.deepcopy(state)
     if event=="plan_revision_ready" and target=="PRE_IMPLEMENT_TESTING":
         result["execution"]["project_knowledge"].pop("direct_revision",None)
-    if target == "COMPLETED":
+    if target == "COMPLETED" or missing_knowledge:
+        # One final reconciliation decides both ways: only a pass completes, only a failure reopens.
         settled_frontier(root,state)
         final_test(root,state)
         receipt = complete(root,state)
-        if not same_reconciliation(receipt, pointer(root,workflow,request["completion"])) or receipt.get("outcome") not in PASS:
-            reject("Current completion evidence differs or is not successful")
+        if (not same_reconciliation(receipt, pointer(root,workflow,request["completion"]))
+                or (receipt.get("outcome") in PASS) == missing_knowledge):
+            reject("Current completion evidence differs or does not support this transition")
+    if target == "COMPLETED":
         result["execution"]["project_knowledge"]["completion"] = request["completion"]
         if (state["execution"].get("advisor_reconciliation") or {}).get("completion_profile")=="advisor-completion/v1":
             from advisor_reconciliation_runtime import prepare_completion
@@ -495,8 +505,6 @@ def proposal(root, state, request, *, audit=None):
             audit["advisor"] = observed["raw_verdict"]
             audit["advisor_completion"] = projection["terminal_assessment"]
             audit["advisor_assessment"] = observed
-    elif "completion" in request:
-        reject("Completion evidence applies only to terminal completion")
     agent, approval_required, terminal = states[target]
     result.update(previous_state=source,current_state=target,active_agent=agent,
                   status={"COMPLETED":"completed","CANCELLED":"cancelled","DEFERRED":"deferred","BLOCKED":"blocked"}.get(target,"running"))
@@ -637,9 +645,9 @@ def ordinary_update(root,state,request):
     for key in ("project_knowledge","stage_clock","dispatch_return","advisor_reconciliation","review_cycle","max_review_cycles","retry_count"):
         if old.get(key)!=new.get(key):
             reject("Ordinary update cannot replace independently owned execution block: "+key)
-    for key in ("cycle","max_cycles"):
+    for key in ("cycle","max_cycles","source_state"):
         if state["testing"].get(key)!=updated["testing"].get(key):
-            reject("Ordinary update cannot change testing cycle or budget")
+            reject("Ordinary update cannot change testing source, testing cycle or budget")
     k=old["project_knowledge"]
     _retired_refusal(k)
     active=k.get("outstanding_boundary") or k.get("expected_review")

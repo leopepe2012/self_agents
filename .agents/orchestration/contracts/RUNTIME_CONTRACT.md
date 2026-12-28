@@ -24,7 +24,7 @@ This is the canonical runtime contract. The orchestrator reads and applies it wh
 | Publication | An ambiguous publication, or one that stays pending after a crash; a confirmed post-commit failure; a lost finalization acknowledgment |
 | History | Investigation of an abnormal status or history; replay of a pre-cutover record |
 | PRE | More than one declared PRE unit; a stale, skipped or failed PRE unit; a PRE revision |
-| Staged plans | PRE debt migration; POST repair, also of an unstaged shared path; post-unit remediation reapproval |
+| Units and knowledge | POST repair; post-unit remediation reapproval; an open missing-knowledge repair |
 
 These ordinary situations are not exceptions:
 
@@ -33,7 +33,7 @@ These ordinary situations are not exceptions:
 - a first forward transition that has no earlier accepted head to withdraw;
 - the waiting debt between integration and valid finalization.
 
-Ordinary delivery needs only this contract for its runtime rules: inspection, first admission, one declared PRE unit, a knowledge writer, an approved ordered handover, a successful return, completion with its history verification, and the exit inventory. A link to a recovery section inside an ordinary rule is not a trigger by itself. If you cannot tell whether a case is exceptional, read the recovery contract. A wider loading condition in `ORCHESTRATOR.md` also applies. Never infer that a process stopped, and never retry automatically.
+Ordinary delivery needs only this contract for its runtime rules: inspection, first admission, one declared PRE unit, an approved [ordered handover](./PLANNING_CONTRACT.md#ordered-shared-path-handover), a successful return, completion with its history verification, and the exit inventory. A link to a recovery section inside an ordinary rule is not a trigger by itself. If you cannot tell whether a case is exceptional, read the recovery contract. A wider loading condition in `ORCHESTRATOR.md` also applies. Never infer that a process stopped, and never retry automatically.
 
 ## Loading a Workflow
 
@@ -191,9 +191,9 @@ For a `result-contract/v1` result `check_result_contract.py` supplies evidence f
 
 **What stays pinned**
 
-- Intent, policy, approval, the exact plan and cumulative scope, declarations and their digest, baseline and prospective registry maps, accuracy hashes and staging evidence are immutable. Pin the raw returned bytes.
+- Intent, policy, approval, the exact plan and cumulative scope, declarations and their digest, baseline and prospective registry maps and accuracy hashes are immutable. Pin the raw returned bytes.
 - The initial baseline must be current outside verified controls. The pinned initial registry is required.
-- A revision keeps the original baseline and policy, prior intents and prior results. Match the current bytes to the last accepted result, even if that result is pending. Its registry rows are the transition floor. Preserve fulfilled documents and obligations.
+- A revision keeps the original baseline and policy, prior intents and prior results. Match the current bytes to the last accepted result. Its registry rows are the transition floor.
 - Promote a rationale only with new explicit approval, and give the prior normalized SHA-256 digests in plan and bind. A revision never weakens a decision, removes a target or changes the registry destructively. Repeat these checks even if the topology skips PLAN_REVIEW.
 
 **Controls and baseline**
@@ -204,8 +204,9 @@ For a `result-contract/v1` result `check_result_contract.py` supplies evidence f
 
 **Outcomes**
 
-- Child-authored receipts, hashes or exclusions are never authority. Reconciliation at result, review and completion accepts only structured `passed`, `enabled_no_capture_required` or a legitimate `not_enabled`. Result alone also accepts an explicitly scheduled `pending`. Missing, malformed or unknown outcomes block even on exit 0.
-- Even when pending, refuse unexpected registry rows, a deleted registry, invalid changed documents and changed accuracy evidence.
+- Child-authored receipts, hashes or exclusions are never authority. Reconciliation at result, review and completion accepts only structured `passed`, `enabled_no_capture_required` or a legitimate `not_enabled`. Missing, malformed or unknown outcomes block even on exit 0.
+- Every phase refuses unapproved paths, undeclared documents, unexpected registry rows, a deleted registry and changed accuracy evidence. Only [unfinished approved knowledge](#knowledge-completeness) waits until completion.
+- Index bytes that change while the rows stay the same refuse at once. The comparison covers the intent's transition registry, the previous result and the dispatch's own preflight, also for a failed return. The code depends on the comparison, and core reconciliation may wrap the finding in its own refusal. A return refused this way is not published and its boundary stays open.
 - Preserve the checkpoint sequence and previous receipts. Never hide an unauthorized write by reverting it.
 - Allow one index writer per workflow and verify ownership before and after. Reject concurrent changes. Partial rows must match the last accepted or the final approved mappings. This implies no cross-process locking and no detection of identical edits.
 - Bind review readiness to the actual accepted event and cycle. At completion compare aggregate bytes, modes, absence, registry and accuracy identities. A changed intent or relevant snapshot needs a new review, never a substitute receipt.
@@ -371,20 +372,20 @@ Before you change the adapter, the host server or the native hooks, read [Host a
 - `operation(operation_id)` returns the original result and revision, not the latest state. **After a lost reply call it first.** `pending` needs reconciliation. `operation_not_found` does not prove that nothing ran. No lookup, replay or restart issues another launch.
 - `tester_stage({argv})` opens, closes or abandons a tester stage with a fixed root. Check `exit_code` and `output`.
 
-`python .agents/scripts/knowledge_runtime.py --root . --state <canonical-runtime-ref> --phase <phase>` only checks and proposes. Pass `--core-request <ref>` where required. Retain its exact output with `put_evidence` and publish with `submit`, never through the CLI. `ordinary-publish` takes `{candidate: pointer}`. `transition-publish` takes `{event,target,decision}`, plus `completion` only at completion.
+`python .agents/scripts/knowledge_runtime.py --root . --state <canonical-runtime-ref> --phase <phase>` only checks and proposes. Pass `--core-request <ref>` where required. Retain its exact output with `put_evidence` and publish with `submit`, never through the CLI. `ordinary-publish` takes `{candidate: pointer}`. `transition-publish` takes `{event,target,decision}`, plus `completion` at completion or for [missing knowledge](#knowledge-completeness).
 
 The decision is an `orchestrator-transition-decision/v1` with `workflow_id`, `from_state`, `event`, `to_state`, `guard`, `rationale`, nonempty immutable `evidence`, and `approval_ref` for an explicit approval. Topology, return, tester delivery and candidate validity are checked. You evaluate the semantics. No exit code alone is approval.
 
 | When | Required core operation |
 |---|---|
-| Before plan review | Run `scope-plan` with the implementation plan, one `--planned-path` per exact path, approved control refs as `--control-path` and optional `--staging-ref`. Save its scope_check. Run `activation-plan` with `{scope_check: pointer}`, plus an explicit opt-in proposal or superseded rationale digests if they apply. Keep the successful plan receipt for user review. Put its pointer in `decision.plan_check` and in `decision.evidence` of the transition to PLAN_REVIEW. The later approval and bind use this exact receipt. A changed plan returns through ordinary planning and review. |
+| Before plan review | Run `scope-plan` with the implementation plan, one `--planned-path` per exact path and approved control refs as `--control-path`. Save its scope_check. Run `activation-plan` with `{scope_check: pointer}`, plus an explicit opt-in proposal or superseded rationale digests if they apply. Keep the successful plan receipt for user review. Put its pointer in `decision.plan_check` and in `decision.evidence` of the transition to PLAN_REVIEW. The later approval and bind use this exact receipt. A changed plan returns through ordinary planning and review. |
 | After approval | Submit `ordinary-publish` with the actual approval, exact role scopes and plan pins (see approved plans). Capture the original aggregate v2 baseline. Run `activation-intent` with `{plan_check,baseline}` and retain the knowledge_intent. Submit `bind` with the same pointers plus the intent. Bind pins **knowledge intent only**. Revisions keep the original baseline and lineage. |
 | Expanded remediation | In `REMEDIATION_APPROVAL` run scope-plan and activation-plan. Publish `approval.remediation_plan_check` through `ordinary-publish` **before presentation**. Publish the actual remediation approval separately, with matching knowledge and remediation refs and scopes. Use that exact receipt for intent and transition. A new entry clears the old presentation. |
-| Before mutation | Run the ordinary dispatch preflight. Open the tester stage for an ordinary dispatch; keep the existing cycle for a held-claim replacement. Run `core-prepare` with `{dispatch,allowed_paths}`. Retain baseline and preflight and put their pointers in the boundary. Without a held claim, submit `arm` with dispatch, allowed_paths, baseline, preflight and boundary. With one, go directly to replacement `claim`. |
+| Before mutation | Run the ordinary dispatch preflight. Open the tester stage for an ordinary dispatch; keep the existing cycle for a held-claim replacement. Run `core-prepare` with `{dispatch,allowed_paths}`; an initial [debt remediation](./RUNTIME_RECOVERY_CORRECTION.md#integration-debt-and-remediation) adds `debt_refs`. Retain baseline and preflight and put their pointers in the boundary. Without a held claim, submit `arm` with dispatch, allowed_paths, baseline, preflight and boundary. With one, go directly to replacement `claim`. |
 | Before reviewer | Run `core-review-prepare` with the dispatch pointer. Retain readiness and a boundary containing its pointer. Without a held claim, submit `review-arm` with dispatch, readiness and boundary. With one, go directly to same-work replacement `claim`. |
 | Dispatch | Submit `claim` with `{boundary,claim}` pointers. Normally prepare, arm and claim once. For a held claim with a missing or bad return, prepare the same work under a new dispatch ID and claim directly, without another arm. Only the fresh claimant issues one native main task, with the exact line `KNOWLEDGE_CORE_BOUNDARY <dispatch_id> <boundary_sha256>`. Then follow [attempt handling](#attempts-and-writer-routing). |
 | After return | Normally reconcile the snapshot (integrate), publish the ordinary artifact slots, close the tester stage where applicable and submit [`finalize-return`](#core-return-finalization). A completed review also needs its [stored report](#review-report-persistence). |
-| Completion | In CODE_REVIEW run `core-complete` and retain its receipt. Check applicable advisor obligations. Publish COMPLETED with `transition-publish` and the completion pointer. Then validate the persisted state and run [`core-history`](#retained-history-verification). |
+| Completion | In CODE_REVIEW run `core-complete` and retain its receipt. If it exits 1, follow [Knowledge completeness](#knowledge-completeness). Otherwise check applicable advisor obligations. Publish COMPLETED with `transition-publish` and the completion pointer. Then validate the persisted state and run [`core-history`](#retained-history-verification). |
 
 **Approved plans.** The planner writes only its declared plan files under `.agents/plans/**` in the target checkout, without an attempt or linked writer root. Path escapes and runtime aliases refuse.
 
@@ -428,13 +429,13 @@ Main declares nothing for its own effects. Its edits and commands outside runtim
 Main `bash` may run exactly one of these read-only commands per call, from the attached checkout root. Every other call that names runtime state is refused whole. Children and external testers gain nothing. The refusal of host-bridge access always comes first.
 
 - `python .agents/scripts/knowledge_runtime.py --root . --state <canonical-ref> --phase <phase>` with:
-  - `scope-plan`: `--implementation-plan`, one or more `--planned-path`, optional repeated `--control-path`, `--staging-ref` and `--verification-revision`
+  - `scope-plan`: `--implementation-plan`, one or more `--planned-path`, optional repeated `--control-path` and optional `--verification-revision`
   - `activation-plan`, `activation-intent`, `core-prepare`, `core-review-prepare`: one `--core-request`
   - `core-complete`, `core-history`: nothing more
-  - `core-request-build`, `core-request-preflight`: `--core-request`, `--preflight-operation` and optional `--expected-state-sha256`. Both accept `transition-publish`, `ordinary-publish`, `activation-plan`, `activation-intent`, `core-prepare` and `core-review-prepare`. Only preflight also accepts `amend-staging-schedule`.
+  - `core-request-build`, `core-request-preflight`: `--core-request`, `--preflight-operation` and optional `--expected-state-sha256`. Both accept `transition-publish`, `ordinary-publish`, `activation-plan`, `activation-intent`, `core-prepare` and `core-review-prepare`.
 - `python .agents/scripts/validate_runtime_state.py --state <canonical-ref>`
 - `python .agents/scripts/validate_subagent_dispatch.py --root . --runtime <canonical-ref> --dispatch <evidence-ref>`
-- `python .agents/scripts/check_knowledge_targets.py reconcile --contract v2 --root . --workflow-id <id> --phase result` with intent, dispatch baseline and `--dispatch-id`; optional `--allow-pending` and paired previous-result or schedule-state ref and SHA
+- `python .agents/scripts/check_knowledge_targets.py reconcile --contract v2 --root . --workflow-id <id> --phase result` with intent, dispatch baseline and `--dispatch-id`; optional paired previous-result ref and SHA
 - `python .agents/scripts/build_test_execution_plan.py --root .` with values for `--plan`, `--source-change-ref`, `--testing-source-state`, `--runtime-state` and `--runtime-state-sha256`; optional `--verification-plan-ref`, `--impact-handoff` and `--trigger-evaluation`; never `--output`
 
 Write flags in full, as separate words, with literal values. Simple quotes around a value are allowed. Wrappers, redirections, pipes, compounds, substitutions, comments, unknown or duplicate flags, aliased or absolute paths and evidence of another workflow refuse. The commands only print proposals or verdicts. This is a cooperative check of the literal command, not a sandbox.
@@ -449,7 +450,7 @@ A dispatch uses one attempt for one occurrence of one work.
 - **Occurrence.** `occurrence_id = (work_id, ordinal)`. The ordinal increases monotonically per work. An occurrence has at most one effective head, that is, one current accepted result.
 - **Spent attempts.** Count every claimed attempt, including one replaced as `not_delivered`. An evidenced synchronous veto (`not_started`) does not count and permits an unchanged retry without a changed prompt or `reason_ref`.
 - **Ceilings warn.** `slot_attempts` defaults to five per work. `execution.max_review_cycles` defaults to three. Exceeding either does not refuse work or require another user decision.
-- **No reset.** Rewording, a new occurrence, cycle, dispatch ID, intent or schedule, or missing metrics never resets spent attempts.
+- **No reset.** Rewording, a new occurrence, cycle, dispatch ID or intent, or missing metrics never resets spent attempts.
 
 Admit an occurrence only when all of this holds:
 
@@ -458,7 +459,7 @@ Admit an occurrence only when all of this holds:
 3. The workflow has no pending Git effect requiring reconciliation.
 4. No integration debt blocks the work.
 
-Prepare, claim and historical replay also check the retry predecessor and effective schedule. Claim rechecks slot, entry, approval, attempt identity, unused dispatch ID and staging reservation before any spawn. For [same-work replacement](./RUNTIME_RECOVERY_CORRECTION.md#shared-retirement), read-only prepare computes `prior` as if the held attempt had closed without delivery and refuses a different slot. Claim checks the same slot, phase, role, intent, unit, scope and tester cycle. A refused claim preserves the held claim, boundary and attempt; the host may record the refusal. If admission refuses, or the work already has an attempt, that is an [exception](#when-to-read-the-recovery-contract).
+Prepare, claim and historical replay also check the retry predecessor. Claim rechecks slot, entry, approval, attempt identity and unused dispatch ID before any spawn. For [same-work replacement](./RUNTIME_RECOVERY_CORRECTION.md#shared-retirement), read-only prepare computes `prior` as if the held attempt had closed without delivery and refuses a different slot. Claim checks the same slot, phase, role, intent, unit, scope and tester cycle. A refused claim preserves the held claim, boundary and attempt; the host may record the refusal. If admission refuses, or the work already has an attempt, that is an [exception](#when-to-read-the-recovery-contract).
 
 #### Ceiling warnings
 
@@ -469,7 +470,7 @@ Successful `arm`, `review-arm`, `claim` (replacement included) and `finalize-ret
 
 Use the actual numbers. Omit `warnings` when neither ceiling is exceeded. Never write warnings into a boundary, claim, receipt or resolution.
 
-A valid transition into a new TESTING cycle increases `testing.cycle` once, even above `testing.max_cycles`. Only that `transition-publish` result includes `Testing cycle 4 exceeds testing.max_cycles=3.` with the actual numbers when above the ceiling. Resume from BLOCKED neither increases the cycle nor repeats the warning. `inspect` does not report this transition warning. Ordinary updates cannot change either testing cycle field.
+A valid transition into a new TESTING cycle increases `testing.cycle` once, even above `testing.max_cycles`. Only that `transition-publish` result includes `Testing cycle 4 exceeds testing.max_cycles=3.` with the actual numbers when above the ceiling. Resume from BLOCKED neither increases the cycle nor repeats the warning. `inspect` does not report this transition warning. Ordinary updates cannot change either testing cycle field or `testing.source_state`. Only transitions write the source state, which decides where a failed test returns.
 
 Exact replay and `operation` return the recorded result and warnings without another state write. Main relays each new warning verbatim to the user with the work it concerns, then continues without waiting for a reply. Do not repeat it when re-reading the same attempt or transition. Read the original operation after reply loss. A warning proves no execution, dispatch authority, test pass or review acceptance.
 
@@ -576,54 +577,29 @@ More than one declared unit, a stale, skipped or failed unit, and a changed decl
 - `scope-plan` and `activation-plan` treat the implementation plan, spec, tasks and verification plan, case aliases included, as read-only even if they are omitted from the controls. A reference adds neither scope nor a baseline exemption.
 - A failed, draft or malformed plan receipt refuses at PLAN_REVIEW, remediation and bind, before any of its fields is used. A successful receipt is still recomputed exactly. An arm mismatch lists the differing top-level keys in sorted order, missing and extra keys included, never values. A revision refusal lists the offending paths in sorted order, or says that path detail is unavailable when no verifiable per-path evidence exists.
 
-#### Knowledge staging
+#### Knowledge completeness
 
-**Reserve before plan review and approval.** With enabled target or registry obligations, explicit opt-in bootstrap included, reserve every early mutating dispatch ID in execution order: the PRE tester, declared PREPARE_CODEBASE and other early producers. Place each likely retry immediately after its first attempt. The designated writer comes last. `activation-intent` repeats the check. Do not invent a schedule for a plan without capture. Reservations do not reset attempt accounting.
+Only `core-complete` judges whether the approved knowledge is finished. Unfinished documents or registry rows block no earlier dispatch, result, unit, transition or review.
 
-- Only the named earlier IDs may carry pending knowledge. A successful slot never renews. A writer retry, and an unreserved retry after the writer, requires explicit reapproval.
-- With any bound schedule, every profile refuses an unscheduled pending PRE with `pending_schedule_missing` before baseline capture or allocation, at prepare and arm, and again at claim. At the same points pending PREPARE_CODEBASE and PRE each need an exact earlier reserved non-writer ID.
-- Final TESTING always refuses pending knowledge at prepare and claim. Pending is never TESTING, review or completion success.
-- A non-deferred IMPLEMENTATION or REMEDIATION dispatch, the designated writer included, must cover every pending registry and doc path in its approved role scope at prepare and again at claim, or it refuses with `pending_writer_scope_incomplete`. Earlier reserved IDs keep only their existing deferrals. A feasible path never replaces the semantic result reconciliation.
-- For a revision compute the actual debt with the read-only candidate preflight, against the original aggregate baseline, before plan approval and again at bind. Fulfilled declarations add no debt. A pending PRE route needs unused ordered reservations after the consumed prefix, one PRE plus declared preparation, and an unused writer. Immediate remediation may reconcile without staging. Never reuse a consumed writer for new debt or bypass debt through test-only remediation. Capacity does not prove the task order.
+- **Owed.** A target document is owed when a source that really changed maps to its capability, or when a registry operation is declared for that capability. It must be in the aggregate delta, nonempty and linked to its plan history. Every declared registry operation is owed too. A planned source that did not change owes nothing.
+- **Not needed.** Only a `no_knowledge_rationale` in the approved plan, for the exact capability and path, says so ([format](./PLANNING_CONTRACT.md#knowledge-v2-capture-and-prospective-planning)). A chat answer or a child's statement is no exception. Another decision needs a plan revision and approval, and an approved target never becomes a rationale.
+- **Missing.** `core-complete` exits 1 with `phase: complete`, `outcome: failed` and one finding per gap: `code`, `capability`, `path` and `detail`. A refusal without these fields is not a receipt. Main then:
+  1. removes only the top-level `operation_outcome` and `diagnostics` and saves the remaining JSON with `put_evidence`;
+  2. writes the decision for `findings_found` to REMEDIATION. Its `rationale` names the missing files. Its `evidence` contains the receipt pointer and the pointer of the final review resolution;
+  3. submits `transition-publish` with the receipt pointer as `completion`. The host recomputes the receipt. After a refusal, inspect, run `core-complete` again and submit current evidence under a new operation ID;
+  4. dispatches the implementer under [Missing-knowledge repair](./RUNTIME_RECOVERY_CORRECTION.md#missing-knowledge-repair).
 
-#### Ordered staged handover
+Examples, for a change of `src/payment/refund/a.py` with the approved target `.agents/domain/payment/refund.md`:
 
-Under fresh unprofiled logical staging v2 a production file may pass once between two implementation units. Both owners are mandatory and approved, and the later one depends directly on the earlier one. The transfer may:
-
-- enter the designated knowledge writer from an earlier unit;
-- leave the writer to a later unit;
-- join two units on the same side of the writer; or
-- cross from an earlier to a later unit, if the writer remains a separate required unit and the path is not in its scope.
-
-Rules for every such handover:
-
-- Declare exact `handover_paths`. Each needs a regular-file identity in the pinned dispatch baseline before arm, and before and after each attempt. Deletion is unsupported.
-- The successor's `knowledge-unit-handover/v1` receipt binds the exact predecessor receipt, original dispatch baseline, slot, attempt and actual file identities before and after. Admission and terminal replay verify the ordered baseline chain.
-- Aggregate freshness uses the latest verified successor identity. During settlement only the active successor's handover paths use its pinned baseline. All other dependency paths must stay fresh.
-- Across a separate writer, the later owner cannot prepare, claim or settle before the writer is accepted and free of debt. This holds even without a declared dependency on the writer. The predecessor's file identity must stay fresh through the writer and through any failed successor attempt.
-- Knowledge target and registry paths are never shared. Units before the writer may keep only rederived approved debt. Units after it need the writer's accepted debt-free result and may defer nothing.
-- A failed successor keeps its handover lineage but not completion. Mandatory dependency receipts, live file freshness and the aggregate exit stay enforced.
-- A path never has more than two owners, and mutations never run in parallel.
-
-**Recorded conflict, not settled here.** [PLANNING](./PLANNING_CONTRACT.md#ordered-shared-path-handover) describes shared handover, dependency revalidation and carry as unstaged and allows no logical debt migration. This contract also permits the staged handover above and the bounded PRE debt migration, POST repair (also for an unstaged shared path) and post-unit remediation reapproval in [Staged revisions and repair](./RUNTIME_RECOVERY_CORRECTION.md#staged-revisions-and-repair). Read that section before planning, approving or dispatching one of the latter three. Refuse anything outside these bounds.
-
-#### Staging amendment
-
-Later PRE reservations need the separately user-approved operation `amend-staging-schedule`. It never resets attempt accounting and is never replaced by a rebind. Run the read-only `core-request-preflight --preflight-operation amend-staging-schedule --core-request <request>`, then `submit` the action by CAS. The request is exactly `{amendment: EvidencePointer}`. The existing request builder supports it, while the [main checkpoint commands](#main-checkpoint-commands) admit only its preflight.
-
-- The immutable `knowledge-staging-amendment/v1` record has `contract`, `workflow_id`, `intent`, `prior_schedule_digest`, `new_schedule`, `previous_amendment` (pointer or null), `after_boundary_count`, `boundary_prefix_digest`, `entry_sequence`, `history_digest`, `intent_provenance`, `authorization` (`operation_id`, `revision`), `reason` and `approval`.
-- The approval is exactly `knowledge-staging-amendment-approval/v1`, `confirmed: true`, an actual `user-approval:` reference, and `amendment` equal to the record without its approval pointer. It records the approval; it does not authenticate the human.
-- Add at least one new ID. Add only nonempty unused IDs, after the consumed prefix and before the unchanged writer. Keep the relative order of every old ID. An unchanged schedule and existing, duplicate, allocated or writer IDs refuse. Any writer boundary, failed or vetoed included, ends eligibility.
-- No active boundary, claim, review or planner window may remain, and the parent must be idle.
-- CAS appends only the pointer to `execution.project_knowledge.staging_amendments`. No list means the original schedule. Intent, scope, approval, controls, staging and baseline bytes stay fixed. No slot, counter or retry ceiling resets. A new approved intent must explicitly retain amended reservations.
-- Replay verifies approval, pointer chain, exact prior schedule, closed-boundary prefix and history prefix at each boundary. A later amendment never authorizes an earlier dispatch. New reconciliation receipts keep the effective schedule and the `staging_amendment` head. Receipts without that head keep the original-schedule meaning.
+- **Complete.** The document was updated and links the plan. `core-complete` returns `passed`. Publish `review_accepted` to COMPLETED with that receipt.
+- **Missing.** The document was not touched. `core-complete` exits 1 with `target_doc_pending`, `payment.refund` and the document path. The implementer writes that document only. TESTING and a new review follow, then `core-complete` runs again.
 
 #### Direct PRE revision
 
 This is the same-approval route for `plan_revision_ready`. A PRE revision is an exception, so read the recovery contract first. Before `activation-intent` and `bind` with the same approval and the revised implementation-plan bytes, supply `revision_decision`: a pointer to an immutable ordinary `plan_revision_ready` decision. The decision records the exact current history `entry_sequence`, the prior approval_ref, the authoritative guard, the rationale, and evidence pointers to the prior intent, the new plan check, the latest resolved PRE scope-change boundary and the preceding ordinary PRE revision decision.
 
-- Bind verifies the actual PRE return, its acceptance and the current route. Only the content digest of the same implementation plan may change. Scope, control content and mode, policy and schedule stay unchanged. A changed or superseded knowledge declaration or required preparation refuses. Content-stable index membership is not identity. A verification-plan revision cannot use this route.
-- Bind replaces the implementation plan's `sha256` in `approval.approved_plan_artifacts` in the same reservation and CAS as the intent. The old manifest must still equal the previously checked package; path, other entries, approval, scope and schedule stay. `ordinary-publish` never substitutes a digest. Only an absent field with a sole implementation plan falls back. Null or a missing or changed sibling refuses.
+- Bind verifies the actual PRE return, its acceptance and the current route. Only the content digest of the same implementation plan may change. Scope, control content and mode, and policy stay unchanged. A changed or superseded knowledge declaration or required preparation refuses. Content-stable index membership is not identity. A verification-plan revision cannot use this route.
+- Bind replaces the implementation plan's `sha256` in `approval.approved_plan_artifacts` in the same reservation and CAS as the intent. The old manifest must still equal the previously checked package; path, other entries, approval and scope stay. `ordinary-publish` never substitutes a digest. Only an absent field with a sole implementation plan falls back. Null or a missing or changed sibling refuses.
 - The later `transition-publish` must use the exact decision pinned by the bind. The decision records your semantic judgment. It does not prove that expected behavior or public contracts are unchanged.
 - Intent provenance keeps the manifest from before the bind. Replay derives each later manifest from the previous plan check and holds it to the new slots and every dispatch snapshot. A later explicit approval starts a new package.
 
@@ -678,11 +654,11 @@ These are declarations of the owners, not another trace matrix to edit.
 
 **What each step needs**
 
-- Bind requires the approved plan, scope, baseline, registry transition, declarations and any pending schedule. Intent-pinned operations verify immutable intent, scope, controls, role and stage, provenance, approval, baseline and profile even when knowledge is disabled.
-- Preflight and claim compare the exact Git delta, coverage, registry transition, accuracy pins, pending obligations, plan and baseline. Keep the refusals `actual_path_unapproved`, `actual_capability_uncovered` and `accuracy_doc_changed`.
-- Result also checks the dispatch baseline and delta and the previous accepted result. Only authorized earlier scheduled dispatches can defer within the deadline. Never synthesize a verdict or receipt.
-- Review and completion require the accepted result, the matching actual aggregate snapshot and all obligations, approved registry and accuracy evidence included. Missing or reverted capture, an undeclared registry change, pending work or a mismatched result or snapshot blocks. Completion also requires accepted review readiness and keeps the historical pins.
-- An approved deferral or no-capture rationale never erases a prior obligation or bypasses scope or approval. No-capture alone does not make registry, accuracy or review snapshot checks unnecessary.
+- Bind requires the approved plan, scope, baseline, registry transition and declarations. Intent-pinned operations verify immutable intent, scope, controls, role and stage, provenance, approval, baseline and profile even when knowledge is disabled.
+- Preflight and claim compare the exact Git delta, coverage, registry transition, accuracy pins, plan and baseline. Keep the refusals `actual_path_unapproved`, `actual_capability_uncovered` and `accuracy_doc_changed`.
+- Result also checks the dispatch baseline and delta and the previous accepted result. Never synthesize a verdict or receipt.
+- Review and completion require the accepted result, the matching actual aggregate snapshot and unchanged accuracy evidence. An undeclared registry change or a mismatched result or snapshot blocks. Completion also requires accepted review readiness and [complete knowledge](#knowledge-completeness), and keeps the historical pins.
+- An approved rationale, legacy or no-capture, never erases a prior obligation or bypasses scope or approval. No-capture alone does not make registry, accuracy or review snapshot checks unnecessary.
 
 **`registry_conflict` / `successor_reapproval`.** An initial registry mismatch retains this result. Preserve the original workflow, policy, plan, approval and candidate evidence. Hold binding and approval publication. Explain the expected versus the observed registry. Only explicit user approval permits a linked-worktree successor with a fresh bootstrap, plan check and approval. Never repin, fake a binding or create a successor automatically. Malformed, unsafe or unverified evidence gets its own refusal.
 
@@ -726,7 +702,7 @@ These checks stay independent of each other:
 
 - A nested plan receipt is revalidated as its own required request.
 - Transition and ordinary publication check the shape before the lock, and the publisher validates independently again.
-- Prepare checks stage, role, Git safety, intent, schedule and history.
+- Prepare checks stage, role, Git safety, intent and history.
 - `activation-plan` and `activation-intent` validate the request shape once per direct or preflight request, before the semantic checks.
 
 **On a refusal** follow `operation_outcome.action` and `retry_safe`, not the legacy `retryable` hint. The outcome is additive. A CLI failure keeps both `findings` and `operation_outcome`; the outcome never replaces findings, schema, exit codes or authority. A missing outcome is no permission to retry. Consequence and recovery disposition are independent.
@@ -782,8 +758,6 @@ These checks stay independent of each other:
 python .agents/scripts/check_knowledge_targets.py reconcile --contract v2 --root . --workflow-id <id> --phase result --intent <original-intent-ref> --intent-sha256 <sha> --dispatch-id <actual-id> --dispatch-baseline <armed-baseline-ref> --dispatch-baseline-sha256 <sha>
 ```
 
-- Add `--allow-pending` only for an eligible earlier scheduled ID outside TESTING.
-- With amendments also pass the pair `--schedule-state <canonical-runtime-ref> --schedule-state-sha256 <sha>`. No other schedule override is allowed.
 - Supply paired previous-result evidence when the current lineage requires it.
 - Success is not acceptance.
 

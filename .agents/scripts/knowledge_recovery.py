@@ -4,7 +4,7 @@ from __future__ import annotations
 from check_knowledge_targets import CheckError, evidence_bytes, digest_bytes, strict_json, ignored_runtime_ref
 from knowledge_bootstrap import _sync_dir
 from knowledge_core import pointer, closed, MUTATION, REVIEW, PASS, ROLES, effective_pass
-from check_knowledge_targets import canonical_digest, RECONCILE_CONTRACT
+from check_knowledge_targets import canonical_digest, verify_dispatch_registry, RECONCILE_CONTRACT
 from knowledge_bootstrap import verify_default_policy
 from workflow_definition import requires_default, TERMINAL
 import knowledge_worktree as worktree
@@ -86,59 +86,28 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
         if not previous or boundary.get("latest_result_sha256")!=previous["sha256"]:
             reject("Historical reviewer does not reference latest result")
     prior_sha=(previous or {}).get("sha256")
-    k=state["execution"]["project_knowledge"]
-    frontier=next((i for i,p in enumerate(k.get("boundary_history",[]))
-                   if pointer(root,workflow,p,historical=True)["boundary"]==resolution["boundary"]),None)
-    if frontier is None:
+    if not any(read(ref)["boundary"]==resolution["boundary"]
+               for ref in state["execution"]["project_knowledge"].get("boundary_history",[])):
         reject("Historical boundary_history lacks the resolution boundary entry")
-    from knowledge_staging_schedule import (effective_schedule, unit_schedule,
-                                           require_writer_frontier, unit_debt_checkpoint)
     if "intent_provenance" not in boundary:
         reject("Historical boundary lacks intent_provenance")
     provenance=read(boundary["intent_provenance"])
-    intent_ref=provenance["intent"]
     from knowledge_execution_units import verify_boundary, verify_writable_paths
     plan=read(provenance["plan_check"]) if provenance.get("plan_check") else {}
     verify_boundary(root, {**stage_state,"approval":approval}, plan, dispatch, boundary,
                     prior_records, historical=True)
-    schedule,head=effective_schedule(root,state,intent,intent_ref=intent_ref,
-                                    frontier=frontier,entry_sequence=entry,historical=True)
-    require_writer_frontier(root, stage_state, plan, schedule, boundary, prior_records, historical=True)
     def receipt_identity(value,expected_phase,outcomes):
         if (value.get("reconcile_contract")!=RECONCILE_CONTRACT
                 or value.get("runtime_gate")!="knowledge-runtime-gate/v1"
                 or value.get("phase")!=expected_phase or value.get("workflow_id")!=workflow
                 or value.get("intent_digest")!=boundary["intent_digest"]
                 or value.get("enabled")!=intent["enabled"] or value.get("findings")!=[]
-                or value.get("staging_schedule")!=(schedule if value.get("staging_amendment") else intent["staging_schedule"])
-                or value.get("staging_amendment")!=head
                 or value.get("latest_result_sha256")!=prior_sha
                 or value.get("outcome") not in outcomes
                 or value.get("transition_authorized") is not False):
             reject("Historical reconciliation receipt identity differs")
     receipt_identity(readiness,phase,allowed_outcomes)
     verify_writable_paths(plan, readiness.get("changed_paths"))
-    if unit_schedule(schedule):
-        from knowledge_staging_schedule import (_debt_keys, pending_reservation_issue, writer_scope_issue,
-                                                logical_migration,validate_migration,verify_migration_baseline)
-        anchor=validate_migration(intent,schedule,logical_migration(plan))
-        if not previous and anchor is not None:
-            if boundary["contract"]!=MUTATION:
-                reject("Historical logical migration requires first mutating-stage checkpoint")
-            verify_migration_baseline(anchor,readiness,read(boundary["baseline"]),intent)
-        pending = _debt_keys(readiness.get("pending"),set(intent["planned_paths"]))
-        if previous:
-            earlier = read(previous)
-            if pending - _debt_keys(earlier.get("pending"),set(intent["planned_paths"])):
-                reject("Historical logical preflight reopens fulfilled obligation")
-        if boundary["contract"] == MUTATION:
-            issue = pending_reservation_issue(schedule,readiness,boundary["dispatch_id"],stage,boundary=boundary)
-            issue = issue or writer_scope_issue(schedule,readiness,boundary["dispatch_id"],stage,
-                                                boundary["allowed_paths"],boundary=boundary)
-            if issue:
-                reject("Historical logical preflight violates approved authority: "+issue)
-        elif pending:
-            reject("Historical logical review has outstanding debt")
     from knowledge_artifact_history import rejected_return, verify_rejected_resolution
     if rejected_return(resolution):
         verify_rejected_resolution(root,workflow,boundary,resolution,historical=True)
@@ -186,22 +155,11 @@ def historical_stage(root,state,intent,boundary,resolution,previous,*,prior_reco
                 or not set(changed)<=set(boundary["allowed_paths"])):
             reject("Historical ordinary mutation exceeds boundary")
         receipt=read(resolution["receipt"])
-        receipt_identity(receipt,"result",PASS|{"pending"})
+        receipt_identity(receipt,"result",PASS)
         verify_writable_paths(plan, receipt.get("changed_paths"))
         if receipt.get("dispatch_id")!=boundary["dispatch_id"]:
             reject("Historical result receipt dispatch differs")
-        from knowledge_staging_schedule import deferral_allowed
-        if unit_schedule(schedule):
-            proof = unit_debt_checkpoint(intent, schedule, boundary, readiness, receipt, previous,
-                                         read(previous) if previous else None,
-                                         ordinary_success=resolution["outcome"]=="accepted",
-                                         migration=logical_migration(plan),prior_records=prior_records)
-            if receipt.get("unit_debt") != proof:
-                reject("Historical logical debt receipt differs from retained lineage")
-        elif "unit_debt" in receipt:
-            reject("Unexpected logical debt receipt on legacy schedule")
-        elif receipt["outcome"]=="pending" and not deferral_allowed(schedule, boundary):
-            reject("Historical pending result violates approved schedule")
+        verify_dispatch_registry(readiness,receipt)
         if "execution_unit_id" in boundary and resolution["outcome"]=="accepted":
             from knowledge_execution_units import verify_completion
             verify_completion(root,boundary,receipt,payload,changed,historical=True,
@@ -290,19 +248,8 @@ def historical(root, state):
         scope = pointer(root, workflow, {"ref": value["scope_check_ref"], "sha256": value["scope_check_digest"]}, historical=True)
         if (scope.get("workflow_id") != workflow or scope.get("policy_digest") != k["policy"]["sha256"]
                 or any(scope.get(field) != value.get(field) for field in
-                       ("plan_ref", "plan_digest", "planned_paths", "staging_ref", "staging_digest", "staging_schedule"))):
+                       ("plan_ref", "plan_digest", "planned_paths"))):
             reject("Historical scope and intent differ")
-        if value.get("staging_ref") is not None:
-            schedule=pointer(root, workflow, {"ref": value["staging_ref"], "sha256": value["staging_digest"]}, historical=True)
-            from check_knowledge_targets import read_staging_schedule
-            # Read-only format validation, not permission to bind or defer.
-            # The retained provenance, per-result debt and aggregate gates
-            # below independently enforce the supported logical staging lane.
-            if schedule!=value.get("staging_schedule") or schedule!=read_staging_schedule(
-                    root,value["staging_ref"],value["staging_digest"],planning_only=True):
-                reject("Historical schedule bytes differ from approved schedule")
-        elif value.get("staging_schedule") is not None:
-            reject("Historical intent contains unbound schedule")
         prior = value.get("previous_intent_ref")
         prior_digest = value.get("previous_intent_digest")
         if (prior is None) != (prior_digest is None):
@@ -328,26 +275,13 @@ def historical(root, state):
             reject("Historical dispatch references unknown or superseded intent")
         last_rank=rank[digest]
         prior=by_slot.setdefault(boundary["slot_id"],[])
-        from knowledge_core import check_retry_predecessor, check_dispatch_schedule, reopened_work
+        from knowledge_core import check_retry_predecessor, reopened_work
         check_retry_predecessor(boundary, prior, historical=True,
                                 reopened=lambda: reopened_work(root, state, boundary, seen, prior, historical=True))
         entry=boundary.get("entry_sequence")
         if type(entry) is not int or entry<last_entry:
             reject("Historical stage entry order differs")
         last_entry=entry
-        from knowledge_staging_schedule import effective_schedule, staging_slot, writer_accepted,unit_schedule
-        schedule,_=effective_schedule(root,state,intents[digest],intent_ref=intent_refs[digest],
-                                      frontier=len(seen),entry_sequence=entry,historical=True)
-        if schedule:
-            plan=None
-            if unit_schedule(schedule):
-                provenance=pointer(root,workflow,boundary["intent_provenance"],historical=True)
-                plan=pointer(root,workflow,provenance["plan_check"],historical=True)
-            check_dispatch_schedule(k, schedule, boundary, seen, prior, historical=True,plan=plan,root=root,workflow=workflow)
-            if boundary["contract"]==MUTATION and boundary.get("staging_slot")!=staging_slot(schedule, boundary):
-                reject("Historical staging slot differs from schedule")
-            if boundary["contract"]==REVIEW and not writer_accepted(schedule, seen, digest):
-                reject("Historical review lacks successful designated writer")
         seen.append((boundary,resolution))
         prior.append((boundary,resolution))
         historical_stage(root,state,intents[digest],boundary,resolution,latest_result.get(digest),
@@ -395,7 +329,7 @@ def historical(root, state):
                 or state.get("artifacts",{}).get("review_report")!=review["report_ref"]
                 or receipt.get("snapshot_digest")!=readiness.get("snapshot_digest")
                 or receipt.get("latest_result_sha256")!=(latest_result.get(k["intent"]["sha256"]) or {}).get("sha256")
-                or receipt.get("findings")!=[] or receipt.get("pending")!=[]):
+                or receipt.get("findings")!=[]):
             reject("Historical completion lineage differs from retained review")
         if (receipt.get("phase") != "complete" or receipt.get("outcome") not in PASS
                 or receipt.get("intent_digest") != k["intent"]["sha256"]
@@ -445,17 +379,13 @@ def attach_publication_failure(root,state_ref,expected,operation,error):
         error.publication_diagnostic_error=str(diagnostic_error)
 
 
-def admission_codes_for_stage(k, stage):
+def admission_codes_for_stage(stage):
     """Select refusal authority from the stage, not caller evidence.
 
     W01a: the unprofiled v6 implementation proves a narrow pre-spawn retry
     refusal. This is a stop-only route; it never authorizes another try.
     """
-    if stage == "IMPLEMENTATION":
-        return frozenset(("retry_predecessor_invalid", "pending_writer_scope_incomplete"))
-    if stage in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","TESTING"):
-        return frozenset(("pending_schedule_missing",))
-    return frozenset()
+    return frozenset(("retry_predecessor_invalid",)) if stage == "IMPLEMENTATION" else frozenset()
 
 
 def admission_observation(root, state, did, *, excluded=()):
@@ -533,9 +463,9 @@ def admission_refusal(root, state, request, *, excluded=()):
     from check_knowledge_targets import canonical_digest
     k = state["execution"]["project_knowledge"]
     workflow = state["workflow_id"]
-    allowed_codes = admission_codes_for_stage(k, state["current_state"])
+    allowed_codes = admission_codes_for_stage(state["current_state"])
     if not allowed_codes:
-        reject("Admission refusal requires a harness mutating stage or eligible default-v6 retry/pending refusal")
+        reject("Admission refusal requires an IMPLEMENTATION retry refusal")
     # The caller cannot substitute another profile or in-memory state to
     # widen refusal authority. Bind the observation to the persisted bytes.
     state_ref=f".agents/orchestration/runtime/{workflow}.json"

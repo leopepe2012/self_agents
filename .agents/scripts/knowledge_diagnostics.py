@@ -13,7 +13,7 @@ PLAN_CORRECTIONS = {
         "Correct the named owner artifact during authorized planning, then rebuild scope/plan evidence and obtain required approval."),
     "execution_unit_projection_invalid": (
         "correct_execution_unit_projection",
-        "Exact declared unit/task/change/path ownership and supported dependency/staging policy required.",
+        "Exact declared unit/task/change/path ownership and supported dependency policy required.",
         "Review the approved unit declaration and dependency mapping; use the existing plan revision and approval route."),
     "plan_controls_invalid": (
         "correct_planning_controls",

@@ -1,6 +1,6 @@
 # Runtime — Recovery and correction
 
-**Loading condition:** Before replacing or closing unresolved work, repeating an unclaimed arm, handling a veto, admission refusal, operational `BLOCKED`, retained terminal reconciliation, open integration debt, successor correction or cancellation. Also load before publishing a route that withdraws an accepted head, handling damaged evidence or ambiguous publication, investigating history, managing multiple or revised PRE units, PRE debt migration, POST repair or post-unit remediation reapproval. Ordinary execution, progress between accepted units and waiting debt before valid finalization are not exceptions.
+**Loading condition:** Before replacing or closing unresolved work, repeating an unclaimed arm, handling a veto, admission refusal, operational `BLOCKED`, retained terminal reconciliation, open integration debt, successor correction or cancellation. Also load before publishing a route that withdraws an accepted head, handling damaged evidence or ambiguous publication, investigating history, managing multiple or revised PRE units, POST repair, post-unit remediation reapproval or a missing-knowledge repair. Ordinary execution, progress between accepted units and waiting debt before valid finalization are not exceptions.
 
 Orchestrator only. Apply with [RUNTIME](./RUNTIME_CONTRACT.md), which owns every rule of an ordinary successful delivery. Never infer cessation. A missing or bad return permits the same-work replacement below, not an automatic replay of a launch. No correction or maintenance action launches work, accepts an unevidenced delivery or skips PRE, TESTING or review.
 
@@ -56,14 +56,14 @@ With explicit execution units, `production_failure` → IMPLEMENTATION requires 
 - Name exactly the units that the verified failed report directly affects, sorted and distinct, and explain why in `rationale`. Ask before publishing when the set is unknown. Dependents follow through their receipts.
 - Cite both pointers in `evidence`: the latest failed TESTING resolution and the current intent.
 - Take the units from the implementation aggregate that entered this test. Before CAS the host refuses missing, empty, stale, foreign or extra scope, and scope on any other route or on a default plan. It proves identity and membership, not your causal judgment.
-- Only named heads leave carry and exit until replaced. Units that cannot carry still need their own replacement: the owners of a shared path, or units of a staged plan without `allow_dependency_revalidation`. Name them when the failure touches them.
+- Only named heads leave carry and exit until replaced. Units of a plan with a shared path never carry and still need their own replacement. Name them when the failure touches them.
 - Older decisions without scope stay readable. They reopen no explicit unit.
 
 ### Attempt accounting
 
 RUNTIME owns ordinary [accounting and admission](./RUNTIME_CONTRACT.md#attempt-accounting-and-admission) and [ceiling warnings](./RUNTIME_CONTRACT.md#ceiling-warnings). Exceeding an attempt or review ceiling does not block replacement or require user permission.
 
-- Only a vetoed native chain of the exact claim yields `not_started`; every other retirement yields `not_delivered`. The host callback records the veto and closes the attempt as `rejected/not_started`, writes its boundary-history resolution and clears claim and boundary in the same CAS. It costs no attempt. If the host dies after retaining the veto but before CAS, replacement claim or `non-delivery` applies the same rule. An unchanged retry needs no changed prompt, `reason_ref`, new intent or user decision, subject to normal approval, schedule and reservation checks.
+- Only a vetoed native chain of the exact claim yields `not_started`; every other retirement yields `not_delivered`. The host callback records the veto and closes the attempt as `rejected/not_started`, writes its boundary-history resolution and clears claim and boundary in the same CAS. It costs no attempt. If the host dies after retaining the veto but before CAS, replacement claim or `non-delivery` applies the same rule. An unchanged retry needs no changed prompt, `reason_ref`, new intent or user decision, subject to the normal approval checks.
 
 ### Shared retirement
 
@@ -80,7 +80,7 @@ Under the state lock remove only parent and delegated markers whose recorded ide
 | Replacement `claim` | Held claim, same work, new dispatch ID | Closes the old attempt and claims the new one atomically, without delivery |
 | `non-delivery` | Exact claim with `attempt_id` and `reason_ref`; no terminal required | Optional closure without an immediate rerun; uses the shared retirement and Git rules |
 
-A replaced claimed attempt still consumes its attempt. Only a genuine `not_started` veto is exempt. Approval, schedules and real integration debt remain in force. Reconcile any pending `reconcile-snapshot`, plan or revert Git CAS first; never guess its outcome.
+A replaced claimed attempt still consumes its attempt. Only a genuine `not_started` veto is exempt. Approval and real integration debt remain in force. Reconcile any pending `reconcile-snapshot`, plan or revert Git CAS first; never guess its outcome.
 
 A terminal attempt with a valid return and a reconciled snapshot is an ordinary delivery and goes through RUNTIME [finalization](./RUNTIME_CONTRACT.md#core-return-finalization).
 
@@ -103,7 +103,8 @@ After `not_started` or `not_delivered`, a legal BLOCKED transition may cite the 
 - Its authority scope is the union of the checked paths of its `debt_ref` receipts in one lineage, not the full unit scope.
 - It dispatches only in the original work's phase (rewind first). It needs a user decision, and a fresh approval when the original is stale. It keeps lifecycle, PRE, TESTING and review.
 - Only one remediation may be open per lineage. A failed remediation leaves the debt open, and the next needs another user decision. A real integrated remediation failure joins the same lineage. Missing delivery adds no debt and does not settle existing debt.
-- Submit remediation `arm` directly with the exact `debt_refs` and fresh consent for that work, even when `inspect` offers no arm action for unbound debt. Other debt still blocks admission. Replacement keeps the binding; an unclaimed re-arm may reuse consent only for the identical debt set.
+- For an initial remediation run `core-prepare` with `{dispatch,allowed_paths,debt_refs}`. Then submit `arm` directly with the same `debt_refs` and fresh consent for that work, even when `inspect` offers no arm action for unbound debt. Other debt still blocks admission.
+- A held-claim replacement inherits the binding: prepare and `claim` need no `debt_refs` or consent. An unclaimed re-arm may reuse consent only for the identical debt set.
 
 ### Effective projection
 
@@ -159,7 +160,7 @@ Conflict or drift before the Git CAS refuses without effect. The user then appro
 - A rewind to CODE_REVIEW still needs an accepted final test as the latest result. After a later remediation or unsuccessful test only `cancel` leaves it.
 - Rewind into IMPLEMENTATION: [survivors that may carry](./PLANNING_CONTRACT.md#successor-rewind-re-entry) keep their receipt and spend. The default work and units that cannot carry are delivered again.
 - Rewind to an earlier phase: nothing downstream is withdrawn yet. The next accepted exit replaces the basis and withdraws the results built on the old one, phase by phase. A new approval reopens PREPARE_CODEBASE and PRE, `codebase_prepared` reopens PRE, and `baseline_ready` reopens IMPLEMENTATION. The routes above then reopen testing and review. Without a published rewind before them these exits reopen nothing.
-- A plan with execution units, staged or not, cannot be approved again once the closed history holds an IMPLEMENTATION boundary, even one that never started. The plan check refuses with `execution_unit_revision_unsupported`, also when the new plan drops the units. After a rewind to plan approval use `cancel`. Before that boundary the [PRE reapproval](./PLANNING_CONTRACT.md#pre-execution-unit-reapproval) conditions apply. Post-unit remediation reapproval is no way out: it needs a REMEDIATION_APPROVAL entered by review `findings_found`, not by a rewind.
+- A plan with execution units cannot be approved again once the closed history holds an IMPLEMENTATION boundary, even one that never started. The plan check refuses with `execution_unit_revision_unsupported`, also when the new plan drops the units. After a rewind to plan approval use `cancel`. Before that boundary the [PRE reapproval](./PLANNING_CONTRACT.md#pre-execution-unit-reapproval) conditions apply. Post-unit remediation reapproval is no way out: it needs a REMEDIATION_APPROVAL entered by review `findings_found`, not by a rewind.
 - A rebind must name the original aggregate baseline unchanged, so a withdrawn baseline has no replacement. The host refuses to bind it again or to approve over it. Use `cancel`. Replay of retained history does not refuse it.
 
 ## Cancellation and maintenance
@@ -227,44 +228,48 @@ RUNTIME owns the declaration, dispatch, observation and aggregate rules for [ord
 - **Narrowed scope.** Only a verified [remediation](#integration-debt-and-remediation) narrows a unit's write scope, to exactly its bound receipt paths.
 - **Changed declaration.** It needs an approved plan revision. Unchanged declarations keep their results across that revision.
 
-## Staged revisions and repair
+## Unit repair and reapproval
 
-These are bounded exceptions beside PLANNING's unstaged rules; RUNTIME records that open conflict and owns the ordinary [staged handover](./RUNTIME_CONTRACT.md#ordered-staged-handover). They apply to unprofiled logical staging v2 unless stated otherwise. Anything outside them refuses.
-
-### PRE debt migration
-
-An explicit PRE scope-change reapproval may migrate actual outstanding logical debt, before any implementation allocation.
-
-- It requires the same approved schedule and declaration, the exact closed predecessor prefix, retained pending and fulfilled obligations, and registry and snapshot identity.
-- The intent blocks of the prefix are contiguous. They cannot revisit a superseded intent or include any implementation allocation.
-- The first migration keeps its original proof shape. A repeated migration also pins the digest of the immediately preceding migration. Readers rederive every earlier proof from the retained plan, approval, exact PRE prefix and actual result, and rederive the old receipt and the new authority.
-- The new intent's first preflight must match that frontier. Its first result pins the migration proof digest.
-- The new approval can revise the mapping of unallocated units. It cannot reset a consumed unit attempt.
-- Migration after an allocation, or with a changed declaration or schedule, is unsupported.
+These are bounded exceptions beside PLANNING's [unit rules](./PLANNING_CONTRACT.md#sequential-execution-unit-projection). Anything outside them refuses.
 
 ### POST repair
 
-**Disjoint staged units.** A fresh or checked PRE-migrated logical staging plan with approved `allow_dependency_revalidation` may enter POST production repair. The units are disjoint or form the ordered pair below. The only entry is the actual failed TESTING transition with a retained debt-free implementation aggregate.
+A fresh unit plan, or one reapproved during PRE, may repair its units after an actual failed TESTING returns to IMPLEMENTATION. The repair stays under the same intent.
 
-- The versioned `unit_post_repair` proof pins both transitions, the accepted writer receipt and the failed test receipt. For a PRE-migrated intent it also pins the exact current migration digest after all PRE ancestors were rederived. Live and historical readers rederive the proof.
-- The repair stays in the latest implementation intent. It is not a cross-intent repair and does not renew the writer deadline. Its allocations use distinct repair staging slots, may not defer knowledge and have no failed-writer pending authority.
-- Prior completions carry only while the exact snapshot and dependency receipts remain valid. A superseded dependency requires a fresh substantive delivery or an approved zero-delta revalidation.
-- Repair cannot supersede a dependent or later frontier that is already allocated in that entry. Work after the writer requires the current accepted writer and the required earlier units.
-
-**Shared pair, staged or not.** A fresh production plan with two required owners of a shared path and an opted-in successor may rerun both owners on actual POST repair. This also covers fresh or checked PRE-migrated logical staging when the designated writer is one of the two owners.
-
-- A zero-delta successor revalidation must match the current accepted predecessor's exact shared snapshot and the unchanged prior nonshared bytes. It keeps the normal handover proof and, when staged, the debt-free repair authority.
-- No shared completion carries silently between entries. Cross-intent repair and larger shared repair graphs are unsupported.
+- **Disjoint units.** Prior completions [carry](./PLANNING_CONTRACT.md#post-production-failure-re-entry) only while their exact snapshot and dependency receipts stay valid. A superseded dependency requires a fresh substantive delivery or an approved zero-delta revalidation.
+- **Shared path.** No completion of such a plan carries, so its required units need new deliveries. The successor may finish with zero delta only if the plan consists of exactly these two required units and the successor has `allow_dependency_revalidation`. It must match the predecessor's current accepted shared snapshot and its own unchanged nonshared bytes, and it keeps the normal handover proof.
 
 ### Post-unit remediation reapproval
 
-On the first debt-free disjoint remediation reapproval after units, only new remediation CHG and TASK rows may be appended, with exact newly approved production paths. Existing graph rows and the spec and verification identities stay unchanged. Completed implementation ownership is never reassigned.
+The first remediation reapproval after completed units may only append remediation CHG and TASK rows with exact newly approved production paths. It needs a successful final test and then a completed review that returned `findings_found` to REMEDIATION_APPROVAL.
 
-- It accepts disabled knowledge, or an enabled no-capture intent with unchanged enablement and no capture obligations.
-- It also accepts a first settled logical capture revision with an unchanged knowledge declaration and the exact fulfilled documents and registry transition. The original aggregate and accepted writer receipt stay. The new intent has no staging schedule or deferral authority.
-- After an implementation that used a verified PRE migration chain, this route may keep the final writer and aggregate. Prior PRE receipts stay in the immutable prefix and no implementation attempt is renewed.
-- If prior units used ordered shared ownership, the live snapshot is checked at the final verified handover frontier, not at the obsolete predecessor file identity.
-- It authorizes only disjoint new production scope. It migrates no outstanding staging debt and permits no new capture, repeated or profiled revision or implementation rerun. Historical readers enforce the same restrictions against both retained projections.
+- Unit mapping, existing graph rows, and the spec and verification identities stay unchanged. The approval keeps the original role scopes and adds only the new production paths.
+- The knowledge decision stays unchanged. With capture, the declaration, prospective registry and accuracy documents stay, and the registry continues from the last actual result. The extension adds no document or index path.
+- It refuses plans with optional units, `reuse_only_paths` or `allow_dependency_revalidation`, and a second or profiled revision. Earlier PRE reapprovals stay in the retained history and no attempt is renewed.
+- With an ordered shared path the live snapshot is checked at the final verified handover owner.
+- Completed units never run again under the new intent, and no later remediation may change their code.
+
+## Missing-knowledge repair
+
+This repair opens when main publishes a failed final receipt as [Knowledge completeness](./RUNTIME_CONTRACT.md#knowledge-completeness) says. The finding is main's: the review stays accepted and its return unchanged. It needs no REMEDIATION_APPROVAL, because the plan already approved the files. A test-only approval cannot replace it.
+
+**Implementer scope.** The latest TESTING departure since the repair opened decides:
+
+| Latest TESTING departure | Scope of each dispatch |
+|---|---|
+| `production_failure` to REMEDIATION with a delivered report whose status is `failed` | Exactly the missing documents, optionally with approved production code |
+| None, or any other, including a `blocked` or undelivered report | Exactly the missing documents |
+
+- The missing documents are the document and index paths in the receipt. Name all of them and no other document. One attempt need not change them all.
+- **Code, plan without a trace:** any part of the approved production scope. **Plan with a [versioned trace](./RUNTIME_CONTRACT.md#versioned-planning-trace):** all code paths of its REMEDIATION implementer tasks or none. An IMPLEMENTATION task opens no code.
+- Tester-owned, reuse-only and handover paths stay closed, and the dispatch claims no unit. After a post-unit reapproval, code of the retained units stays closed too; only their missing documents may be written.
+- The host reads the status from the retained report, not from the live file or `testing.last_result`. Damaged report evidence refuses every repair dispatch, also one for documents only.
+- `compile_failed` and a retry change nothing.
+- **Integration debt is the only narrower scope.** A consented [debt remediation](#integration-debt-and-remediation) writes exactly the paths of its bound receipts, and these must lie inside the scope above. A replacement claim keeps the binding.
+
+**End.** The repair passes TESTING and a new review. The next review verdict, `review_accepted` or `findings_found`, ends it. A blocked review gives no verdict. If knowledge is still missing at the next completion, the new receipt replaces the old set.
+
+**Defect in code that the repair may not write.** If the tests pass, a reviewer can report it as an ordinary finding with the normal routes. If the test fails, no route widens this repair. The user may decide a [successor correction](#successor-correction) of the implementation delivery that rewinds to IMPLEMENTATION, where that is eligible. Otherwise, and always for retained units after a post-unit reapproval, use [`cancel`](#host-cancel-action) and start separately approved work.
 
 ## Admission refusal and operational BLOCKED
 
@@ -279,12 +284,7 @@ For both routes first submit `ordinary-publish` with `execution.blocker` and its
 
 ### Admission refusal
 
-`core-admission-refusal` proposes an observation-bound refusal, not a synthetic result. Only these stage and code pairs qualify:
-
-| Stage | Eligible refusal codes |
-|---|---|
-| PREPARE_CODEBASE, PRE_IMPLEMENT_TESTING, TESTING | `pending_schedule_missing` |
-| IMPLEMENTATION | `pending_writer_scope_incomplete`, and at an idle frontier a reproducible `retry_predecessor_invalid` |
+`core-admission-refusal` proposes an observation-bound refusal, not a synthetic result. Only a reproducible `retry_predecessor_invalid` at an idle IMPLEMENTATION frontier qualifies.
 
 1. After the blocker is recorded persist the refusal.
 2. Put its exact pointer in the transition decision's `admission_refusal` and `evidence`.
@@ -379,6 +379,7 @@ The same PID and start means alive; a missing PID in a complete observation or a
 RUNTIME owns the ordinary [retained history verification](./RUNTIME_CONTRACT.md#retained-history-verification). It applies here too.
 
 - Current history checks require the retained exact attempt, claim, lifecycle and provenance. Unsupported old formats require the old code separately; never infer a live owner or rewrite history.
+- **Records with retired knowledge scheduling.** Live operations refuse scopes and intents that carry its fields, even null ones, so such a workflow cannot continue: cancel it and start fresh. A finished record is not rewritten, but its deep audit may refuse, for example on a result that left knowledge unfinished under a schedule or on registry bytes that drifted within one dispatch.
 - Historical v5 validation needs the pinned harness. Staged v6 fixtures from that harness are not production history.
 - **Old cancellation records.** Earlier cancellation formats are retained data, not a migration or recovery mechanism. Inventory reads only `current_state`. Deep inspection or audit may return partial information or refuse unsupported old history; that is not deletion authority. For a full historical read use the old code separately, never add a compatibility reader to current runtime.
 - Preserve uncertain or unrecoverable state, evidence and workspaces under quarantine. Isolate any separately approved successor from them. Never relabel the original as repaired, cancelled or complete. No legacy runtime is migrated.

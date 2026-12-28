@@ -225,36 +225,6 @@ preparation_targets:
             with self.subTest(removed=removed):
                 self.assertNotIn(removed, PUBLISH_OPERATIONS)
 
-    def test_kgf_amendment_request_shape_and_cli_surface(self):
-        """VP-008: amend-staging-schedule is an exact request and a real CLI operation."""
-        from knowledge_request_validation import validate_request
-        pointer = {"ref": ".agents/orchestration/runtime/w-evidence/amendment.json", "sha256": "a" * 64}
-        script = Path(__file__).resolve().parents[1] / "scripts" / "knowledge_runtime.py"
-        completed = subprocess.run([sys.executable, str(script), "--help"],
-                                   capture_output=True, text=True, encoding="utf-8")
-        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
-        self.assertIn("amend-staging-schedule", completed.stdout,
-                      "amend-staging-schedule must be registered as a preflight/publish operation")
-        self.assertIsNone(validate_request("amend-staging-schedule", {"amendment": pointer}))
-        with self.assertRaises(CheckError) as caught:
-            validate_request("amend-staging-schedule", {})
-        self.assertEqual(caught.exception.code, "request_field_required")
-        self.assertEqual(caught.exception.path, "$.amendment")
-        with self.assertRaises(CheckError):
-            validate_request("amend-staging-schedule", {"amendment": pointer, "workflow_id": "w"})
-
-    def test_kgf_amendment_request_builder_and_eligibility_contract(self):
-        """VP-008/VP-009: the builder accepts exactly one amendment evidence pointer."""
-        from knowledge_request_validation import build_request
-        pointer = {"ref": ".agents/orchestration/runtime/w-evidence/amendment.json", "sha256": "a" * 64}
-        state = {"workflow_id": "w"}
-        result = self.kgf_accept("amend-staging-schedule request builder", build_request, Path("."), state,
-                                 "amend-staging-schedule", {"fields": {"amendment": pointer}})
-        self.assertEqual(result["request"], {"amendment": pointer})
-        with self.assertRaises(CheckError):
-            build_request(Path("."), state, "amend-staging-schedule",
-                          {"fields": {"amendment": pointer, "extra": pointer}})
-
     def test_kgf_verification_revision_scope_plan_flag(self):
         """VP-011: scope-plan accepts the exact separate revision evidence input."""
         script = Path(__file__).resolve().parents[1] / "scripts" / "knowledge_runtime.py"
@@ -399,7 +369,7 @@ preparation_targets:
 
 
 class KgfAmendmentAndRevisionTests(unittest.TestCase):
-    """VP-008/009/011: exact amendment publication and VP revision evidence."""
+    """VP-011: VP revision evidence."""
 
     def setUp(self):
         from test_check_knowledge_targets import Workspace
@@ -421,160 +391,6 @@ class KgfAmendmentAndRevisionTests(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(raw)
         return {"ref": ref, "sha256": digest_bytes(raw)}
-
-    def amendment(self, intent, prior, new, *, provenance, revision, approval="exact",
-                  entry_sequence=0, after_boundary_count=0, boundary_prefix=None,
-                  history_prefix=None, previous_amendment=None, reason="fixture amendment"):
-        from knowledge_staging_schedule import APPROVAL, CONTRACT
-        from check_knowledge_targets import canonical_digest
-        body = {"contract": CONTRACT, "workflow_id": self.workflow, "intent": intent,
-                "prior_schedule_digest": canonical_digest(prior),
-                "new_schedule": new, "previous_amendment": previous_amendment,
-                "after_boundary_count": after_boundary_count,
-                "boundary_prefix_digest": canonical_digest(boundary_prefix or []),
-                "entry_sequence": entry_sequence,
-                "history_digest": canonical_digest(history_prefix or []),
-                "intent_provenance": provenance,
-                "authorization": {
-                    "operation_id": f"{self.workflow}:scaffold-{'1' * 32}",
-                    "revision": revision,
-                },
-                "reason": reason}
-        if approval == "exact":
-            approval_value = {"contract": APPROVAL, "confirmed": True,
-                              "approval_ref": "user-approval:amendment-1", "amendment": body}
-        elif approval == "wrong":
-            approval_value = {"contract": APPROVAL, "confirmed": True,
-                              "approval_ref": "plan-approval", "amendment": body}
-        else:
-            approval_value = None
-        approval_pointer = (self.evidence("amendment-approval.json", approval_value)
-                            if approval_value else None)
-        return self.evidence("amendment.json", {**body, "approval": approval_pointer})
-
-    def publish_amendment(self, state_ref, k, intent_value, expected, amendment):
-        from knowledge_activation import _publish_update
-        from knowledge_operations import _scaffold_authority
-        with patch("knowledge_operations.secrets.token_hex", return_value="1" * 32), \
-                patch("knowledge_core.context", return_value=(k, intent_value, self.workflow)), \
-                patch("knowledge_worktree.require_parent_idle"), \
-                patch("knowledge_activation.candidate", return_value=(k, self.workflow)), \
-                patch("knowledge_activation.worktree"), \
-                _scaffold_authority(Path(self.root).resolve()):
-            return _publish_update(self.root, state_ref, expected, "amend-staging-schedule",
-                                   {"amendment": amendment})
-
-    def test_kgf_amendment_ordering_never_reorders_or_extends_budget(self):
-        """VP-009: only unused suffix insertions pass; inputs remain immutable."""
-        from knowledge_staging_schedule import additions
-        prior = {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["A", "B"]}
-        valid = {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["A", "B", "C"]}
-        boundaries = [{"dispatch_id": "A", "entry_sequence": 0}]
-        snapshot = (json.loads(json.dumps(prior)), json.loads(json.dumps(valid)),
-                    json.loads(json.dumps(boundaries)))
-        self.assertEqual(additions(prior, valid, boundaries), ["C"])
-        self.assertEqual((prior, valid, boundaries), snapshot)
-        invalid = (
-            ("changed writer",
-             {"writer_dispatch_id": "X", "before_writer_dispatch_ids": ["A", "B", "C"]},
-             boundaries, "designated writer"),
-            ("removed old ID",
-             {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["A"]},
-             boundaries, "preserve every old ID"),
-            ("reordered old IDs",
-             {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["B", "A", "C"]},
-             boundaries, "preserve every old ID"),
-            ("existing/no-op schedule", prior, boundaries, "nonempty unused"),
-            ("duplicate ID",
-             {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["A", "B", "C", "C"]},
-             boundaries, "distinct"),
-            ("already allocated addition", valid,
-             [{"dispatch_id": "C", "entry_sequence": 1}], "already allocated"),
-            ("insertion before dispatched prefix",
-             {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["A", "X", "B"]},
-             [{"dispatch_id": "B", "entry_sequence": 1}], "precede already-dispatched"),
-        )
-        for label, new, used, pattern in invalid:
-            with self.subTest(label=label), self.assertRaisesRegex(CheckError, pattern):
-                additions(prior, new, used)
-        with self.assertRaisesRegex(CheckError, "Writer deadline"):
-            additions(prior, valid, [{"dispatch_id": "W", "entry_sequence": 1}])
-
-    def test_kgf_amendment_publication_appends_pointer_and_preserves_intent(self):
-        """VP-008: exact approved CAS publication preserves every original pin."""
-        from runtime_state_publication import StateConflictError
-        prior = {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["A", "B"]}
-        new = {"writer_dispatch_id": "W", "before_writer_dispatch_ids": ["A", "B", "C"]}
-        approval_ref = "user-approval:kgf-intent-1"
-        intent_value = {"contract": "knowledge-intent/v2", "workflow_id": self.workflow,
-                        "approval_ref": approval_ref, "staging_schedule": prior}
-        intent = self.evidence("intent.json", intent_value)
-        plan_check = self.evidence("plan-check.json", {"fixture": True})
-        original_revision = "b" * 64
-        approval = {"required": True, "status": "approved",
-                    "knowledge_approval_ref": approval_ref,
-                    "approved_scope": [], "approved_verification_scope": [],
-                    "approved_remediation_scope": [],
-                    "approved_remediation_verification_scope": []}
-        provenance = self.evidence("provenance.json", {
-            "contract": "knowledge-core-intent-provenance/v1",
-            "workflow_id": self.workflow, "intent": intent, "plan_check": plan_check,
-            "approval": approval,
-            "authorization": {
-                "operation_id": f"{self.workflow}:bind-{original_revision}",
-                "revision": original_revision,
-            },
-        })
-        k = {"intent": intent, "plan_check": plan_check, "boundary_history": [],
-             "intent_provenance": [provenance], "staging_amendments": []}
-        state = {"workflow_id": self.workflow, "history": [], "current_state": "PLANNING",
-                 "active_agent": "planner", "artifacts": {}, "approval": approval,
-                 "execution": {"project_knowledge": k}}
-        state_ref = f".agents/orchestration/runtime/{self.workflow}.json"
-        raw = canonical_bytes(state)
-        target = self.root / state_ref
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(raw)
-        revision = digest_bytes(raw)
-        for options, diagnostic in (
-            ({"entry_sequence": 1}, "exact frontier"),
-            ({"approval": "wrong"}, "Exact user approval of amendment body required"),
-        ):
-            bad = self.amendment(intent, prior, new, provenance=provenance,
-                                 revision=revision, **options)
-            before = target.read_bytes()
-            with self.assertRaisesRegex(CheckError, diagnostic) as refused:
-                self.publish_amendment(state_ref, k, intent_value,
-                                       digest_bytes(before), bad)
-            self.assertEqual(refused.exception.code, "staging_amendment_invalid")
-            self.assertEqual(target.read_bytes(), before)
-        # Construct and submit success only after each independent negative control.
-        revision = digest_bytes(target.read_bytes())
-        amendment = self.amendment(intent, prior, new, provenance=provenance, revision=revision)
-        intent_bytes = (self.root / intent["ref"]).read_bytes()
-        result = self.publish_amendment(state_ref, k, intent_value,
-                                        digest_bytes(target.read_bytes()), amendment)
-        self.assertEqual(result["outcome"], "staging_schedule_amended")
-        self.assertEqual(result["publication_status"], "committed")
-        self.assertFalse(result["transition_authorized"])
-        updated = json.loads(target.read_text(encoding="utf-8"))["execution"]["project_knowledge"]
-        self.assertEqual(updated["staging_amendments"], [amendment])
-        # The first committed publication installs the projection envelope lazily; every
-        # other pre-existing field must still be preserved exactly.
-        from knowledge_projection import ENVELOPE_FIELDS
-        owned = {"staging_amendments", *ENVELOPE_FIELDS}
-        self.assertEqual({key: value for key, value in updated.items() if key not in owned},
-                         {key: value for key, value in k.items() if key not in owned})
-        self.assertEqual(set(updated) - set(k), set(ENVELOPE_FIELDS))
-        self.assertEqual(updated["publication_seq"], 1)
-        self.assertEqual(len(updated["publications"]), 1)
-        published = updated["publications"][0]
-        self.assertEqual(published["publication_seq"], 1)
-        self.assertIn(amendment, [fact["ref"] for fact in published["facts"]])
-        self.assertEqual((self.root / intent["ref"]).read_bytes(), intent_bytes)
-        with self.assertRaises(StateConflictError):
-            self.publish_amendment(state_ref, k, intent_value,
-                                   digest_bytes(raw), amendment)
 
     def test_w06_versioned_verification_revision_projection_is_authoritative(self):
         from knowledge_plan_contract import revision_projection
@@ -636,8 +452,7 @@ class KgfAmendmentAndRevisionTests(unittest.TestCase):
             "snapshot": snap, "mode": mode}}
         plan_pointer = self.evidence("revision-plan-check.json", plan_check)
         intent_pointer = self.evidence("revision-intent.json", {
-            "contract": "knowledge-intent/v2", "workflow_id": self.workflow,
-            "staging_schedule": None})
+            "contract": "knowledge-intent/v2", "workflow_id": self.workflow})
         state = {"workflow_id": self.workflow,
                  "artifacts": {"verification_plan": vp},
                  "execution": {"project_knowledge": {"intent": intent_pointer,
@@ -736,8 +551,7 @@ class KgfAmendmentAndRevisionTests(unittest.TestCase):
                 "original": {"ref": vp, "sha256": digest_bytes(before)},
                 "snapshot": snap, "mode": mode}})
         intent_pointer = self.evidence("revision-intent.json", {
-            "contract": "knowledge-intent/v2", "workflow_id": self.workflow,
-            "staging_schedule": None})
+            "contract": "knowledge-intent/v2", "workflow_id": self.workflow})
         diff = "".join(difflib.unified_diff(
             before.decode("utf-8-sig").splitlines(keepends=True),
             after.decode("utf-8-sig").splitlines(keepends=True),
@@ -810,185 +624,7 @@ class KgfAmendmentAndRevisionTests(unittest.TestCase):
         self.assertIn("approval", stale_detail.lower())
 
 
-# Generic default-v6 amended-schedule admission (transferred from the retired Harness admission suite).
 import test_knowledge_core as core_admission  # noqa: E402
-
-
-class DefaultV6AmendedScheduleTests(core_admission.DefaultV6AdmissionFixture):
-    def test_vp008_amended_schedule_prepares_arms_claims_and_commits_added_pre_retry(self):
-        """VP-008: a verified amendment admits and settles the added PRE ID with approval unchanged.
-
-        Real amendment publication, prepare, arm, claim and finalize-return run, and the amended-schedule
-        pending decision is asserted. The reconcile receipt content itself is the fixture stub.
-        """
-        import copy
-        import shutil
-        from check_knowledge_targets import canonical_digest
-        from harness_evidence_fixture import MODEL, PREFIX, SCRIPTS, STATE_REF, WORKFLOW
-        from knowledge_core import pointer
-        from knowledge_staging_schedule import APPROVAL, CONTRACT
-        from knowledge_stage_evidence import validate_tester_delivery
-        from test_check_result_contract import DATA_REL, build_dispatch, build_evidence, build_result
-        import knowledge_core as core
-        self.change_phase("PRE_IMPLEMENT_TESTING", "tester")
-        self.preflight = {"outcome": "pending", "pending": [{"code": "target_doc_pending"}],
-                          "findings": [], "transition_authorized": False}
-        state = self.state()
-        knowledge = self.knowledge(state)
-        original_schedule = copy.deepcopy(self.intent["staging_schedule"])
-        self.intent.update(contract="knowledge-intent/v2", workflow_id=WORKFLOW)
-        amended = {"writer_dispatch_id": original_schedule["writer_dispatch_id"],
-                   "before_writer_dispatch_ids": [*original_schedule["before_writer_dispatch_ids"], "P2"]}
-        intent = self.store("fixture-intent-amended", self.intent)
-        bind_revision = "b" * 64
-        provenance = self.store("fixture-provenance-amended", {
-            "intent": intent,
-            "authorization": {"operation_id": f"{WORKFLOW}:bind-{bind_revision}", "revision": bind_revision}})
-        before = (self.root / STATE_REF).read_bytes()
-        full_dispatch = build_dispatch(workflow_id=WORKFLOW, dispatch_id="P2",
-            current_state="PRE_IMPLEMENT_TESTING", agent="tester", variant="tester.pre",
-            allowed_events=["baseline_ready", "pre_testing_blocked"],
-            mutation_boundary={"ownership": "test_only", "write_intent": "test_artifacts",
-                               "baseline_required": True})
-        full_dispatch["agent_config"].update(model=MODEL, repository_root=str(self.root))
-        # Before the amendment the pending retry P2 has no reservation.
-        self.assert_code("pending_schedule_missing", self.prepare, "P2")
-        self.assertEqual((self.root / STATE_REF).read_bytes(), before)
-        knowledge["intent"] = intent
-        knowledge["intent_provenance"] = [provenance]
-        knowledge.pop("staging_amendments", None)
-        self.persist(state)
-        self.provenance_ref = provenance
-        revision = digest_bytes((self.root / STATE_REF).read_bytes())
-        body = {"contract": CONTRACT, "workflow_id": WORKFLOW, "intent": intent,
-                "prior_schedule_digest": canonical_digest(original_schedule),
-                "new_schedule": amended, "previous_amendment": None,
-                "after_boundary_count": 0, "boundary_prefix_digest": canonical_digest([]),
-                "entry_sequence": len(state.get("history", [])),
-                "history_digest": canonical_digest(state.get("history", [])),
-                "intent_provenance": provenance,
-                "authorization": {"operation_id": f"{WORKFLOW}:amend-staging-schedule-{revision}",
-                                  "revision": revision},
-                "reason": "fixture approved amendment"}
-        approval = self.store("fixture-amendment-approval",
-                              {"contract": APPROVAL, "confirmed": True,
-                               "approval_ref": "user-approval:fixture-amendment", "amendment": body})
-        amendment = self.store("fixture-amendment", {**body, "approval": approval})
-        # The amendment body pins authorization {operation_id, revision}; the proposal re-derives it from
-        # the admitted request, so publish under exactly that operation instead of a random scaffold id.
-        from knowledge_operations import _REQUEST, _scaffold_authority
-        with _scaffold_authority(self.root.resolve()):
-            request_token = _REQUEST.set({
-                "workflow_id": WORKFLOW, "expected_revision": revision,
-                "operation_id": body["authorization"]["operation_id"],
-                "action": "amend-staging-schedule", "payload": {"amendment": amendment}})
-            try:
-                published = activation.publish_update(self.root, STATE_REF, revision,
-                                                      "amend-staging-schedule", {"amendment": amendment})
-            finally:
-                _REQUEST.reset(request_token)
-        self.assertEqual(published["outcome"], "staging_schedule_amended")
-        self.assertEqual(published["publication_status"], "committed")
-        self.assertEqual(self.knowledge()["staging_amendments"], [amendment])
-        self.assertEqual((self.root / intent["ref"]).read_bytes(), canonical_bytes(self.intent))
-        # The ordinary PRE acceptance below needs the real result-contract registry/schemas.
-        shutil.copytree(SCRIPTS.parents[1] / DATA_REL, self.root / DATA_REL, dirs_exist_ok=True)
-        dispatch_ref = self.store("fixture-amended-dispatch", full_dispatch)
-        request = {"dispatch": dispatch_ref, "allowed_paths": []}
-        proposal = core.prepare(self.root, self.state(), request)
-        self.assertEqual(proposal["boundary"]["staging_slot"], "P2")
-        for field in ("baseline", "preflight"):
-            request[field] = self.store("fixture-amended-" + field, proposal[field])
-        boundary = dict(proposal["boundary"])
-        boundary["baseline"] = request["baseline"]
-        boundary["preflight"] = request["preflight"]
-        request["boundary"] = self.store("fixture-amended-boundary", boundary)
-        result = publish_update(self.root, STATE_REF, digest_bytes((self.root / STATE_REF).read_bytes()),
-                                "arm", request)
-        self.assertEqual(result["outcome"], "armed")
-        self.assertEqual(self.knowledge()["outstanding_boundary"], request["boundary"])
-        self.assertEqual(self.intent["staging_schedule"], original_schedule)
-        self.assertEqual(self.state()["approval"], state["approval"])
-
-        claim = self.claim_pointer(request["boundary"], boundary)
-        claimed = publish_update(self.root, STATE_REF, digest_bytes((self.root / STATE_REF).read_bytes()),
-                                 "claim", {"boundary": request["boundary"], "claim": claim})
-        self.assertEqual(claimed["outcome"], "claimed")
-        state = self.state()
-        token = state["execution"]["dispatch_return"]["cycle_token"]
-        plan = pointer(self.root, WORKFLOW, state["execution"]["dispatch_return"]["plan"])
-        manifest_ref = self.store("fixture-amended-pre-manifest", {
-            "workflow_id": WORKFLOW, "verification_plan_ref": plan["verification_plan_ref"],
-            "source_snapshot_ref": plan["source_snapshot_ref"], "entries": [],
-            "zero_obligation_rationale": plan["zero_obligation_rationale"]})
-        report_ref = self.save(PREFIX + "pre-test-report.md", (
-            "```yaml\npre_test_report:\n"
-            f"  status: ready\n  cycle_token: {token}\n"
-            f"  pre_test_execution_plan_ref: {state['artifacts']['pre_test_execution_plan']}\n"
-            f"  source_snapshot_ref: {plan['source_snapshot_ref']}\n"
-            f"  manifest_ref: {manifest_ref['ref']}\n"
-            "  observations: []\n  blockers: []\n```\n").encode("utf-8"))
-        state["artifacts"]["pre_test_report"] = report_ref["ref"]
-        state["artifacts"]["base_spec_test_manifest"] = manifest_ref["ref"]
-        state["execution"]["stage_clock"]["returned_at"] = "2026-12-18T00:01:00Z"
-        state["execution"]["dispatch_return"].update(last_verdict="delivered", delivered_report=report_ref)
-        state["execution"]["dispatch_return"]["delivery_dependencies"] = validate_tester_delivery(
-            self.root, state, (self.root / report_ref["ref"]).read_bytes())
-        self.persist(state)
-        returned = build_result(self.root, dispatch_id="P2", agent="tester",
-            executor_agent="tester", variant="tester.pre", workflow_id=WORKFLOW,
-            current_state="PRE_IMPLEMENT_TESTING", proposed_event="baseline_ready",
-            changed_paths=[], gaps=[],
-            context_preflight={"status": "complete", "repository_root": str(self.root),
-                "runtime": "omp", "resolved_model": MODEL,
-                "authoritative_gate": ".codex/AGENTS.md",
-                "bootstrap_gate_path": "not_injected", "bootstrap_gate_sha256": "not_injected",
-                "role_instruction": ".agents/agent_instructions/tester.md",
-                "nested_instruction_paths": [], "skills_loaded": []},
-            result={"pre_test_report": {"status": "ready", "cycle_token": token,
-                "report_ref": report_ref["ref"], "manifest_ref": manifest_ref["ref"]}})
-        return_ref = self.store("fixture-amended-return", returned)
-        ordinary = self.store("fixture-amended-ordinary", build_evidence(
-            dispatch_id="P2", baseline_ref=request["baseline"]["ref"],
-            actual_changed_paths=[], out_of_scope_paths=[]))
-        self.chain(request["boundary"], boundary, claim)
-        finalize_request = {"boundary": request["boundary"], "return": return_ref,
-                            "ordinary_evidence": ordinary}
-        reconciliations = []
-
-        def record_reconcile(root, workflow, k, intent, phase, *, boundary=None,
-                             pending=False, review=None, state=None):
-            # The class fixture still supplies the receipt; this spy proves the real _resolve
-            # schedule decides pending for P2.
-            reconciliations.append({"phase": phase, "pending": pending,
-                                    "dispatch_id": (boundary or {}).get("dispatch_id")})
-            return copy.deepcopy(self.preflight)
-        with patch("knowledge_core.reconcile", side_effect=record_reconcile):
-            committed = publish_update(self.root, STATE_REF,
-                                       digest_bytes((self.root / STATE_REF).read_bytes()),
-                                       "finalize-return", finalize_request)
-        result_reconciliations = [row for row in reconciliations if row["phase"] == "result"]
-        self.assertTrue(result_reconciliations)
-        self.assertTrue(all(row["pending"] for row in result_reconciliations))
-        self.assertTrue(all(row["dispatch_id"] == "P2" for row in result_reconciliations))
-        self.assertEqual(committed["outcome"], "finalized")
-        self.assertTrue(committed["ordinary_success"])
-        persisted = self.state()["execution"]["project_knowledge"]
-        self.assertIsNone(persisted.get("outstanding_boundary"))
-        self.assertNotIn("dispatch_claim", persisted)
-        self.assertEqual(len(persisted["boundary_history"]), 1)
-        self.assertEqual(len(persisted["results"]), 1)
-        receipt = json.loads((self.root / persisted["results"][0]["evidence"]["ref"]).read_text(encoding="utf-8"))
-        self.assertEqual(receipt["outcome"], "pending")
-        self.assertEqual(receipt["pending"], [{"code": "target_doc_pending"}])
-        resolution = json.loads((self.root / persisted["boundary_history"][0]["ref"]).read_text(encoding="utf-8"))
-        self.assertEqual(resolution["dispatch_id"], "P2")
-        self.assertEqual(resolution["outcome"], "accepted")
-        self.assertEqual(resolution["receipt"], persisted["results"][0]["evidence"])
-        self.assertEqual(persisted["intent"], intent)
-        self.assertEqual(persisted["staging_amendments"], [amendment])
-        self.assertEqual(self.intent["staging_schedule"], original_schedule)
-        self.assertEqual(self.state()["approval"], state["approval"])
 
 
 class DefaultV6PreReportDeliveryTests(core_admission.DefaultV6AdmissionFixture):

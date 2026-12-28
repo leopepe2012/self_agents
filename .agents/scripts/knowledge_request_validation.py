@@ -5,7 +5,7 @@ from check_knowledge_targets import CheckError, digest_bytes, evidence_bytes
 
 # Public activation operations.
 PUBLISH_OPERATIONS=(
-    "amend-staging-schedule","finalize-return",
+    "finalize-return",
     "bind","arm","review-arm","claim","complete",
     "non-delivery","successor",
 )
@@ -48,7 +48,6 @@ def validate_request(operation,request):
         "activation-plan":{"scope_check":"EvidencePointer"},
         "activation-intent":{"plan_check":"EvidencePointer","baseline":"EvidencePointer"},
         "core-admission-refusal":{"dispatch":"EvidencePointer","allowed_paths":"path list"},
-        "amend-staging-schedule":{"amendment":"EvidencePointer"},
         "finalize-return":{"boundary":"EvidencePointer","return":"EvidencePointer","ordinary_evidence":"EvidencePointer"},
         "bind":{"plan_check":"EvidencePointer","baseline":"EvidencePointer","intent":"EvidencePointer"},
         "claim":{"boundary":"EvidencePointer","claim":"EvidencePointer"},
@@ -99,15 +98,17 @@ def validate_request(operation,request):
         if request.get("target")=="COMPLETED":
             fields={**fields,"completion":"EvidencePointer"}
         elif "completion" in request:
-            reject("request_field_invalid","completion","absent outside COMPLETED","remove_misplaced_completion")
+            # The failed final reconciliation of an accepted review; the transition verifies it.
+            if (request.get("event"),request.get("target"))!=("findings_found","REMEDIATION"):
+                reject("request_field_invalid","completion","absent outside COMPLETED and findings_found to REMEDIATION",
+                       "remove_misplaced_completion")
+            fields={**fields,"completion":"EvidencePointer"}
     if operation in EXACT_OPERATIONS:
         unknown=sorted(set(request)-set(fields)-_OPTIONAL.get(declared,set()))
         if unknown:
             reject("request_field_invalid",unknown[0],"absent: not a declared "+operation+" field","remove_undeclared_request_field")
         if operation=="bind" and "revision_decision" in request:
             fields={**fields,"revision_decision":"EvidencePointer"}
-    if operation=="amend-staging-schedule" and set(request)-{"amendment"}:
-        reject("request_field_invalid","request","amendment only","remove_extra_schedule_fields")
     if operation=="activation-plan" and "verification_revision" in request:
         fields={**fields,"verification_revision":"EvidencePointer"}
     # Remediation (design §4.4): open debt receipts and the user's fresh decision, always together.
@@ -139,7 +140,7 @@ def validate_request(operation,request):
             reject("request_field_invalid",field,expected,hint)
 
 BUILD_OPERATIONS=frozenset(("transition-publish","ordinary-publish","activation-plan",
-                            "activation-intent","core-prepare","core-review-prepare","amend-staging-schedule","finalize-return"))
+                            "activation-intent","core-prepare","core-review-prepare","finalize-return"))
 
 
 def build_request(root,state,operation,source):

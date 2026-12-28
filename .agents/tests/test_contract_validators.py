@@ -104,9 +104,7 @@ class ContractValidatorTests(unittest.TestCase):
         path.write_text(updated, encoding="utf-8")
 
     def test_kgf_normative_contract_and_checklist_semantics(self) -> None:
-        """VP-016: knowledge docs keep their history link, the operator command stays in R, validators pass."""
-        runtime = (REPO_ROOT / ".agents/orchestration/contracts/RUNTIME_CONTRACT.md").read_text(encoding="utf-8")
-        self.assertIn("amend-staging-schedule", runtime)  # wire term; surrounding prose pins are retired
+        """VP-016: knowledge docs keep their history link and the validators pass."""
         for relative in (".agents/domain/harness/core-admission.md",
                          ".agents/domain/harness/knowledge-intent-binding.md"):
             with self.subTest(document=relative):

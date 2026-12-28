@@ -11,7 +11,8 @@ from check_knowledge_targets import (
     strict_json, strict_v6_git_boundary,
 )
 from knowledge_bootstrap import canonical_bytes, verify_default_policy, _temporary, _sync_dir
-from knowledge_core import arm, context, latest, pointer, closed, approved_scope, claim_dispatch, complete, same_reconciliation
+from knowledge_core import (arm, context, latest, pointer, closed, approved_scope, claim_dispatch, complete,
+                            same_reconciliation, PASS)
 from workflow_definition import requires_default, TERMINAL, default_live_enabled, reject_retired_knowledge
 import knowledge_worktree as worktree
 from runtime_state_publication import state_lock, replace_locked, read_expected_state, observe_state_commit
@@ -41,46 +42,22 @@ def candidate(root, state):
     return k, state["workflow_id"]
 
 
-def revision_feasibility(root,state,intent,*,plan=None):
+def revision_feasibility(root,state,intent):
     """Read-only candidate preflight, using the original aggregate baseline.
 
     No candidate intent, result or receipt is published. The digest is only
     the ephemeral identity for this calculation, not an approval pointer.
     """
     from check_knowledge_targets import canonical_digest, reconcile_intent
-    from knowledge_staging_schedule import revision_reservation_issue, logical_migration
-    from knowledge_stage_evidence import parse_preparation_declaration
-    k=state["execution"]["project_knowledge"]
-    workflow=state["workflow_id"]
     if not intent["enabled"]:
         return []
     preview={"outcome":"passed","findings":[],"transition_authorized":False}
-    reconcile_intent(root,argparse.Namespace(workflow_id=workflow,
+    reconcile_intent(root,argparse.Namespace(workflow_id=state["workflow_id"],
         intent=None,intent_sha256=canonical_digest(intent),loaded_intent=intent,
         phase="preflight",control_path=[],dispatch_baseline=None,dispatch_baseline_sha256=None,
-        allow_pending=False,dispatch_id=None,previous_result=None,previous_result_sha256=None,
-        review_receipt=None,review_receipt_sha256=None),preview,observe_policy_drift=False,
-        logical_context=(None,None,logical_migration(plan)) if logical_migration(plan) else None)
-    if preview["findings"]:
-        return preview["findings"]
-    if logical_migration(plan):
-        # The checked logical schedule and exact migrated debt were rederived
-        # before preview; physical dispatch reservation rules do not apply.
-        return []
-    if not preview["pending"]:
-        return []
-    # The same history is checked on bind. Do not infer future identity from
-    # naming conventions; the ordered reservation count is a necessary check.
-    used=[b["dispatch_id"] for b,_ in closed(root,workflow,k)]
-    remediation=state["current_state"]=="REMEDIATION_APPROVAL"
-    preparation=parse_preparation_declaration(evidence_bytes(root,intent["plan_ref"],intent["plan_digest"]),
-                                             intent["planned_paths"])
-    count=0 if remediation else 1+bool(preparation)
-    issue=revision_reservation_issue(intent["staging_schedule"],preview["pending"],used,
-                                     before_writer_count=count)
-    if issue:
-        return [{"code":"staging_schedule_required","path":intent["plan_ref"],"detail":issue}]
-    return []
+        dispatch_id=None,previous_result=None,previous_result_sha256=None,
+        review_receipt=None,review_receipt_sha256=None),preview,observe_policy_drift=False)
+    return preview["findings"]
 
 
 def plan_check(root, state, request, *, retained_receipt=None):
@@ -105,18 +82,17 @@ def plan_check(root, state, request, *, retained_receipt=None):
     checked = read_scope_check(root, workflow, scope_pointer["ref"], scope_pointer["sha256"])
     actual = make_scope_check(root, workflow, checked["plan_ref"], k["policy"]["sha256"],
                               checked["planned_paths"], state["artifacts"], list(checked["controls"]),
-                              checked["staging_ref"],retained_controls=checked["controls"],
+                              retained_controls=checked["controls"],
                               verification_revision=request.get("verification_revision"),revision_state=state)
     if actual != checked:
-        reject("Scope check differs from current plan, policy, controls or schedule")
+        reject("Scope check differs from current plan, policy or controls")
     from knowledge_stage_evidence import parse_preparation_declaration
     from workflow_definition import plan_check_contract
     contract=plan_check_contract(k)
     preparation_issue=None
-    preparation_declared=False
     try:
         raw=evidence_bytes(root,checked["plan_ref"],checked["plan_digest"])
-        preparation_declared=bool(parse_preparation_declaration(raw,checked["planned_paths"]))
+        parse_preparation_declaration(raw,checked["planned_paths"])
     except (CheckError,ValueError) as exc:
         preparation_issue={"code":"preparation_declaration_invalid","detail":str(exc),
                            "path":checked["plan_ref"]}
@@ -125,9 +101,6 @@ def plan_check(root, state, request, *, retained_receipt=None):
         reject("Expected boolean opt-in proposal")
     previous = k.get("intent")
     output = {"outcome": "passed", "findings": [], "transition_authorized": False}
-    from knowledge_staging_schedule import unit_schedule, unit_plan_feasibility
-    logical_staging = unit_schedule(checked["staging_schedule"])
-    logical_revision_plan=None
     common = dict(implementation_plan=checked["plan_ref"], planned_path=checked["planned_paths"],
                   policy_snapshot=k["policy"]["ref"], propose_opt_in_bootstrap=opt_in)
     superseded = request.get("supersede_rationale", [])
@@ -136,60 +109,23 @@ def plan_check(root, state, request, *, retained_receipt=None):
     if previous:
         old = load_intent(root, previous["ref"], previous["sha256"], workflow)
         last, _ = latest(root, workflow, k)
-        if logical_staging:
-            try:
-                if opt_in or superseded or preparation_issue or state["current_state"] not in ("PLANNING","PLAN_REVIEW"):
-                    raise CheckError("unit_staging_not_enabled","Logical revision requires checked PRE reapproval")
-                from knowledge_execution_units import projection_receipt, pre_unit_revision, require_supported_execution
-                from check_knowledge_targets import parse_v2_declaration
-                projected=projection_receipt(raw,checked["planned_paths"],workflow)
-                _, targets, changes, _ = parse_v2_declaration(raw.decode("utf-8-sig"),checked["plan_ref"])
-                logical_revision_plan={"workflow_id":workflow,"outcome":"passed","plan_ref":checked["plan_ref"],
-                    "plan_digest":checked["plan_digest"],"planned_paths":checked["planned_paths"],
-                    "scope_check":scope_pointer,"previous_intent_digest":previous["sha256"],
-                    "execution_unit_projection":projected,
-                    "unit_staging_candidate":unit_plan_feasibility(checked["staging_schedule"],projected,
-                        targets,changes,preparation_required=preparation_declared)}
-                logical_revision_plan["unit_revision"]=pre_unit_revision(root,workflow,previous,k["plan_check"],
-                    old,pointer(root,workflow,k["plan_check"]),logical_revision_plan,checked,closed(root,workflow,k))
-                require_supported_execution(k,logical_revision_plan,checked)
-            except CheckError as exc:
-                output.update(outcome="failed",findings=[{"code":exc.code,"detail":str(exc),"path":checked["plan_ref"]}])
-                return output
         bind_intent(root, argparse.Namespace(**common, workflow_id=workflow,
                     approved_plan_sha256=checked["plan_digest"], approval_ref="candidate-only",
                     baseline=old["baseline_ref"], baseline_sha256=old["baseline_digest"],
                     policy_snapshot_sha256=k["policy"]["sha256"],
                     previous_intent=previous["ref"], previous_intent_sha256=previous["sha256"],
                     previous_result=(last or {}).get("ref"), previous_result_sha256=(last or {}).get("sha256"),
-                    staging_ref=checked["staging_ref"], control_path=list(checked["controls"]),
+                    control_path=list(checked["controls"]),
                     scope_check=scope_pointer["ref"], scope_check_sha256=scope_pointer["sha256"],
-                    supersede_rationale=superseded), output,logical_plan=logical_revision_plan,
-                    logical_preview=logical_revision_plan is not None)
+                    supersede_rationale=superseded), output)
         proposed=output.pop("knowledge_intent",None)
         if proposed and not output["findings"]:
-            output["findings"].extend(revision_feasibility(root,state,proposed,plan=logical_revision_plan))
+            output["findings"].extend(revision_feasibility(root,state,proposed))
             if output["findings"]:
                 output["outcome"]="failed"
     else:
         prospective_preview(root, argparse.Namespace(**common), output,
                             initial_policy_sha256=k["policy"]["sha256"])
-    from knowledge_staging_schedule import plan_reservation_issue
-    # Fresh delivery necessarily crosses tester-owned PRE before the writer.
-    # Revision debt is checked from the candidate aggregate above, not inferred
-    # from declarations that may already have been fulfilled.
-    if not logical_staging and not output["findings"] and (output.get("enabled") or opt_in):
-        from check_knowledge_targets import parse_v2_declaration
-        _, targets, changes, _ = parse_v2_declaration(
-            evidence_bytes(root, checked["plan_ref"], checked["plan_digest"]).decode("utf-8-sig"),
-            checked["plan_ref"])
-        issue=plan_reservation_issue(targets,changes,checked["staging_schedule"],
-                                     fresh=not previous,
-                                     before_writer_count=1+int(preparation_declared))
-        if issue:
-            output["findings"].append({"code":"staging_schedule_required","path":checked["plan_ref"],
-                                       "detail":issue})
-            output["outcome"]="failed"
     if preparation_issue:
         output["findings"].append(preparation_issue)
         output["outcome"]="failed"
@@ -201,23 +137,6 @@ def plan_check(root, state, request, *, retained_receipt=None):
     except CheckError as exc:
         output["findings"].append({"code":exc.code,"detail":str(exc),"path":checked["plan_ref"]})
         output["outcome"]="failed"
-    if logical_staging and not output["findings"]:
-        try:
-            if not (output.get("enabled") or opt_in):
-                raise CheckError("unit_staging_invalid", "Logical staging requires enabled knowledge obligations")
-            from check_knowledge_targets import parse_v2_declaration
-            _, targets, changes, _ = parse_v2_declaration(
-                evidence_bytes(root, checked["plan_ref"], checked["plan_digest"]).decode("utf-8-sig"),
-                checked["plan_ref"])
-            output["unit_staging_candidate"] = unit_plan_feasibility(
-                checked["staging_schedule"], unit_projection, targets, changes,
-                preparation_required=preparation_declared)
-            # Feasibility remains a non-authorizing diagnostic. Binding and
-            # live/historical readers independently rederive the exact proof.
-        except CheckError as exc:
-            output["findings"].append({"code":exc.code,"detail":str(exc),"path":checked["staging_ref"]})
-            output["outcome"]="failed"
-            return output
     if output["findings"]:
         return output
     output.update(contract=contract, workflow_id=workflow,
@@ -228,7 +147,7 @@ def plan_check(root, state, request, *, retained_receipt=None):
     if unit_projection is not None:
         output["execution_unit_projection"]=unit_projection
     from knowledge_execution_units import (require_supported_execution, pre_unit_revision, post_unit_revision,
-        POST_UNIT_REVISION_CONTRACT, debt_free_unit_intent, verify_post_unit_intent, verify_pre_migration_intent)
+        POST_UNIT_REVISION_CONTRACT, declared_outcome, verify_post_unit_intent)
     try:
         if previous:
             prior_plan=pointer(root,workflow,k["plan_check"])
@@ -236,21 +155,16 @@ def plan_check(root, state, request, *, retained_receipt=None):
                 records=closed(root,workflow,k)
                 if state["current_state"]=="REMEDIATION_APPROVAL":
                     # Intent binding reports "passed" for enabled intent creation;
-                    # this new lane needs the actual no-capture semantic class.
-                    # Keep legacy receipt outcomes untouched outside this lane.
-                    if (prior_plan.get("outcome")=="enabled_no_capture_required"
-                            and proposed and debt_free_unit_intent(proposed,"enabled_no_capture_required")):
-                        output["outcome"]="enabled_no_capture_required"
+                    # this lane needs the actual no-capture semantic class.
+                    # Keep receipt outcomes untouched outside this lane.
+                    output["outcome"]=declared_outcome(proposed)
                     output["unit_revision"]=post_unit_revision(root,state,previous,k["plan_check"],
-                        old,prior_plan,output,checked,records,entry=len(state["history"]))
-                    verify_post_unit_intent(old,proposed,output)
+                        old,prior_plan,output,records,entry=len(state["history"]))
+                    verify_post_unit_intent(root,old,proposed,output)
                 else:
                     output["unit_revision"]=pre_unit_revision(root,workflow,previous,k["plan_check"],
-                        old,prior_plan,output,checked,records)
-                    verify_pre_migration_intent(old,proposed,output)
-                    if logical_revision_plan and output["unit_revision"]!=logical_revision_plan["unit_revision"]:
-                        reject("Logical migration preview differs from final checked proof")
-        require_supported_execution(k, output, checked)
+                        old,prior_plan,output,records)
+        require_supported_execution(output)
     except CheckError as exc:
         output["findings"].append({"code":exc.code,"detail":str(exc),"path":checked["plan_ref"]})
         output["outcome"]="failed"
@@ -345,7 +259,7 @@ def authorize_direct_revision(root, state, request, old, checked):
         pointer(root, workflow, ref, json=False)
     from check_knowledge_targets import direct_plan_content_only, scope_matches_intent
     if not direct_plan_content_only(scope_matches_intent(root,old),checked):
-        reject("Direct revision cannot change scope, controls, ownership, mode or schedule")
+        reject("Direct revision cannot change scope, controls, ownership or mode")
     if preparation_targets(root,state):
         reject("Direct revision cannot bypass required preparation")
     return decision_ref
@@ -357,6 +271,26 @@ def require_effective_baseline(root, state, baseline):
     from knowledge_projection import head_key
     if head_key({"kind": "evidence", "ref": baseline}) in withdrawn_heads(root, state):
         reject("Withdrawn aggregate baseline cannot be bound again; cancel the workflow")
+
+
+def verify_knowledge_writer(root, plan, approval, intent):
+    """Refuse an approval under which no implementer could write the declared documents and index."""
+    if not intent["enabled"]:
+        return
+    from check_knowledge_targets import INDEX
+    from knowledge_execution_units import verify_writable_paths
+    from knowledge_operations import _writer_scope
+    from knowledge_plan_trace import projection, verify_implementer_ownership
+    declaration = intent["declaration"]
+    paths = sorted({target["doc"] for target in declaration["targets"].values()}
+                   | ({INDEX} if declaration["changes"] else set()))
+    _writer_scope({"approval": approval}, {"role": "implementer", "allowed_paths": paths})
+    verify_writable_paths(plan, paths)
+    if plan.get("planning_trace"):
+        # Snapshots are retained only after binding; plan_check just verified these originals.
+        verify_implementer_ownership(projection({
+            slot: evidence_bytes(root, pair["original"]["ref"], pair["original"]["sha256"])
+            for slot, pair in plan["planning_trace"]["sources"].items()}), paths)
 
 
 def bind_checked(root, state, request):
@@ -408,7 +342,7 @@ def bind_checked(root, state, request):
     from knowledge_stage_evidence import preparation_targets
     preparation_targets(root,state)
     checked = read_scope_check(root, workflow, plan["scope_check"]["ref"], plan["scope_check"]["sha256"])
-    require_supported_execution(k, plan, checked)
+    require_supported_execution(plan)
     if k.get("intent") and ("execution_unit_projection" in plan
             or "execution_unit_projection" in pointer(root, workflow, k["plan_check"])):
         previous_intent=pointer(root,workflow,k["intent"])
@@ -436,15 +370,6 @@ def bind_checked(root, state, request):
         verify_same_approval_revision(pointer(root,workflow,k["plan_check"]),plan,direct=direct_revision)
     if previous and plan.get("verification_revision") and (direct_revision or approval_ref==old["approval_ref"]):
         reject("Verification revision requires separate new ordinary plan approval")
-    if previous:
-        from knowledge_staging_schedule import effective_schedule,validate_schedule
-        effective,amendment_head=effective_schedule(root,state,old)
-        if amendment_head is not None:
-            validate_schedule(checked["staging_schedule"])
-            old_ids=effective["before_writer_dispatch_ids"]
-            if (checked["staging_schedule"]["writer_dispatch_id"]!=effective["writer_dispatch_id"]
-                    or [did for did in checked["staging_schedule"]["before_writer_dispatch_ids"] if did in old_ids]!=old_ids):
-                reject("New approved intent must retain effective staging reservations")
     last, _ = latest(root, workflow, k) if previous else (None, None)
     from check_knowledge_targets import baseline_matches
     strict_v6_git_boundary(root,checked["controls"])
@@ -457,18 +382,19 @@ def bind_checked(root, state, request):
                 approved_plan_sha256=plan["plan_digest"], planned_path=plan["planned_paths"],
                 approval_ref=approval_ref, baseline=baseline["ref"], baseline_sha256=baseline["sha256"],
                 policy_snapshot=k["policy"]["ref"], policy_snapshot_sha256=k["policy"]["sha256"],
-                propose_opt_in_bootstrap=plan["opt_in_proposal"], staging_ref=checked["staging_ref"],
+                propose_opt_in_bootstrap=plan["opt_in_proposal"],
                 control_path=list(checked["controls"]), scope_check=plan["scope_check"]["ref"],
                 scope_check_sha256=plan["scope_check"]["sha256"],
                 previous_intent=(previous or {}).get("ref"), previous_intent_sha256=(previous or {}).get("sha256"),
                 previous_result=(last or {}).get("ref"), previous_result_sha256=(last or {}).get("sha256"),
-                supersede_rationale=plan["superseded_rationales"]), output, direct_revision=direct_revision,
-                logical_plan=plan if "unit_staging_candidate" in plan else None)
+                supersede_rationale=plan["superseded_rationales"]), output, direct_revision=direct_revision)
+    if output.get("knowledge_intent") and not output["findings"]:
+        verify_knowledge_writer(root, plan, approval, output["knowledge_intent"])
     if previous and output.get("knowledge_intent") and not output["findings"]:
         from knowledge_execution_units import POST_UNIT_REVISION_CONTRACT, verify_post_unit_intent
         if plan.get("unit_revision",{}).get("contract")==POST_UNIT_REVISION_CONTRACT:
-            verify_post_unit_intent(old,output["knowledge_intent"],plan)
-        output["findings"].extend(revision_feasibility(root,state,output["knowledge_intent"],plan=plan))
+            verify_post_unit_intent(root,old,output["knowledge_intent"],plan)
+        output["findings"].extend(revision_feasibility(root,state,output["knowledge_intent"]))
         if output["findings"]:
             output["outcome"]="failed"
             output.pop("knowledge_intent",None)
@@ -513,8 +439,9 @@ def bind_fragment(root, state, request):
 def completion_fragment(root, state, request):
     result = complete(root, state)
     k, _, workflow = context(root, state)
-    if not same_reconciliation(result, pointer(root, workflow, request["completion"])):
-        reject("Completion evidence differs from current review reconciliation")
+    if (not same_reconciliation(result, pointer(root, workflow, request["completion"]))
+            or result.get("outcome") not in PASS):
+        reject("Completion evidence differs from current review reconciliation or is not successful")
     updated = copy.deepcopy(k)
     updated["completion"] = request["completion"]
     # Ordinary transition must still pass its independent guards.
@@ -557,9 +484,7 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
     with state_lock(target, expected_sha):
         read_expected_state(root, state_ref, expected_sha)
         from knowledge_core import finalize_return
-        from knowledge_staging_schedule import proposal as amend_schedule
         operations = {
-            "amend-staging-schedule": amend_schedule,
             "finalize-return": finalize_return,
             "bind": bind_fragment,
             "claim": claim_dispatch,

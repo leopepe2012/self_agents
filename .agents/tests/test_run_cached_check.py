@@ -228,7 +228,7 @@ class RefusalTests(RunCachedCheckTestCase):
         control_rel = control.relative_to(self.root).as_posix()
         checked = make_scope_check(self.root, "wf-cache", control_rel, "a" * 64,
                                    ["src/a.py"], {"implementation_plan": control_rel},
-                                   [control_rel], None)
+                                   [control_rel])
         controls = checked["controls"]
         self.assertEqual(controls[control_rel]["kind"], "worktree_plan")
         before = static_snapshot(self.root, controls)
