@@ -17,9 +17,8 @@ def reject(message):
     raise CheckError("core_lifecycle_invalid", message)
 
 
-def read_record(root, workflow, ref, *, historical=False):
-    if not historical:
-        ignored_runtime_ref(root, workflow, ref)
+def read_record(root, workflow, ref):
+    ignored_runtime_ref(root, workflow, ref)
     if optional_regular_path(root, ref) is None:
         return None, None
     raw = evidence_bytes(root, ref)
@@ -32,33 +31,21 @@ def lifecycle_ref(workflow, boundary, phase):
     return f"{PREFIX}{workflow}-evidence/core-lifecycle-{boundary['sha256']}-{phase}.json"
 
 
-def historical_owner(boundary, *, historical):
-    """Only immutable pre-cutover records use the original owner digest, never live admission."""
-    if historical and "attempt_id" not in boundary and "native_owner" in boundary:
-        owner = boundary["native_owner"]
-        if not isinstance(owner, str) or not SHA.fullmatch(owner):
-            reject("Invalid historical native owner")
-        return owner
-    return None
-
-
-def inspect_lifecycle(root, workflow, active, boundary, claim, *, historical=False):
-    admission, av = read_record(root,workflow,lifecycle_ref(workflow,active,"admitted"),historical=historical)
-    start, sv = read_record(root,workflow,lifecycle_ref(workflow,active,"started"),historical=historical)
-    terminal, tv = read_record(root,workflow,lifecycle_ref(workflow,active,"terminal"),historical=historical)
-    veto, vv = read_record(root,workflow,lifecycle_ref(workflow,active,"vetoed"),historical=historical)
+def inspect_lifecycle(root, workflow, active, boundary, claim):
+    admission, av = read_record(root,workflow,lifecycle_ref(workflow,active,"admitted"))
+    start, sv = read_record(root,workflow,lifecycle_ref(workflow,active,"started"))
+    terminal, tv = read_record(root,workflow,lifecycle_ref(workflow,active,"terminal"))
+    veto, vv = read_record(root,workflow,lifecycle_ref(workflow,active,"vetoed"))
     attempt = boundary.get("attempt_id")
-    owner = historical_owner(boundary, historical=historical)
-    if (admission or veto) and (boundary.get("workflow_id") != workflow or
-                                (owner is None and (not isinstance(attempt, str) or not attempt.strip()))):
+    if (admission or veto) and (boundary.get("workflow_id") != workflow
+                                or not isinstance(attempt, str) or not attempt.strip()):
         reject("Native invocation requires the original workflow and attempt")
-    identity = {"owner": owner} if owner else {"attempt_id": attempt}
     if veto is not None:
         if admission or start or terminal or not claim or not isinstance(vv,dict):
             reject("Native veto contradicts actual admission/start/terminal")
         if (vv != {"contract":"knowledge-core-native-veto/v1","workflow_id":workflow,
                    "boundary":active,"claim":claim,"dispatch_id":boundary["dispatch_id"],
-                   "role":boundary["role"],"state":boundary["state"],**identity,
+                   "role":boundary["role"],"state":boundary["state"],"attempt_id":attempt,
                    "tool_call_id":vv.get("tool_call_id"),"index":0,"reason":vv.get("reason")}
                 or type(vv["index"]) is not int
                 or not isinstance(vv.get("tool_call_id"),str) or not vv["tool_call_id"].strip()
@@ -74,7 +61,7 @@ def inspect_lifecycle(root, workflow, active, boundary, claim, *, historical=Fal
     if (not claim or av != {"contract":"knowledge-core-native-admission/v1",
             "workflow_id":workflow,"boundary":active,"claim":claim,
             "dispatch_id":boundary["dispatch_id"],"role":boundary["role"],"state":boundary["state"],
-            **identity,"tool_call_id":av.get("tool_call_id"),"index":0}
+            "attempt_id":attempt,"tool_call_id":av.get("tool_call_id"),"index":0}
             or type(av["index"]) is not int
             or not isinstance(av.get("tool_call_id"),str) or not av["tool_call_id"].strip()):
         reject("Native admission differs from exact claim or attempt")
@@ -108,9 +95,3 @@ def for_resolution(root, workflow, active, boundary, claim):
     if chain["status"] not in ("completed","failed","aborted"):
         reject("Actual native terminal lifecycle is not established; retain claim")
     return chain
-
-
-def verify_retained(root, workflow, active, boundary, claim, expected, *, historical=False):
-    chain=inspect_lifecycle(root,workflow,active,boundary,claim,historical=historical)
-    if expected!=chain or chain["status"] not in ("completed","failed","aborted","vetoed"):
-        reject("Retained native lifecycle differs from committed resolution")

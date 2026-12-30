@@ -11,8 +11,8 @@ from check_knowledge_targets import (
     strict_json,
 )
 from knowledge_bootstrap import canonical_bytes, verify_default_policy, _temporary, _sync_dir
-from knowledge_core import (arm, context, latest, pointer, closed, approved_scope, claim_dispatch, complete,
-                            same_reconciliation, PASS)
+from knowledge_core import (arm, context, latest, pointer, closed, approved_scope, scope_identity, claim_dispatch,
+                            complete, same_reconciliation, verify_reused_approval, PASS)
 from workflow_definition import requires_default, TERMINAL, default_live_enabled, reject_retired_knowledge
 import knowledge_worktree as worktree
 from runtime_state_publication import state_lock, replace_locked, read_expected_state, observe_state_commit
@@ -161,10 +161,10 @@ def plan_check(root, state, request, *, retained_receipt=None):
                     # Keep receipt outcomes untouched outside this lane.
                     output["outcome"]=declared_outcome(proposed)
                     output["unit_revision"]=post_unit_revision(root,state,previous,k["plan_check"],
-                        old,prior_plan,output,records,entry=len(state["history"]))
+                        old,prior_plan,output,records)
                     verify_post_unit_intent(root,old,proposed,output)
                 else:
-                    output["unit_revision"]=pre_unit_revision(root,workflow,previous,k["plan_check"],
+                    output["unit_revision"]=pre_unit_revision(workflow,previous,k["plan_check"],
                         old,prior_plan,output,records)
         require_supported_execution(output)
     except CheckError as exc:
@@ -176,14 +176,10 @@ def plan_check(root, state, request, *, retained_receipt=None):
         output["verification_revision_identity"]=revision_identity(root,state)
     if revision is not None:
         output["verification_revision"]=revision
-    from knowledge_plan_trace import live_projection
+    from knowledge_plan_trace import live_projection, planning_slots
     # Unversioned packages also need exact slot identities at approval, not
     # just the implementation plan and a candidate-supplied list of paths.
-    from knowledge_plan_controls import PLAN_SLOTS
-    output["planning_slots"] = {
-        slot: {"path": name, "sha256": digest_bytes(evidence_bytes(root, name))}
-        for slot in PLAN_SLOTS if (name := state["artifacts"].get(slot))
-    }
+    output["planning_slots"] = planning_slots(root, state)
     try:
         trace=live_projection(root,state,checked_plan=output)
         if previous and pointer(root,workflow,k["plan_check"]).get("planning_trace") and trace is None:
@@ -192,7 +188,7 @@ def plan_check(root, state, request, *, retained_receipt=None):
             output["planning_trace"]=trace
         if output.get("unit_revision",{}).get("contract")==POST_UNIT_REVISION_CONTRACT:
             from knowledge_plan_trace import verify_post_unit_trace_revision
-            verify_post_unit_trace_revision(root,prior_plan,output,preview=True)
+            verify_post_unit_trace_revision(root,prior_plan,output)
     except (CheckError,ValueError,OSError,UnicodeError) as exc:
         output["findings"].append({"code":"planning_trace_invalid","detail":str(exc)})
         output["outcome"]="failed"
@@ -236,16 +232,10 @@ def authorize_direct_revision(root, state, request, old, checked):
     if not records:
         reject("Direct revision requires resolved PRE return")
     boundary, resolution = records[-1]
-    from knowledge_result_lineage import committed_payload, committed_pointer
-    payload, issues = committed_payload(root,workflow,boundary,resolution)
-    acceptance = pointer(root,workflow,committed_pointer(root,workflow,boundary,resolution,"acceptance"))
-    if (issues or boundary["state"] != "PRE_IMPLEMENT_TESTING"
+    if (boundary["state"] != "PRE_IMPLEMENT_TESTING"
             or boundary["intent_digest"] != k["intent"]["sha256"] or resolution["outcome"] != "failed"
-            or payload.get("dispatch_id") != boundary["dispatch_id"]
-            or payload.get("proposed_event") != "spec_or_scope_change_required"
-            or acceptance["schema"]["outcome"] != "valid"
-            or acceptance["dispatch_boundary"]["outcome"] != "verified"
-            or acceptance["transition"]["in_allowed_events"] is not True):
+            or resolution.get("event") != "spec_or_scope_change_required"
+            or entry.get("resolution") != k["boundary_history"][-1]):
         reject("Direct revision requires verified PRE scope-change return")
     evidence = decision.get("evidence")
     if (decision.get("contract") != "orchestrator-transition-decision/v1"
@@ -354,7 +344,7 @@ def bind_checked(root, state, request):
         if (not proof or state["current_state"]!=required_state
                 or approval_ref==previous_intent["approval_ref"] or "revision_decision" in request):
             reject("Explicit unit revision requires new explicit approval at checked "+required_state)
-        unit_revision_approval(root,workflow,plan,approval)
+        unit_revision_approval(root,state,plan)
     pointer(root, workflow, baseline)
     previous = k.get("intent")
     if previous:
@@ -367,15 +357,11 @@ def bind_checked(root, state, request):
             reject("Direct revision must retain the prior approval without supersession")
         authorize_direct_revision(root,state,request,old,checked)
         direct_revision = True
-    if previous and approval_ref==old["approval_ref"]:
-        from knowledge_plan_trace import verify_same_approval_revision
-        verify_same_approval_revision(pointer(root,workflow,k["plan_check"]),plan,direct=direct_revision)
+    verify_reused_approval(root,workflow,k,approval,plan,direct=direct_revision)
     if previous and plan.get("verification_revision") and (direct_revision or approval_ref==old["approval_ref"]):
         reject("Verification revision requires separate new ordinary plan approval")
     from knowledge_execution_units import declared_inputs
     last, result = latest(root, workflow, k) if previous else (None, None)
-    if previous:
-        closed(root, workflow, k)
     output = {"outcome": "passed", "findings": [], "transition_authorized": False}
     bind_intent(root, argparse.Namespace(workflow_id=workflow, implementation_plan=plan["plan_ref"],
                 approved_plan_sha256=plan["plan_digest"], planned_path=plan["planned_paths"],
@@ -409,7 +395,8 @@ def bind_fragment(root, state, request):
     if pointer(root, workflow, request["intent"]) != output["knowledge_intent"]:
         reject("Pinned intent differs from checked binding")
     updated = copy.deepcopy(k)
-    updated.update(plan_check=request["plan_check"], intent=request["intent"], review=None, completion=None)
+    updated.update(plan_check=request["plan_check"], intent=request["intent"],
+                   bound_scope=scope_identity(state["approval"]), review=None, completion=None)
     updated.pop("direct_revision",None)
     if "revision_decision" in request:
         updated["direct_revision"] = {"decision":request["revision_decision"], "intent":request["intent"],
@@ -420,7 +407,7 @@ def bind_fragment(root, state, request):
     from knowledge_plan_trace import verify_retained as verify_planning_trace
     verify_planning_trace(root,plan,state=state,retain=True)
     if plan.get("verification_revision_identity"):
-        from knowledge_artifact_history import retain_bytes
+        from knowledge_delivery_revision import retain_bytes
         from knowledge_plan_contract import revision_identity,retained_revision_identity
         if revision_identity(root,state)!=plan["verification_revision_identity"]:
             reject("Verification revision identity changed before binding")
@@ -428,11 +415,9 @@ def bind_fragment(root, state, request):
         if retain_bytes(root,workflow,evidence_bytes(root,identity["original"]["ref"],identity["original"]["sha256"]))!=identity["snapshot"]:
             reject("Verification revision snapshot retention differs")
         retained_revision_identity(root,workflow,plan)
-    from knowledge_provenance import capture
     candidate_state = copy.deepcopy(state)
     candidate_state["execution"]["project_knowledge"] = updated
     context(root, candidate_state)
-    updated.setdefault("intent_provenance",[]).append(capture(root,state,request))
     return {"outcome": "bound", "project_knowledge": updated}
 
 
@@ -515,7 +500,8 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
         from knowledge_operations import link_result
         if operation == "bind":
             from knowledge_operations import publish_approval
-            expected_sha = publish_approval(root, state, expected_sha, proposal,
+            # `k` is still the knowledge block before this bind.
+            expected_sha = publish_approval(root, state, expected_sha, proposal, bound=k,
                                             plan=pointer(root, workflow, request["plan_check"]))
         link_result(root, state, proposal, links=proposal.pop("publication_facts", ()))
         committed_bytes=canonical_bytes(state)
@@ -526,6 +512,9 @@ def _publish_update(root, state_ref, expected_sha, operation, request):
                 from knowledge_core import verify_finalization_before_cas
                 verify_finalization_before_cas(root,strict_json(original,state_ref,"activation_integration_invalid"),
                                                request,proposal)
+            if operation=="complete":
+                # The final report may have changed since `complete` read it.
+                pointer(root,workflow,state["execution"]["dispatch_return"]["delivered_report"],json=False)
             replace_locked(temp, target, expected_sha)
             _sync_dir(target.parent)
         finally:

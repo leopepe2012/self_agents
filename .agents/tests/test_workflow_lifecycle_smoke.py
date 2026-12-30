@@ -421,6 +421,9 @@ class WorkflowLifecycleSmokeTests(unittest.TestCase):
         lifecycle.transition("resume_pre_testing")
         self.assert_lifecycle(lifecycle, "PRE_IMPLEMENT_TESTING", "tester", 6)
 
+        lifecycle.transition("baseline_ready", target="IMPLEMENTATION")
+        self.assert_lifecycle(lifecycle, "IMPLEMENTATION", "implementer", 7)
+
     def test_preparation_declaration_routing(self) -> None:
         """VP-PREP-01: all three production workflows have explicit preparation/no-preparation routes."""
         for workflow_name in ("wf_feature_development", "wf_bug_resolving", "wf_quick_update"):

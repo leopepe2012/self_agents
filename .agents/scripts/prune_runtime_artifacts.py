@@ -191,14 +191,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def verify_candidate_retention(root: Path, state_path: Path, state: dict, workflow_id: str) -> None:
-    """Conservative v6 retention until historical semantics are certified.
-
-    Do not destroy diagnostics merely because the structural graph has no edge
-    to them.
-    Historical validation deliberately does not replay Git or the current registry.
-    """
+    """Refuse a v6 record whose identity, status, enrollment or open work is not cleanly terminal."""
     from check_knowledge_targets import optional_regular_path, valid_workflow_id
-    from knowledge_recovery import historical
+    from knowledge_runtime import knowledge_runtime_errors
 
     valid_workflow_id(workflow_id)
     ref = (RUNTIME_REL / f"{workflow_id}.json").as_posix()
@@ -207,7 +202,16 @@ def verify_candidate_retention(root: Path, state_path: Path, state: dict, workfl
     status = {"COMPLETED": "completed", "DEFERRED": "deferred", "CANCELLED": "cancelled"}
     if state.get("status") != status.get(state.get("current_state")):
         raise PruneRefusal("Candidate terminal status differs from state")
-    historical(root, state)
+    issues = knowledge_runtime_errors(root, state)
+    if issues:
+        raise PruneRefusal("; ".join(issues))
+    knowledge = state["execution"]["project_knowledge"]
+    if state["current_state"] == "CANCELLED":
+        # Only a committed cancellation may leave work open.
+        from knowledge_operations import verify_host_cancel
+        verify_host_cancel(root, state)
+    elif any(knowledge.get(field) for field in ("outstanding_boundary", "expected_review", "dispatch_claim")):
+        raise PruneRefusal("Terminal candidate retains unresolved boundary or claim")
 
 
 def main(argv: list[str] | None = None) -> int:

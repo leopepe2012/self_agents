@@ -6,7 +6,6 @@ second schema. Dispatch identity comes from the workflow and immutable boundary.
 from check_knowledge_targets import CheckError, evidence_membership_pass, ignored_runtime_ref
 from knowledge_bootstrap import verify_default_policy
 from knowledge_core import context, closed, pointer, require_claim, ROLES, REVIEW, MUTATION
-from knowledge_recovery import historical
 from workflow_definition import lifecycle_kind, TERMINAL
 
 
@@ -25,19 +24,12 @@ def _candidate_errors(root, state):
             reject("Core validation requires default v6 delivery")
         workflow = state["workflow_id"]
         verify_default_policy(root, state)
-        if ((state["execution"].get("advisor_reconciliation") or {}).get("completion_profile") == "advisor-completion/v1"
-                and state["current_state"] == "COMPLETED"):
-            from advisor_reconciliation_runtime import terminal_errors
-            advisor_issues = terminal_errors(root, state)
-            if advisor_issues:
-                reject("; ".join(advisor_issues))
         from knowledge_native import journal
         journal(root,state)
         k = state["execution"]["project_knowledge"]
         if "native_guard" in k or "native_adoption_ref" in k:
             reject("Native candidate validation is separate")
         if state["current_state"] in TERMINAL:
-            historical(root, state)
             return []
         ignored_runtime_ref(root, workflow, f".agents/orchestration/runtime/{workflow}.json")
         ignored_runtime_ref(root, workflow, k["policy"]["ref"])

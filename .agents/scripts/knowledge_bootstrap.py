@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from check_knowledge_targets import (
-    CheckError, digest_bytes, evidence_bytes, read_optional_bytes, strict_json,
+    CheckError, digest_bytes, evidence_bytes, ignored_runtime_ref, read_optional_bytes, strict_json,
     status_preview, validate_policy_snapshot, valid_workflow_id, optional_regular_path,
 )
 from workflow_definition import DEFAULT_ADOPTION, DEFAULT_MODE, lifecycle_kind, reject_retired_knowledge
@@ -194,6 +194,29 @@ def _temporary(parent, data):
     return Path(name)
 
 
+def store(root,workflow,kind,value,*,identity=None):
+    """No-clobber canonical evidence; content addressed unless an exact slot is supplied."""
+    raw=canonical_bytes(value)
+    digest=digest_bytes(raw)
+    if identity is not None and (not isinstance(identity,str) or len(identity)!=64
+            or any(c not in "0123456789abcdef" for c in identity)):
+        raise CheckError("core_provenance_invalid","Invalid immutable evidence slot identity")
+    ref=f".agents/orchestration/runtime/{workflow}-evidence/core-{kind}-{identity or digest}.json"
+    ignored_runtime_ref(root,workflow,ref)
+    target=root/ref
+    temp=_temporary(target.parent,raw)
+    try:
+        try:
+            os.link(temp,target)
+        except FileExistsError:
+            pass
+        evidence_bytes(root,ref,digest)
+        _sync_dir(target.parent)
+    finally:
+        temp.unlink(missing_ok=True)
+    return {"ref":ref,"sha256":digest}
+
+
 @observe_state_commit
 def publish(root, ref, expected_state_sha256):
     """Explicit orchestrator helper, not called by read-only bootstrap CLI.
@@ -207,7 +230,6 @@ def publish(root, ref, expected_state_sha256):
 def _publish(root, ref, expected_state_sha256, *, checked):
     from knowledge_operations import require_publication
     require_publication(root, ref, expected_state_sha256, "bootstrap-publish", {})
-    from check_knowledge_targets import ignored_runtime_ref
     raw_state = read_expected_state(root, ref, expected_state_sha256)
     state = strict_json(raw_state, ref, "knowledge_bootstrap_invalid")
     workflow = verify_initial(root, ref, state)
@@ -290,7 +312,6 @@ def publish_checked(root, ref, expected_state_sha256):
 @observe_state_commit
 def _publish_checked(root, ref, expected_state_sha256):
     """Orchestrator entry: validate canonical ignored storage before publication."""
-    from check_knowledge_targets import ignored_runtime_ref
     proposal = _publish(root, ref, expected_state_sha256, checked=True)
     persisted = strict_json(evidence_bytes(root, ref), ref, "knowledge_bootstrap_invalid")
     verify_default_policy(root, persisted)

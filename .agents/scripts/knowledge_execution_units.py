@@ -234,7 +234,7 @@ def retain_source(root, plan, approval):
     if "execution_unit_projection" not in plan:
         return
     from check_knowledge_targets import evidence_bytes
-    from knowledge_artifact_history import retain_bytes
+    from knowledge_delivery_revision import retain_bytes
     value = verify_source(plan, evidence_bytes(root, plan["plan_ref"], plan["plan_digest"]))
     verify_approved_scope(value, approval)
     raw = evidence_bytes(root, plan["plan_ref"], plan["plan_digest"])
@@ -242,14 +242,13 @@ def retain_source(root, plan, approval):
         reject("Execution unit source snapshot differs from reviewed bytes")
 
 
-def verify_retained(root, plan, approval, *, historical=False):
+def verify_retained(root, plan, approval):
     """Validate retained evidence without reconstructing original plan hashes."""
     if "execution_unit_projection" not in plan:
         return None
     from knowledge_core import pointer
     raw = pointer(root, plan["workflow_id"],
-                  plan["execution_unit_projection"]["source_snapshot"],
-                  json=False, historical=historical)
+                  plan["execution_unit_projection"]["source_snapshot"], json=False)
     value = verify_source(plan, raw)
     verify_approved_scope(value, approval)
     return value
@@ -267,15 +266,13 @@ def declared_outcome(intent):
     return "passed" if declaration["targets"] or declaration["changes"] else "enabled_no_capture_required"
 
 
-def pre_unit_revision(root, workflow, previous_ref, previous_plan_ref, old_intent, old_plan,
-                      plan, records, *, historical=False):
+def pre_unit_revision(workflow, previous_ref, previous_plan_ref, old_intent, old_plan, plan, records):
     """No implementation allocation may predate a PRE revision.
 
     A changed unallocated mapping is checked under a new approval, not an
     inherited success or an implementation retry. Retain every prior result.
     """
-    from knowledge_core import PASS, pointer
-    from knowledge_result_lineage import committed_payload
+    from knowledge_core import PASS
     if ("execution_unit_projection" not in old_plan or "execution_unit_projection" not in plan
             or plan.get("previous_intent_digest")!=previous_ref["sha256"]
             or old_plan.get("plan_digest")!=old_intent.get("plan_digest")
@@ -287,28 +284,17 @@ def pre_unit_revision(root, workflow, previous_ref, previous_plan_ref, old_inten
                          "Unit reapproval supports PRE revision before any implementation allocation")
     boundary,resolution=records[-1]
     if (boundary.get("state")!="PRE_IMPLEMENT_TESTING" or boundary.get("intent_digest")!=previous_ref["sha256"]
-            or resolution.get("outcome")!="failed" or not resolution.get("receipt") or not resolution.get("return")):
+            or resolution.get("outcome")!="failed" or not resolution.get("receipt")
+            or resolution.get("event")!="spec_or_scope_change_required"):
         reject("Unit revision requires the latest reconciled PRE scope-change return")
-    previous_result=resolution["receipt"]
-    receipt=pointer(root,workflow,previous_result,historical=historical)
-    payload,issues=committed_payload(root,workflow,boundary,resolution,historical=historical)
-    if (issues or payload.get("proposed_event")!="spec_or_scope_change_required"
-            or payload.get("dispatch_id")!=boundary["dispatch_id"]
-            or receipt.get("intent_digest")!=previous_ref["sha256"]
-            or receipt.get("findings")!=[]
-            or receipt.get("outcome")!=declared_outcome(old_intent)
-            or receipt.get("ordinary_success") is not False
-            or boundary.get("approval_snapshot",{}).get("knowledge_approval_ref")!=old_intent["approval_ref"]):
-        reject("Unit revision requires exact reconciled PRE evidence")
-    verify_retained(root,old_plan,boundary["approval_snapshot"],historical=historical)
     return {"contract":UNIT_REVISION_CONTRACT,"previous_intent":previous_ref,
-            "previous_plan_check":previous_plan_ref,"previous_result":previous_result,
+            "previous_plan_check":previous_plan_ref,"previous_result":resolution["receipt"],
             "prior_projection_digest":old_plan["execution_unit_projection"]["units_digest"],
             "projection_digest":plan["execution_unit_projection"]["units_digest"],
-            "closed_count":len(records),"closed_digest":canonical_digest(records)}
+            "closed_count":len(records)}
 
 
-def verify_post_unit_intent(root, previous, intent, plan, *, historical=False):
+def verify_post_unit_intent(root, previous, intent, plan):
     """The extension keeps the capture decision and continues the registry its last result really saw."""
     outcome = declared_outcome(previous)
     if declared_outcome(intent) != outcome or plan.get("outcome") != outcome:
@@ -316,7 +302,7 @@ def verify_post_unit_intent(root, previous, intent, plan, *, historical=False):
     if outcome != "passed":
         return
     from knowledge_core import pointer
-    result = pointer(root, plan["workflow_id"], plan["unit_revision"]["previous_result"], historical=historical)
+    result = pointer(root, plan["workflow_id"], plan["unit_revision"]["previous_result"])
     if (any(intent.get(key) != previous.get(key) for key in ("declaration", "prospective_registry", "accuracy_docs"))
             or intent.get("transition_registry") != result["actual_registry"]
             or intent.get("transition_registry_digest") != result["registry_digest"]
@@ -324,20 +310,37 @@ def verify_post_unit_intent(root, previous, intent, plan, *, historical=False):
         reject("Post-unit revision must keep the exact knowledge declaration and the last reconciled registry")
 
 
-def post_unit_revision(root, state, previous_ref, previous_plan_ref, old_intent,
-                       old_plan, plan, records, *, entry, historical=False, repaired=frozenset()):
+def implementation_exit(history):
+    """Latest entry that left IMPLEMENTATION with a completed unit aggregate, else None."""
+    return next((entry for entry in reversed(history) if entry.get("execution_unit_aggregate")), None)
+
+
+def _verify_retained_snapshot(root, state, plan, records, exit_entry, intent_digest, *, repaired=frozenset()):
+    """Files the units delivered at `exit_entry` still hold their bytes; a verified repair may change `repaired`."""
+    from knowledge_core import pointer
+    original = {**state, "history": state["history"][:exit_entry["sequence"] - 1], "current_state": "IMPLEMENTATION"}
+    prefix = [row for row in records if row[0]["entry_sequence"] < exit_entry["sequence"]]
+    for uid, ref in exit_entry["execution_unit_aggregate"]["unit_receipts"].items():
+        snapshot = pointer(root, state["workflow_id"], ref)["execution_unit_completion"]["snapshot"]
+        if handover_owners(plan):
+            owner, resolution = completion_record(original, plan, prefix, intent_digest, uid)
+            if resolution["receipt"] != ref:
+                reject("Post-unit revision retained owner differs from aggregate")
+            snapshot = _handover_frontier(root, original, plan, prefix, owner, resolution, snapshot,
+                                          target_unit=None)
+        snapshot = {path: identity for path, identity in snapshot.items() if path not in repaired}
+        if unit_snapshot(root, snapshot) != snapshot:
+            reject("Post-unit revision retained implementation snapshot is stale")
+
+
+def post_unit_revision(root, state, previous_ref, previous_plan_ref, old_intent, old_plan, plan, records):
     """Retain an already completed implementation across a first remediation approval.
 
     No prior unit is re-enrolled or declared successful under the new intent.
     Only a scope extension with unchanged unit mapping is supported. Records of
     earlier PRE approvals are split off by the frontier the prior plan pinned.
-    Original aggregate proof and review route remain authoritative.
-    `repaired` files (`_repaired_paths`) left the retained snapshot by a verified repair, so only
-    the live comparison skips them; the retained evidence itself never changes.
+    The aggregate of the last implementation exit and the review route remain authoritative.
     """
-    from knowledge_core import pointer
-    from knowledge_result_lineage import committed_payload, committed_evidence_map
-    from knowledge_transition_history import verify_entry
     workflow = state["workflow_id"]
     k = state["execution"]["project_knowledge"]
     history = state["history"]
@@ -349,7 +352,6 @@ def post_unit_revision(root, state, previous_ref, previous_plan_ref, old_intent,
     earlier = old_plan.get("unit_revision", {}).get("closed_count", 0)
     current_records = records[earlier:]
     if (not old_projection or not projection or not repair_intent_eligible(old_plan)
-            or (earlier and canonical_digest(records[:earlier]) != old_plan["unit_revision"]["closed_digest"])
             or (outcome == "passed" and any(path.casefold()==INDEX.casefold() or is_domain_doc(path) for path in added))
             or plan.get("outcome") != outcome
             or plan.get("previous_intent_digest") != previous_ref["sha256"]
@@ -361,98 +363,49 @@ def post_unit_revision(root, state, previous_ref, previous_plan_ref, old_intent,
                    for unit in by_id(old_plan).values())
             or not set(old_plan["planned_paths"]) < set(plan["planned_paths"])
             or {p.casefold() for p in added} & {p.casefold() for p in old_plan["planned_paths"]}
-            or not current_records or any(b["intent_digest"] != previous_ref["sha256"] for b,_ in current_records)
-            or type(entry) is not int or not 0 < entry <= len(history)
-            or any(b["entry_sequence"] >= entry for b,_ in records)):
+            or not current_records or any(b["intent_digest"] != previous_ref["sha256"] for b,_ in current_records)):
         raise CheckError("execution_unit_revision_unsupported",
                          "Post-allocation reapproval requires first disjoint remediation scope extension and unchanged unit mapping")
-    route = history[entry-1]
+    route = history[-1]
     if (route.get("from_state"),route.get("event"),route.get("to_state")) != (
             "CODE_REVIEW","findings_found","REMEDIATION_APPROVAL"):
         reject("Post-unit revision requires actual review scope-expansion route")
     boundary,resolution = records[-1]
     if (boundary.get("state") != "CODE_REVIEW" or resolution.get("outcome") != "failed"
-            or not resolution.get("completed_review_cycle") or not resolution.get("return")):
+            or not resolution.get("completed_review_cycle") or resolution.get("event") != "findings_found"
+            or route.get("resolution") != k["boundary_history"][-1]):
         reject("Post-unit revision requires latest completed scope-expanding review")
-    payload,issues = committed_payload(root,workflow,boundary,resolution,historical=True)
-    if issues or not isinstance(payload,dict) or payload.get("proposed_event") != "findings_found":
-        reject("Post-unit revision review does not request findings remediation")
-    transitions = [i for i,h in enumerate(history[:entry]) if h.get("ordinary_decision")]
-    refs = k.get("transition_provenance",[])
-    if not transitions or len(refs) < len(transitions) or transitions[-1] != entry-1:
-        reject("Post-unit revision lacks retained ordinary transition provenance")
-    retained = committed_evidence_map(root,workflow,records,historical=True)
-    def checked_transition(i):
-        ref = refs[transitions.index(i)]
-        _,value = verify_entry(root,state,i,ref,strict=True,historical=True,retained=retained)
-        if value.get("intent") != previous_ref or value.get("plan_check") != previous_plan_ref:
-            reject("Post-unit revision transition differs from predecessor intent or plan")
-        return ref,value
-    review_ref,review = checked_transition(entry-1)
-    if review.get("resolution") != k["boundary_history"][len(records)-1]:
-        reject("Post-unit revision review transition does not use latest resolution")
-    exit_index = next((i for i in reversed(transitions[:-1])
-                       if history[i].get("from_state") == "IMPLEMENTATION"
-                       and history[i].get("to_state") == "TESTING"),None)
-    if exit_index is None:
+    exit_entry = implementation_exit(history)
+    if exit_entry is None:
         reject("Post-unit revision lacks an implementation aggregate transition")
-    exit_ref,exit_value = checked_transition(exit_index)
-    prefix = [(b,e) for b,e in records if b["entry_sequence"] <= exit_index]
-    if not prefix or exit_value.get("resolution") != k["boundary_history"][len(prefix)-1]:
-        reject("Post-unit revision aggregate uses a different resolution frontier")
-    aggregate_proof = aggregate(root,{**state,"history":history[:exit_index],"current_state":"IMPLEMENTATION"},
-                                old_plan,prefix,previous_ref["sha256"],historical=True,
-                                before=_exit_frontier(k,history,exit_index))
-    if not aggregate_proof or exit_value.get("execution_unit_aggregate") != aggregate_proof:
-        reject("Post-unit revision implementation aggregate differs from retained evidence")
-    if not historical:
-        original_state={**state,"history":history[:exit_index],"current_state":"IMPLEMENTATION"}
-        for uid, ref in aggregate_proof["unit_receipts"].items():
-            snapshot=pointer(root,workflow,ref,historical=True)["execution_unit_completion"]["snapshot"]
-            if handover_owners(old_plan):
-                owner, unit_resolution=completion_record(original_state,old_plan,prefix,previous_ref["sha256"],uid)
-                if unit_resolution["receipt"] != ref:
-                    reject("Post-unit revision retained owner differs from aggregate")
-                snapshot=_handover_frontier(root,original_state,old_plan,prefix,owner,unit_resolution,snapshot,
-                                            historical=True,target_unit=None)
-            snapshot={path:identity for path,identity in snapshot.items() if path not in repaired}
-            if unit_snapshot(root,snapshot)!=snapshot:
-                reject("Post-unit revision retained implementation snapshot is stale")
-    if any(b.get("state") == "IMPLEMENTATION" for b,_ in records[len(prefix):]):
+    if any(entry.get("intent") != previous_ref or entry.get("plan_check") != previous_plan_ref
+           for entry in (route, exit_entry)):
+        reject("Post-unit revision transition differs from predecessor intent or plan")
+    _verify_retained_snapshot(root,state,old_plan,records,exit_entry,previous_ref["sha256"])
+    if any(b["state"] == "IMPLEMENTATION" and b["entry_sequence"] >= exit_entry["sequence"] for b,_ in records):
         reject("Post-unit revision has unaccounted implementation allocations")
     result_boundary,result = records[-2] if len(records) >= 2 else ({},{})
     previous_result = result.get("receipt")
     if (result_boundary.get("state") != "TESTING" or result.get("outcome") != "accepted"
-            or not previous_result):
+            or boundary["latest_result_sha256"] != previous_result["sha256"]):
         reject("Post-unit revision requires accepted final testing before review")
-    receipt = pointer(root,workflow,previous_result,historical=True)
-    if (receipt.get("intent_digest") != previous_ref["sha256"]
-            or receipt.get("findings") != []
-            or receipt.get("ordinary_success") is not True
-            or receipt.get("outcome") != outcome):
-        reject("Post-unit revision requires a reconciled successful final test")
-    readiness=pointer(root,workflow,boundary["readiness"],historical=True)
-    if (resolution.get("receipt")!=boundary["readiness"]
-            or readiness.get("intent_digest")!=previous_ref["sha256"]
-            or readiness.get("latest_result_sha256")!=previous_result["sha256"]
-            or readiness.get("findings")!=[]):
-        reject("Post-unit revision review does not retain the final test result")
-    verify_retained(root,old_plan,exit_value["approval"],historical=True)
     return {"contract":POST_UNIT_REVISION_CONTRACT,"previous_intent":previous_ref,
             "previous_plan_check":previous_plan_ref,"previous_result":previous_result,
             "prior_projection_digest":old_projection["units_digest"],"projection_digest":projection["units_digest"],
-            "closed_count":len(records),"closed_digest":canonical_digest(records),"entry_sequence":entry,
-            "aggregate_transition":exit_ref,"review_transition":review_ref,"aggregate":aggregate_proof}
+            "closed_count":len(records),"entry_sequence":len(history),
+            "aggregate":exit_entry["execution_unit_aggregate"]}
 
 
-def unit_revision_approval(root, workflow, plan, approval, *, historical=False):
+def unit_revision_approval(root, state, plan):
     """A remediation approval may extend scope, never reset implementation authority."""
     proof=plan.get("unit_revision",{})
     if proof.get("contract") != POST_UNIT_REVISION_CONTRACT:
         return
     from knowledge_core import pointer
-    prior=pointer(root,workflow,proof["aggregate_transition"],historical=historical)["approval"]
-    old_plan=pointer(root,workflow,proof["previous_plan_check"],historical=historical)
+    workflow,approval=state["workflow_id"],state["approval"]
+    resolution=pointer(root,workflow,implementation_exit(state["history"])["resolution"])
+    prior=pointer(root,workflow,resolution["boundary"])["approval_snapshot"]
+    old_plan=pointer(root,workflow,proof["previous_plan_check"])
     added=set(plan["planned_paths"])-set(old_plan["planned_paths"])
     if (approval.get("remediation_status") not in ("approved","granted")
             or approval.get("knowledge_approval_ref") != approval.get("remediation_approval_ref")
@@ -461,6 +414,87 @@ def unit_revision_approval(root, workflow, plan, approval, *, historical=False):
             or set(approval.get("approved_remediation_scope",[])) != added
             or approval.get("approved_remediation_verification_scope",[])):
         reject("Post-unit revision approval must retain original role scope and authorize only the disjoint production extension")
+
+
+REVIEW_VERDICTS=("findings_found","review_accepted")
+
+
+def _last_departure(history,source,events=None):
+    """Index of the latest ordinary departure from `source`, by one of `events` when given, else None."""
+    return next((i for i in reversed(range(len(history))) if history[i]["from_state"]==source
+                 and (events is None or history[i]["event"] in events)
+                 and history[i].get("ordinary_decision")),None)
+
+
+def missing_knowledge_repair(state):
+    """Exact paths of the open missing-knowledge repair at the end of `state["history"]`, else None.
+
+    The latest ordinary review verdict (`findings_found` or `review_accepted`) decides. A blocked
+    review gives no verdict, so it, like approval and failed-test re-entries, neither widens nor
+    drops the repair; the next verdict replaces it.
+    """
+    from knowledge_core import _require_role_scope
+    history=state.get("history",[])
+    i=_last_departure(history,"CODE_REVIEW",REVIEW_VERDICTS)
+    paths=None if i is None else history[i].get("missing_knowledge")
+    if paths is not None:
+        # The edge is immutable; the approval belongs to each boundary.
+        _require_role_scope(state["approval"],"implementer",paths)
+    return paths
+
+
+def _failed_test_returned(root,state):
+    """Whether a delivered `failed` test report sent the open missing-knowledge repair back to REMEDIATION.
+
+    Only the latest ordinary departure from TESTING after the repair edge counts. The status is the one its
+    resolution received, never the live report, `testing.last_result` or the outcome.
+    """
+    history=state["history"]
+    i=_last_departure(history,"TESTING")
+    if (i is None or i<_last_departure(history,"CODE_REVIEW",REVIEW_VERDICTS)
+            or (history[i]["event"],history[i]["to_state"])!=("production_failure","REMEDIATION")):
+        return False
+    from knowledge_core import pointer
+    resolution=pointer(root,state["workflow_id"],history[i]["resolution"])
+    return resolution.get("tester_report",{}).get("status")=="failed"
+
+
+def repair_scope(root,state,scope,*,remediation_paths=None,boundary=None,graph=None):
+    """The one writer scope of a missing-knowledge repair dispatch, or None when ordinary scope rules apply.
+
+    Dispatch, claim, resolution and the live snapshot check all derive it here,
+    each from its own history prefix and approval. An attempt writes every missing
+    document. After a delivered `failed` test it may add approved production code: any part of it, or
+    under the planning trace `graph` exactly the code of the REMEDIATION tasks. A debt
+    remediation writes the path union of its bound receipts instead, inside that same
+    authority: `remediation_paths` at prepare, else the committed arm of the recorded `boundary`.
+    """
+    if state["current_state"]!="REMEDIATION":
+        return None
+    documents=missing_knowledge_repair(state)
+    if documents is None:
+        return None
+    if not isinstance(scope,list) or any(not isinstance(p,str) for p in scope):
+        raise CheckError("core_transition_history_invalid","Missing-knowledge repair requires an exact path list")
+    from knowledge_operations import _writer_scope, remediation_scope
+    from knowledge_plan_trace import is_knowledge_path, verify_dispatch
+    if remediation_paths is None and boundary is not None:
+        remediation_paths=remediation_scope(root,state,boundary)
+    debt=remediation_paths is not None
+    code=({p for p in (remediation_paths if debt else scope) if not is_knowledge_path(p)}
+          if _failed_test_returned(root,state) else set())
+    required=remediation_paths if debt else sorted({*documents,*code})
+    if not required or not set(required)<={*documents,*code}:
+        raise CheckError("core_transition_history_invalid",
+                         "Debt remediation must stay inside the missing-knowledge repair: "+", ".join(documents))
+    if sorted(scope)!=required:
+        raise CheckError("core_transition_history_invalid",
+                         "Missing-knowledge repair must write exactly: "+", ".join(required))
+    if code:
+        _writer_scope(state,{"role":"implementer","allowed_paths":sorted(code)})
+    verify_dispatch(graph,None,"REMEDIATION","implementer",required,
+                    repair=set(required)-code,partial=debt)
+    return required
 
 
 def _refuse_retained_code(plan,scope,repair_paths):
@@ -480,75 +514,45 @@ def _repaired_paths(root,state,plan,records,intent_digest,graph):
     changed, failed attempts and integrated work without a return included. `graph` is the planning
     trace the caller already verified for the current plan and approval, or None without one.
     """
-    from knowledge_core import effective_pass, pointer
-    from knowledge_result_lineage import committed_pointer
-    from knowledge_transition_history import repair_scope
+    from knowledge_core import pointer
     workflow=state["workflow_id"]
     k=state["execution"]["project_knowledge"]
     active=k.get("outstanding_boundary")
     result=set()
-    repairs=[(position,b,e) for position,(b,e) in enumerate(
-                 [*records,*([(pointer(root,workflow,active),None)] if active else [])])
-             if b["intent_digest"]==intent_digest and b["state"]=="REMEDIATION"]
-    with effective_pass():  # Boundaries of one repair share its review and test edges; verify each once.
-        for position,b,e in repairs:
-            paths=repair_scope(root,{**state,"history":state["history"][:b["entry_sequence"]],
-                                     "current_state":"REMEDIATION","approval":b["approval_snapshot"]},
-                               records[:position],b["allowed_paths"],boundary=b,graph=graph)
-            if paths is None:
-                continue
-            _refuse_retained_code(plan,b["allowed_paths"],paths)
-            if e is None:
-                changed=paths
-            elif e.get("return") is not None:
-                changed=pointer(root,workflow,committed_pointer(root,workflow,b,e,"diagnostic"))["actual_changed_paths"]
-            else:
-                attempt=k.get("attempts",{}).get(b["attempt_id"])
-                receipt=pointer(root,workflow,attempt).get("receipt") if attempt else None
-                changed=pointer(root,workflow,receipt)["paths"] if receipt else ()
-            result.update(set(paths)&set(changed))
+    for b,e in [*records,*([(pointer(root,workflow,active),None)] if active else [])]:
+        if b["intent_digest"]!=intent_digest or b["state"]!="REMEDIATION":
+            continue
+        paths=repair_scope(root,{**state,"history":state["history"][:b["entry_sequence"]],
+                                 "current_state":"REMEDIATION","approval":b["approval_snapshot"]},
+                           b["allowed_paths"],boundary=b,graph=graph)
+        if paths is None:
+            continue
+        _refuse_retained_code(plan,b["allowed_paths"],paths)
+        if e is None:
+            changed=paths
+        elif e.get("return") is not None:
+            changed=pointer(root,workflow,e["receipt"])["actual_changed_paths"]
+        else:
+            attempt=k.get("attempts",{}).get(b["attempt_id"])
+            receipt=pointer(root,workflow,attempt).get("receipt") if attempt else None
+            changed=pointer(root,workflow,receipt)["paths"] if receipt else ()
+        result.update(set(paths)&set(changed))
     return result
 
 
-def verify_live_unit_revision(root,state,plan,intent,graph):
+def verify_live_unit_revision(root,state,plan,graph):
+    """Retained implementation of a post-unit revision stays untouched; binding already checked its proof."""
     proof=plan.get("unit_revision")
-    if proof is None:
+    if proof is None or proof["contract"]!=POST_UNIT_REVISION_CONTRACT:
         return
     from knowledge_core import pointer,closed
     k=state["execution"]["project_knowledge"]
     workflow=state["workflow_id"]
-    previous_ref={"ref":intent["previous_intent_ref"],"sha256":intent["previous_intent_digest"]}
-    if (proof["previous_intent"]!=previous_ref
-            or proof["previous_result"]!={"ref":intent["previous_result_ref"],"sha256":intent["previous_result_digest"]}):
-        reject("Unit revision differs from bound intent predecessor")
-    previous=pointer(root,workflow,previous_ref)
-    prior_plan=pointer(root,workflow,proof["previous_plan_check"])
-    # Context during binding precedes capture of the new provenance. Locate
-    # the exact predecessor in the existing immutable provenance chain.
-    chain=[pointer(root,workflow,ref) for ref in k.get("intent_provenance",[])]
-    if not any(item.get("intent")==previous_ref and item.get("plan_check")==proof["previous_plan_check"]
-               for item in chain):
-        reject("Unit revision lacks exact predecessor plan provenance")
     records=closed(root,workflow,k)
-    prefix=[(b,e) for b,e in records if b["intent_digest"]!=k["intent"]["sha256"]]
-    if proof.get("contract")==POST_UNIT_REVISION_CONTRACT:
-        current=next((item for item in chain if item.get("intent")==k["intent"]),None)
-        entry=current["entry_sequence"] if current else len(state["history"])
-        if (current and current.get("source_state")!="REMEDIATION_APPROVAL"
-                or current is None and state["current_state"]!="REMEDIATION_APPROVAL"):
-            reject("Post-unit revision requires explicit remediation approval provenance")
-        expected=post_unit_revision(root,state,previous_ref,proof["previous_plan_check"],
-                                    previous,prior_plan,plan,prefix,entry=entry,
-                                    repaired=_repaired_paths(root,state,plan,records,k["intent"]["sha256"],graph))
-        unit_revision_approval(root,workflow,plan,state["approval"])
-        verify_post_unit_intent(root,previous,intent,plan)
-        from knowledge_plan_trace import verify_post_unit_trace_revision
-        verify_post_unit_trace_revision(root,prior_plan,plan)
-    else:
-        expected=pre_unit_revision(root,workflow,previous_ref,proof["previous_plan_check"],
-                                   previous,prior_plan,plan,prefix)
-    if proof!=expected or intent["approval_ref"]==previous["approval_ref"]:
-        reject("Unit revision requires retained predecessor and new explicit approval")
+    _verify_retained_snapshot(root,state,pointer(root,workflow,proof["previous_plan_check"]),records,
+                              implementation_exit(state["history"]),proof["previous_intent"]["sha256"],
+                              repaired=_repaired_paths(root,state,plan,records,k["intent"]["sha256"],graph))
+    unit_revision_approval(root,state,plan)
 
 
 def _revised_by(plan, contract):
@@ -709,10 +713,9 @@ def handover_checkpoint(root, plan, boundary, receipt, actual, *, historical=Fal
     return expected
 
 
-def _handover_frontier(root,state,plan,records,boundary,resolution,snapshot,*,historical,target_unit):
+def _handover_frontier(root,state,plan,records,boundary,resolution,snapshot,*,target_unit):
     """Advance a predecessor's shared-path freshness only through checked successor receipts."""
     from knowledge_core import logical_slot, pointer
-    from knowledge_result_lineage import committed_pointer
     result = dict(snapshot)
     workflow = state["workflow_id"]
     uid = boundary["execution_unit_id"]
@@ -737,21 +740,19 @@ def _handover_frontier(root,state,plan,records,boundary,resolution,snapshot,*,hi
                 or later.get("slot_id")!=logical_slot(later_state,boundary["intent_digest"],
                     execution_unit_id=successor,role="implementer")
                 or later.get("execution_unit_projection_digest")!=boundary["execution_unit_projection_digest"]
-                or later.get("allowed_paths")!=by_id(plan)[successor]["paths"]
+                or later.get("execution_unit_scope_digest")!=canonical_digest(by_id(plan)[successor]["paths"])
                 or later.get("unit_dependency_receipts",{}).get(uid)!=resolution["receipt"]):
             reject("Shared successor does not retain predecessor ownership identity")
         # Unstarted/recovered attempts cannot advance an ownership snapshot.
         # Existing recovery authority validates their no-mutation evidence.
         if not closed.get("receipt"):
             continue
-        receipt=pointer(root,workflow,closed["receipt"],historical=historical)
-        evidence=pointer(root,workflow,committed_pointer(root,workflow,later,closed,"diagnostic",historical=historical),
-                         historical=historical)
+        receipt=pointer(root,workflow,closed["receipt"])
         if (receipt.get("intent_digest")!=boundary["intent_digest"]
                 or receipt.get("findings")!=[]
                 or receipt.get("ordinary_success")!=(closed["outcome"]=="accepted")):
             reject("Shared successor receipt is not a reconciled ordinary outcome")
-        proof=handover_checkpoint(root,plan,later,receipt,evidence.get("actual_changed_paths",[]),historical=True)
+        proof=handover_checkpoint(root,plan,later,receipt,receipt["actual_changed_paths"],historical=True)
         for path in transferred:
             if proof["before"][path]!=result[path]:
                 reject("Shared successor baseline breaks predecessor file lineage: "+path)
@@ -775,12 +776,6 @@ def implementation_entry(state):
     return next((item for item in reversed(state["history"])
                  if item["to_state"] == "IMPLEMENTATION"
                  and item["from_state"] not in ("IMPLEMENTATION", "BLOCKED")), None)
-
-
-def _exit_frontier(k, history, index):
-    """Publication sequence of the ordinary transition at history position `index`; 0 when undated."""
-    from knowledge_projection import transition_seqs
-    return transition_seqs(k, history[:index + 1]).get(history[index]["sequence"], 0)
 
 
 def post_repair_entry(state):
@@ -810,12 +805,12 @@ def shared_repair_enabled(plan):
             and all(units[successor].get("allow_dependency_revalidation") for _,successor in pairs))
 
 
-def dependency_revalidation(root, state, plan, records, boundary, snapshot, *, historical=False):
+def dependency_revalidation(root, state, plan, records, boundary, snapshot):
     """Authorize zero delta only against a prior completion and changed dependency receipts.
 
     The existing dispatch baseline is sparse. Require every unit path to have
-    a retained regular-file identity; do not infer a missing entry from Git
-    at replay time. The ordinary compile and reconciliation gates still apply.
+    a retained regular-file identity; do not infer a missing entry from Git.
+    The ordinary compile and reconciliation gates still apply.
     """
     from knowledge_core import logical_slot, pointer
     uid = boundary["execution_unit_id"]
@@ -843,13 +838,12 @@ def dependency_revalidation(root, state, plan, records, boundary, snapshot, *, h
                                                execution_unit_id=uid, role="implementer")
             or old.get("execution_unit_projection_digest") != boundary["execution_unit_projection_digest"]
             or old.get("execution_unit_scope_digest") != boundary["execution_unit_scope_digest"]
-            or old.get("allowed_paths") != boundary["allowed_paths"]
             or not deps or set(deps) != set(prior_deps) or deps == prior_deps):
         reject("Dependency revalidation requires superseded dependency receipts and unchanged approved unit")
     workflow = boundary["workflow_id"]
-    prior = pointer(root, workflow, resolution["receipt"], historical=historical)
+    prior = pointer(root, workflow, resolution["receipt"])
     completion = prior.get("execution_unit_completion", {})
-    baseline = pointer(root, workflow, boundary["baseline"], historical=historical)
+    baseline = pointer(root, workflow, boundary["baseline"])
     expected=dict(completion.get("snapshot",{}))
     shared_snapshot={}
     if shared_repair_enabled(plan):
@@ -864,7 +858,7 @@ def dependency_revalidation(root, state, plan, records, boundary, snapshot, *, h
             if (accepted.get("receipt")!=deps[first] or owner.get("execution_unit_projection_digest")!=
                     boundary["execution_unit_projection_digest"]):
                 reject("Shared revalidation predecessor differs from current approved completion")
-            predecessor=pointer(root,workflow,deps[first],historical=historical)
+            predecessor=pointer(root,workflow,deps[first])
             identity=predecessor.get("execution_unit_completion",{}).get("snapshot",{}).get(path)
             if (predecessor.get("intent_digest")!=boundary["intent_digest"]
                     or predecessor.get("ordinary_success") is not True
@@ -880,7 +874,7 @@ def dependency_revalidation(root, state, plan, records, boundary, snapshot, *, h
             or completion.get("unit_id") != uid
             or completion.get("scope_digest") != boundary["execution_unit_scope_digest"]
             or completion.get("projection_digest") != boundary["execution_unit_projection_digest"]
-            or set(snapshot) != set(boundary["allowed_paths"])
+            or set(snapshot) != set(unit["paths"])
             or expected != snapshot
             or any(not _file_identity(value) or baseline["entries"].get(path) != value
                    for path, value in snapshot.items())):
@@ -893,11 +887,12 @@ def dependency_revalidation(root, state, plan, records, boundary, snapshot, *, h
 
 
 def make_completion(root, boundary, actual, *, state=None, plan=None, records=()):
-    snapshot = unit_snapshot(root, boundary["allowed_paths"])
+    """Completion of the whole approved unit, also when a debt remediation could write only part of it."""
+    if not actual and (state is None or plan is None):
+        reject("Explicit unit success requires an actual delivery delta; no-op not approved")
+    snapshot = unit_snapshot(root, by_id(plan)[boundary["execution_unit_id"]]["paths"])
     proof = None
     if not actual:
-        if state is None or plan is None:
-            reject("Explicit unit success requires an actual delivery delta; no-op not approved")
         proof = dependency_revalidation(root, state, plan, records, boundary, snapshot)
     return {"unit_id": boundary["execution_unit_id"],
             "scope_digest": boundary["execution_unit_scope_digest"],
@@ -908,6 +903,7 @@ def make_completion(root, boundary, actual, *, state=None, plan=None, records=()
 
 def verify_completion(root, boundary, receipt, payload, actual, *, historical=False,
                       state=None, plan=None, records=()):
+    """`payload` is the return being accepted, None for a closed delivery whose receipt it already passed."""
     from knowledge_core import PASS
     value = receipt.get("execution_unit_completion")
     if (not isinstance(value, dict)
@@ -920,11 +916,13 @@ def verify_completion(root, boundary, receipt, payload, actual, *, historical=Fa
             or not set(actual) <= set(boundary["allowed_paths"])
             or receipt.get("ordinary_success") is not True or receipt.get("outcome") not in PASS
             or receipt.get("findings") != []
-            or payload.get("result", {}).get("compile_validation", {}).get("result") != "passed"
-            or any(gap.get("blocking") for gap in payload.get("gaps", []))):
+            or (payload is not None
+                and (payload.get("result", {}).get("compile_validation", {}).get("result") != "passed"
+                     or any(gap.get("blocking") for gap in payload.get("gaps", []))))):
         reject("Unit completion lacks substantive accepted result, compile or scope evidence")
     snapshot = value["snapshot"]
-    if not isinstance(snapshot, dict) or set(snapshot) != set(boundary["allowed_paths"]):
+    # The scope digest names every path of the unit; `allowed_paths` is only what this attempt could write.
+    if not isinstance(snapshot, dict) or canonical_digest(sorted(snapshot)) != boundary["execution_unit_scope_digest"]:
         reject("Unit completion snapshot does not cover exact approved paths")
     for entry in snapshot.values():
         if entry is not None and (not isinstance(entry, dict) or set(entry) != {"sha256", "mode"}
@@ -933,9 +931,9 @@ def verify_completion(root, boundary, receipt, payload, actual, *, historical=Fa
             reject("Malformed retained unit file identity")
     if not actual:
         if state is None or plan is None or value["revalidation"] != dependency_revalidation(
-                root, state, plan, records, boundary, snapshot, historical=historical):
+                root, state, plan, records, boundary, snapshot):
             reject("Dependency revalidation differs from approved prior completion")
-    if not historical and snapshot != unit_snapshot(root, boundary["allowed_paths"]):
+    if not historical and snapshot != unit_snapshot(root, snapshot):
         reject("Accepted execution unit evidence is stale: " + boundary["execution_unit_id"])
     return value
 
@@ -989,31 +987,15 @@ def verify_dependency_lineage(units, selected, result):
             reject("Accepted execution unit dependency evidence was superseded: "+uid)
 
 
-def unit_edits(root, state, boundary, actual, records):
-    """The retired S edit ledger has no writer; settlement never records an increment."""
-    return None
-
-
-def verify_unit_edits(root, state, boundary, receipt, actual, records, *, historical=True):
-    """Retired S edit evidence has no reader; a receipt carrying it is refused."""
-    if receipt.get("unit_edits") is not None:
-        reject("Unexpected unit edit evidence")
-
-
-def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, historical=False,
-                       target_unit=None, active_boundary=None, before=None):
+def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, target_unit=None, active_boundary=None):
     """Resolve mandatory/dependency closure from committed immutable results only.
 
     A head that a declared failure scope or a correction withdrew satisfies nothing until it is
-    replaced. `before` is the publication frontier of a replayed exit; a replayed dispatch reads its own.
+    replaced.
     """
-    from knowledge_core import effective_work, pointer, verify_corrections
-    from knowledge_result_lineage import committed_pointer, committed_payload
+    from knowledge_core import effective_work, pointer
     units=by_id(plan)
     wanted=dependency_closure(units,ids)
-    if wanted:
-        # The shortcut below relies on the absence of a correction, so the log is verified first.
-        verify_corrections(root, state)
     workflow = state["workflow_id"]
     result = {}
     selected = {}
@@ -1021,10 +1003,7 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
     k = (state.get("execution") or {}).get("project_knowledge") or {}
     if wanted and (post_repair_entry(state) or any(
             fact["kind"] == "successor" for group in k.get("publications") or [] for fact in group["facts"])):
-        if historical and before is None and active_boundary is not None:
-            from knowledge_projection import publication_frontier
-            before = publication_frontier(k, active_boundary["dispatch"])
-        works = effective_work(root, state, records, before=before)
+        works = effective_work(root, state, records)
     for uid in sorted(wanted):
         unit = units[uid]
         b,e=completion_record(state,plan,records,intent_digest,uid)
@@ -1036,68 +1015,62 @@ def satisfied_receipts(root, state, plan, records, intent_digest, ids, *, histor
         if (b.get("execution_unit_id") != uid or b.get("intent_digest") != intent_digest
                 or b.get("execution_unit_projection_digest") != plan["execution_unit_projection"]["units_digest"]
                 or b.get("execution_unit_scope_digest") != canonical_digest(unit["paths"])
-                or b.get("allowed_paths") != unit["paths"] or not e.get("receipt") or not e.get("return")):
+                or not e.get("receipt") or not e.get("return")):
             reject("Accepted unit differs from approved identity: " + uid)
-        receipt = pointer(root, workflow, e["receipt"], historical=historical)
+        receipt = pointer(root, workflow, e["receipt"])
         if receipt.get("intent_digest") != intent_digest:
             reject("Accepted unit reconciliation differs from approved intent")
-        payload, errors = committed_payload(root,workflow,b,e,historical=historical)
-        evidence = pointer(root, workflow, committed_pointer(root, workflow, b, e, "diagnostic", historical=historical),
-                           historical=historical)
-        if errors or not isinstance(payload, dict):
-            reject("Accepted unit return evidence cannot be parsed")
         shared = handover_hops(plan)
-        actual = evidence.get("actual_changed_paths", [])
         # Replay the completion against the history and receipt prefix that
         # existed when this boundary was allocated, not today's stage entry.
         position = next(i for i, (old, entry) in enumerate(records) if old == b and entry == e)
         boundary_state = {**state, "history": state["history"][:b["entry_sequence"]],
                           "current_state": "IMPLEMENTATION"}
-        completion = verify_completion(root,b,receipt,payload,actual,historical=historical or bool(shared),
+        completion = verify_completion(root,b,receipt,None,receipt["actual_changed_paths"],
+                                       historical=bool(shared),
                                        state=boundary_state,plan=plan,records=records[:position])
         if shared:
             expected = _handover_frontier(root,state,plan,records,b,e,completion["snapshot"],
-                                          historical=historical,target_unit=target_unit)
+                                          target_unit=target_unit)
             # The target will edit any path it inherits from this unit, directly or via a chain.
             protected = {path for path, chain in handover_chains(plan).items()
                          if uid in chain and target_unit in chain and chain.index(target_unit) > chain.index(uid)}
             if active_boundary is not None and protected:
-                baseline = pointer(root,workflow,active_boundary["baseline"],historical=historical)["entries"]
+                baseline = pointer(root,workflow,active_boundary["baseline"])["entries"]
                 if any(baseline.get(path)!=expected[path] for path in protected):
                     reject("Armed shared successor baseline differs from ownership frontier")
-            if not historical:
-                # During settlement only the active successor's explicitly
-                # handed-over paths may differ from its pinned baseline.
-                live_paths = set(expected) - (protected if active_boundary is not None else set())
-                if unit_snapshot(root,live_paths)!={path:expected[path] for path in live_paths}:
-                    reject("Accepted execution unit evidence is stale: " + uid)
+            # During settlement only the active successor's explicitly
+            # handed-over paths may differ from its pinned baseline.
+            live_paths = set(expected) - (protected if active_boundary is not None else set())
+            if unit_snapshot(root,live_paths)!={path:expected[path] for path in live_paths}:
+                reject("Accepted execution unit evidence is stale: " + uid)
         result[uid] = e["receipt"]
     verify_dependency_lineage(units,selected,result)
     return result
 
 
-def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, *, historical=False,
+def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, *,
                     active_boundary=None, armed_before=None, remediation_paths=None, boundary=None):
     """Unit identity fields of a dispatch; its scope must equal the exact approved unit paths.
 
     `remediation_paths` is the sorted path union of the integration receipts a validated
-    remediation binds (design §4.4); only then the scope is that union inside the unit instead.
+    remediation binds (design §4.4); only then the scope is that union inside the unit, or inside
+    the implementer tasks of default work, instead.
     `boundary` is the recorded boundary under verification; `repair_scope` reads its arm evidence.
     """
     from knowledge_plan_trace import verify_dispatch, verify_retained as verify_planning_trace
-    from knowledge_transition_history import repair_scope
     units = by_id(plan)
-    graph = (verify_planning_trace(root, plan, historical=historical, state=None if historical else state,
-                                   approval=state["approval"]) if plan.get("planning_trace") else None)
-    repair_paths = repair_scope(root, state, records, scope, remediation_paths=remediation_paths,
-                                boundary=boundary, historical=historical, graph=graph)
+    graph = verify_planning_trace(root, plan, state=state) if plan.get("planning_trace") else None
+    repair_paths = repair_scope(root, state, scope, remediation_paths=remediation_paths,
+                                boundary=boundary, graph=graph)
     if plan.get("unit_revision",{}).get("contract")==POST_UNIT_REVISION_CONTRACT:
         if state["current_state"]=="IMPLEMENTATION":
             reject("Post-unit remediation intent cannot allocate implementation units again")
         _refuse_retained_code(plan,scope,repair_paths)
     if repair_paths is None:
         verify_dispatch(graph,plan,state["current_state"],dispatch.get("agent"),scope,
-                        unit_id=dispatch.get("execution_unit_id"))
+                        unit_id=dispatch.get("execution_unit_id"),
+                        partial=remediation_paths is not None and sorted(scope)==remediation_paths)
     if dispatch.get("agent") != "code_reviewer":
         verify_writable_paths(plan, scope)
     if not units or state["current_state"] != "IMPLEMENTATION":
@@ -1108,7 +1081,7 @@ def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, 
             reject("Explicit dispatch unit has no approved implementation mapping")
         if state["current_state"] == PRE_UNIT_STATE and dispatch.get("agent") == "tester":
             return pre_unit_fields(root, state, scope, records, intent_digest, retained=active_boundary,
-                                   historical=historical, remediation_paths=remediation_paths)
+                                   remediation_paths=remediation_paths)
         return {}
     uid = dispatch.get("execution_unit_id")
     if not isinstance(uid, str) or uid not in units:
@@ -1125,51 +1098,51 @@ def dispatch_fields(root, state, plan, dispatch, scope, records, intent_digest, 
     if armed_before is not None:
         raise CheckError("unit_edit_stale_bytes", "Scoped unit bytes changed after the boundary was armed")
     deps = satisfied_receipts(root, state, plan, records, intent_digest, unit["dependencies"],
-                              historical=historical, target_unit=uid, active_boundary=active_boundary)
+                              target_unit=uid, active_boundary=active_boundary)
     return {"execution_unit_id": uid, "slot_version": 2,
             "execution_unit_projection_digest": plan["execution_unit_projection"]["units_digest"],
             "execution_unit_scope_digest": canonical_digest(unit["paths"]),
             "unit_dependency_receipts": deps}
 
 
-def verify_boundary(root, state, plan, dispatch, boundary, records, *, historical=False, settling=False):
-    live = not (settling or historical)
+def verify_boundary(root, state, plan, dispatch, boundary, records, *, settling=False):
     expected = dispatch_fields(root, state, plan, dispatch, boundary.get("allowed_paths"),
-                               records, boundary["intent_digest"], historical=historical,
-                               active_boundary=None if live else boundary,
-                               armed_before=boundary.get("unit_before") if live else None,
-                               remediation_paths=_remediation_paths(root, state, plan, boundary, historical),
+                               records, boundary["intent_digest"],
+                               active_boundary=boundary if settling else None,
+                               armed_before=None if settling else boundary.get("unit_before"),
+                               remediation_paths=_remediation_paths(root, state, plan, boundary),
                                boundary=boundary)
     if {k: boundary[k] for k in (*BOUNDARY_FIELDS, "pre_unit") if k in boundary} != expected:
         reject("Boundary differs from approved execution unit identity or dependencies")
 
 
-def _remediation_paths(root, state, plan, boundary, historical):
-    """Bound receipt-path union of a unit or named PRE boundary narrower than its unit, else None.
+def _remediation_paths(root, state, plan, boundary):
+    """Bound receipt-path union of a named PRE or unit boundary narrower than its unit, or of a traced
+    default implementer boundary; else None.
 
-    Claim, resolution and historical replay read the committed, validated remediation arm
-    of this exact boundary; any other narrowed boundary keeps the full-unit refusal.
+    Claim and resolution read the committed, validated remediation arm
+    of this exact boundary; any other narrowed boundary keeps the full-scope refusal.
     """
     if "pre_unit" in boundary:
         if boundary.get("allowed_paths") == _pre_scope(boundary["pre_unit"], state["approval"]):
             return None
         from knowledge_operations import remediation_scope
-        return remediation_scope(root, state, boundary, historical=historical)
+        return remediation_scope(root, state, boundary)
     uid = boundary.get("execution_unit_id")
     unit = by_id(plan).get(uid) if isinstance(uid, str) else None
-    if state["current_state"] != "IMPLEMENTATION" or unit is None or boundary.get("allowed_paths") == unit["paths"]:
+    if boundary.get("role") != "implementer" or (
+            boundary.get("allowed_paths") == unit["paths"] if unit else not plan.get("planning_trace")):
         return None
     from knowledge_operations import remediation_scope
-    return remediation_scope(root, state, boundary, historical=historical)
+    return remediation_scope(root, state, boundary)
 
 
-def aggregate(root, state, plan, records, intent_digest, *, historical=False, before=None):
+def aggregate(root, state, plan, records, intent_digest):
     units = by_id(plan)
     if not units:
         return None
     required = [uid for uid, unit in units.items() if unit["required"]]
-    evidence = satisfied_receipts(root, state, plan, records, intent_digest, required, historical=historical,
-                                  before=before)
+    evidence = satisfied_receipts(root, state, plan, records, intent_digest, required)
     entry = implementation_entry(state)
     if entry.get("successor"):
         # Carried results alone never exit: a required unit, or the optional one the correction withdrew,
@@ -1350,27 +1323,25 @@ def pre_ledger(units, prior):
 
 
 def withdrawn_heads(root, state):
-    """Head keys a verified correction withdrew, with its publication; none without a publication log."""
-    from knowledge_core import verified_view
-    view = verified_view(root, state, historical=True)
-    return view["invalidated"] if view else {}
+    """Head keys a correction withdrew, with its publication; none without a publication log."""
+    from knowledge_core import pointer
+    from knowledge_projection import fold, has_envelope
+    k = (state.get("execution") or {}).get("project_knowledge") or {}
+    if not has_envelope(k):
+        return {}
+    return fold(k, lambda ref: pointer(root, state["workflow_id"], ref, historical=True))["invalidated"]
 
 
 def _pre_exit(root, state):
-    """History index of the latest PRE exit and the named aggregate it retained; `(None, None)` before one."""
+    """Unit declaration the latest PRE exit closed on and its skip decisions; `({}, [])` before a named one."""
     from knowledge_core import pointer
-    from knowledge_transition_history import _last_departure
-    history, k = state["history"], state["execution"]["project_knowledge"]
+    history, workflow = state["history"], state["workflow_id"]
     index = _last_departure(history, PRE_UNIT_STATE, ("baseline_ready",))
     if index is None:
-        return None, None
-    position = sum(bool(entry.get("ordinary_decision")) for entry in history[:index])
-    refs = k.get("transition_provenance") or []
-    provenance = (pointer(root, state["workflow_id"], refs[position], historical=True)
-                  if position < len(refs) else {})
-    if provenance.get("entry") != history[index]:
-        reject("Retained PRE exit differs from its transition provenance")
-    return index, provenance.get("pre_unit_aggregate")
+        return {}, []
+    resolution = pointer(root, workflow, history[index]["resolution"], historical=True)
+    boundary = pointer(root, workflow, resolution["boundary"], historical=True)
+    return boundary.get("pre_unit", {}), history[index].get("pre_skips", [])
 
 
 def declared_inputs(root, state, receipt=None):
@@ -1386,7 +1357,7 @@ def declared_inputs(root, state, receipt=None):
         state = {**state, "current_state": boundary["state"], "history": state["history"][:boundary["entry_sequence"]]}
     units = None
     if state["current_state"] != PRE_UNIT_STATE:
-        units = (_pre_exit(root, state)[1] or {}).get("units")
+        units = _pre_exit(root, state)[0].get("units")
     elif boundary is not None:
         units = (boundary.get("pre_unit") or {}).get("units")
     elif isinstance(returned.get("pre_units"), dict):
@@ -1398,22 +1369,16 @@ def declared_inputs(root, state, receipt=None):
 
 
 def _pre_exit_skips(root, state, units, records):
-    """Skip rows of the latest PRE exit, verified at its own frontier; none once the declaration changed."""
-    from knowledge_projection import transition_seqs
+    """Skip rows of the latest PRE exit; none once the declaration changed."""
     digest = canonical_digest(units)
     last = next((b for b, _ in reversed(records) if b["state"] == PRE_UNIT_STATE), {})
     if (last.get("pre_unit") or {}).get("units_digest") != digest:
         return []
-    history, k = state["history"], state["execution"]["project_knowledge"]
-    index, value = _pre_exit(root, state)
-    if value is None or value["units_digest"] != digest:
+    declared, skips = _pre_exit(root, state)
+    if declared.get("units_digest") != digest:
         return []
-    prefix = [row for row in records if row[0]["entry_sequence"] <= index]
-    verify_pre_rows(root, {**state, "history": history[:index], "current_state": PRE_UNIT_STATE,
-                           "approval": prefix[-1][0]["approval_snapshot"]}, value, prefix,
-                    before=transition_seqs(k, history).get(history[index]["sequence"], 0), complete=True)
-    return [{"unit_id": unit["unit_id"], "vector_ids": unit["vector_ids"], "decision_ref": row["skip"]}
-            for unit, row in zip(units, value["observations"]) if row["skip"] is not None]
+    vectors = {unit["unit_id"]: unit["vector_ids"] for unit in units}
+    return [{**row, "vector_ids": vectors[row["unit_id"]]} for row in skips]
 
 
 def _pre_skip_ledger(root, state, units, prior, records):
@@ -1536,7 +1501,7 @@ def _pre_scope(value, approval):
 
 def seal_pre_unit(root, workflow, active, boundary, observation):
     """Retain the first post-integration observation of one armed named unit; returns its pointer."""
-    from knowledge_provenance import store
+    from knowledge_bootstrap import store
     return store(root, workflow, "pre-unit-observation", _pre_seal(workflow, active, boundary, observation))
 
 
@@ -1564,11 +1529,11 @@ def _pre_slot(state, unit):
     return logical_slot(state, None, pre_unit_id=unit["unit_id"])
 
 
-def _pre_heads(root, state, units, records, before=None):
+def _pre_heads(root, state, units, records):
     """Effective accepted result per unit: its sealed pointer and record."""
     from knowledge_core import effective_work, pointer
     workflow = state["workflow_id"]
-    works = effective_work(root, state, records, before=before)
+    works = effective_work(root, state, records)
     heads = {}
     for unit in units:
         index = works.get(_pre_slot(state, unit), {}).get("head")
@@ -1615,12 +1580,11 @@ def _pre_observe(root, state, units, records, skips, *, complete=False):
     return {"units": units, "units_digest": digest, "observations": rows}
 
 
-def verify_pre_rows(root, state, value, records, *, before=None, complete=False):
-    """Judge pinned observations against the sealed results of their own frontier, never today's files.
+def verify_pre_rows(root, state, value, records, *, complete=False):
+    """Judge pinned observations against the sealed results, never today's files.
 
     A dispatch covers the ordered prefix through the first unit without a fresh result or recorded
-    skip; a `complete` exit covers every unit and leaves none open. A skip decision withdrawn after
-    the frontier `before` still counts there but is never opened: its bytes may be quarantined.
+    skip; a `complete` exit covers every unit and leaves none open.
     """
     from knowledge_core import pointer
     from knowledge_projection import head_key
@@ -1628,7 +1592,7 @@ def verify_pre_rows(root, state, value, records, *, before=None, complete=False)
     if (canonical_digest(units) != value["units_digest"] or not rows
             or [row["unit_id"] for row in rows] != [unit["unit_id"] for unit in units[:len(rows)]]):
         reject("Named PRE observations differ from their unit declaration")
-    heads = _pre_heads(root, state, units, records, before)
+    heads = _pre_heads(root, state, units, records)
     withdrawn = withdrawn_heads(root, state) if any(row.get("skip") is not None for row in rows) else {}
     settled = []
     for unit, row in zip(units, rows):
@@ -1638,11 +1602,9 @@ def verify_pre_rows(root, state, value, records, *, before=None, complete=False)
                 or (row["skip"] is not None and unit["required"])):
             reject("Named PRE observation differs from its retained result or skip: " + unit["unit_id"])
         if row["skip"] is not None:
-            correction = withdrawn.get(head_key({"kind": "evidence", "ref": row["skip"]}))
-            if correction is None:
-                pointer(root, state["workflow_id"], row["skip"], json=False, historical=True)
-            elif before is None or correction < before:
+            if head_key({"kind": "evidence", "ref": row["skip"]}) in withdrawn:
                 reject("Named PRE observation rests on a withdrawn skip decision: " + unit["unit_id"])
+            pointer(root, state["workflow_id"], row["skip"], json=False, historical=True)
         settled.append(_pre_settled(row, head, value["units_digest"]))
     if complete:
         if len(rows) != len(units) or not all(settled):
@@ -1657,21 +1619,17 @@ def verify_pre_rows(root, state, value, records, *, before=None, complete=False)
         reject("Named PRE occurrence differs from its retained attempts")
 
 
-def pre_unit_fields(root, state, scope, records, intent_digest, *, retained=None, historical=False,
-                    remediation_paths=None):
+def pre_unit_fields(root, state, scope, records, intent_digest, *, retained=None, remediation_paths=None):
     """Named PRE identity of a tester dispatch with its pinned pre-arm observations; {} for a default PRE.
 
-    Arm and claim observe the live ledger and checkout. Settlement and replay pass the `retained`
+    Arm and claim observe the live ledger and checkout. Settlement passes the `retained`
     boundary, because its own delta has changed the files since.
     """
     from knowledge_core import pointer
-    from knowledge_projection import publication_frontier
-    execution = state.get("execution") or {}
-    returned = execution.get("dispatch_return") or {}
-    value = before = None
+    returned = (state.get("execution") or {}).get("dispatch_return") or {}
+    value = None
     if retained is not None:
         value = retained.get("pre_unit")
-        before = publication_frontier(execution["project_knowledge"], retained["dispatch"]) if historical else None
     elif isinstance(returned.get("pre_units"), dict):
         from knowledge_stage_evidence import tester_plan
         units, errors = pre_units(pointer(root, state["workflow_id"], tester_plan(root, state)))
@@ -1693,7 +1651,7 @@ def pre_unit_fields(root, state, scope, records, intent_digest, *, retained=None
         reject("Changing the PRE unit declaration requires an approved plan revision")
     if value is None:
         return {}
-    verify_pre_rows(root, state, value, records, before=before)
+    verify_pre_rows(root, state, value, records)
     declared = _pre_scope(value, state["approval"])
     # Only a verified nonempty receipt union inside the declaration may narrow it (design §4.4).
     narrowed = remediation_paths is not None
@@ -1725,15 +1683,16 @@ def pre_effective(root, state, units, prior):
 
 
 def pre_exit_proof(root, state):
-    """Retained aggregate of a named PRE exit; None when the closing dispatch named no unit."""
+    """Skip decisions of a complete named PRE exit; none when the closing dispatch named no unit."""
     from knowledge_core import closed
     k = state["execution"]["project_knowledge"]
     records = closed(root, state["workflow_id"], k)
     if not records or "pre_unit" not in records[-1][0]:
-        return None
+        return []
     units = records[-1][0]["pre_unit"]["units"]
     skips = _pre_skip_ledger(root, state, units, state["execution"]["dispatch_return"].get("pre_units"),
                              records)["skipped"]
     value = _pre_observe(root, state, units, records, skips, complete=True)
     verify_pre_rows(root, state, value, records, complete=True)
-    return value
+    return [{"unit_id": row["unit_id"], "decision_ref": row["skip"]}
+            for row in value["observations"] if row["skip"] is not None]

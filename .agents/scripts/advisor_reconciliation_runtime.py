@@ -32,7 +32,7 @@ def enrollment_errors(root, state, *, allow_pristine=False):
     try:
         retained = read_optional_bytes(root, ref)
         if profile is None:
-            if retained is not None or any(k in block for k in ("completion_policy", "terminal_assessment", "completion_decision", "debt")):
+            if retained is not None or any(k in block for k in ("completion_policy", "completion_decision", "debt")):
                 return ["advisor completion enrollment cannot be removed or mixed"]
             return []
         if (profile != PROFILE or state.get("workflow_definition_version") != 6
@@ -41,11 +41,11 @@ def enrollment_errors(root, state, *, allow_pristine=False):
         if block.get("ledger_ref") != f".agents/orchestration/runtime/{workflow}-evidence/advisor-concerns.json":
             return ["advisor completion requires canonical ledger"]
         allowed = {"mode", "ledger_ref", "approval_ref", "completion_profile", "completion_policy",
-                   "terminal_assessment", "completion_decision", "debt"}
+                   "completion_decision", "debt"}
         if set(block) - allowed:
             return ["unknown advisor completion fields"]
         if state.get("current_state") != "COMPLETED" and any(
-                k in block for k in ("terminal_assessment", "completion_decision", "debt")):
+                k in block for k in ("completion_decision", "debt")):
             return ["advisor terminal disposition is completion-only"]
         pin = block.get("completion_policy")
         if pin is None:
@@ -147,7 +147,7 @@ def advisor_reconciliation_errors(root: Path, state: dict[str, Any], *, allow_pr
     if state.get('status') != 'completed' and state.get('current_state') != 'COMPLETED':
         return []  # Nonterminal records may opt in without creating a false-green.
     if checkpoint.get("completion_profile") == PROFILE:
-        return terminal_errors(root, state)
+        return []  # Judged once under the publication lock, before the terminal CAS.
     # Run the shared JS engine only for an opted-in terminal candidate.
     # No shell, Windows child window hidden; no duplicate JSONL parser in Python.
     script = root / '.agents' / 'scripts' / 'advisor-reconcile.mjs'
@@ -217,9 +217,9 @@ def assessment(root, state):
     return value
 
 
-def _pointer(root, workflow, value, *, json_value=True):
+def _pointer(root, workflow, value):
     from knowledge_core import pointer
-    return pointer(root, workflow, value, json=json_value)
+    return pointer(root, workflow, value)
 
 
 def _report(raw):
@@ -248,13 +248,13 @@ def _report(raw):
     return value
 
 
-def check_independent_proof(root, workflow, proofs, forbidden, *, historical=False):
+def check_independent_proof(root, workflow, proofs, forbidden):
     """Proof must be intact immutable evidence distinct from any decision or approval."""
     from knowledge_core import pointer
     for proof in proofs:
         if proof in forbidden:
             raise ValueError("independent evidence cannot be a completion decision or approval")
-        pointer(root, workflow, proof, json=False, historical=historical)
+        pointer(root, workflow, proof, json=False)
 
 
 def assessment_identity(value):
@@ -323,8 +323,10 @@ def validate_disposition(root, state, report, decision_pointer, *, history_diges
 
 
 def prepare_completion(root, state, decision):
-    """Called under runtime then ledger locks; no conversation wait or raw-pass override."""
-    from knowledge_provenance import store
+    """Called under runtime then ledger locks; no conversation wait or raw-pass override.
+
+    Returns the state projection and the in-memory observation `verify_live_completion` rechecks.
+    """
     workflow = state["workflow_id"]
     current = assessment(root, state)
     if current.get("profile_pin") != state["execution"]["advisor_reconciliation"]["completion_policy"]:
@@ -341,115 +343,16 @@ def prepare_completion(root, state, decision):
             or projected.get("raw_verdict") != current["raw_verdict"]
             or projected.get("open_obligations") != [i["id"] for i in current["items"]]):
         raise ValueError("final report must show exact raw verdict, all open obligations and identical debt")
-    # Retained originals are content-pinned versions, not a future mutable Git
-    # or ledger query. The source state carries the original frontier identity.
-    source = store(root, workflow, "advisor-source-state", state)
-    assessment_pin = store(root, workflow, "advisor-assessment", current)
-    ledger_ref = state["execution"]["advisor_reconciliation"]["ledger_ref"]
-    ledger_raw = evidence_bytes(root, ledger_ref, current["ledger_sha256"])
-    ledger_snapshot = store(root, workflow, "advisor-ledger-snapshot", {
-        "contract": "advisor-ledger-snapshot/v1", "workflow_id": workflow,
-        "sha256": digest_bytes(ledger_raw), "text": ledger_raw.decode("utf-8")})
-    report_snapshot = store(root, workflow, "advisor-final-report", {
-        "contract": "advisor-final-report-snapshot/v1", "source_ref": report_ref,
-        "source_sha256": digest_bytes(raw_report), "text": raw_report.decode("utf-8")})
-    originals = {}
-    for item in current["items"]:
-        for original in item.get("independent_evidence_refs", []):
-            _pointer(root, workflow, original, json_value=False)
-            originals[original["ref"]] = original
-    ledger = json.loads(ledger_raw)
-    dependencies = [ledger.get("checkpoint", {}).get("review_ref")]
-    dependencies.extend(state.get("artifacts", {}).get(k) for k in (
-        "implementation_report", "remediation_report", "test_report", "test_execution_plan", "compile_validation"))
-    dependencies.extend(p["path"] for c in ledger.get("concerns", [])
-                        for p in (c.get("resolution") or {}).get("evidence_refs", []))
-    prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
-    for ref in dependencies:
-        if isinstance(ref, str) and ref.startswith(prefix):
-            originals.setdefault(ref, {"ref": ref, "sha256": digest_bytes(evidence_bytes(root, ref))})
-    evidence_closure = []
-    for original in originals.values():
-        raw = _pointer(root, workflow, original, json_value=False)
-        retained = store(root, workflow, "advisor-original-evidence", {
-            "contract": "advisor-original-evidence/v1", "original": original,
-            "text": raw.decode("utf-8")})
-        evidence_closure.append({"original": original, "retained": retained})
-    terminal = {"contract": "advisor-completion-terminal/v1", "workflow_id": workflow,
-                "profile_pin": current["profile_pin"], "source_history_digest": source_history,
-                "source_state": source, "assessment": assessment_pin, "ledger": ledger_snapshot,
-                "decision": selected, "final_report": report_snapshot, "debt": debt,
-                "evidence_closure": evidence_closure}
-    terminal_pin = store(root, workflow, "advisor-terminal", terminal)
-    return {"terminal_assessment": terminal_pin, "completion_decision": selected, "debt": debt}, current
+    return {"completion_decision": selected, "debt": debt}, {
+        "assessment": current, "source_history_digest": source_history,
+        "report": {"ref": report_ref, "sha256": digest_bytes(raw_report)}}
 
 
-def verify_live_completion(root, state, projection, original_assessment):
-    if assessment(root, state) != original_assessment:
+def verify_live_completion(root, state, projection, observed):
+    if assessment(root, state) != observed["assessment"]:
         raise ValueError("advisor evidence changed before terminal CAS")
-    workflow = state["workflow_id"]
-    terminal = _pointer(root, workflow, projection["terminal_assessment"])
-    saved = _pointer(root, workflow, terminal["final_report"])
-    if digest_bytes(evidence_bytes(root, saved["source_ref"])) != saved["source_sha256"]:
+    report = observed["report"]
+    if digest_bytes(evidence_bytes(root, report["ref"])) != report["sha256"]:
         raise ValueError("final report changed before terminal CAS")
-    validate_disposition(root, state, original_assessment, projection["completion_decision"],
-                         history_digest=terminal["source_history_digest"])
-
-
-def terminal_errors(root, state):
-    """Retained A evidence only; legacy callers continue using their raw check."""
-    try:
-        workflow = state["workflow_id"]
-        block = state["execution"]["advisor_reconciliation"]
-        terminal = _pointer(root, workflow, block.get("terminal_assessment"))
-        if (terminal.get("contract") != "advisor-completion-terminal/v1"
-                or terminal.get("workflow_id") != workflow or terminal.get("profile_pin") != block["completion_policy"]
-                or terminal.get("decision") != block.get("completion_decision") or terminal.get("debt") != block.get("debt")):
-            raise ValueError("terminal assessment/debt identity differs")
-        source = _pointer(root, workflow, terminal["source_state"])
-        report = _pointer(root, workflow, terminal["assessment"])
-        if (source["history"] != state["history"][:-1]
-                or canonical_digest(source["history"]) != terminal["source_history_digest"]
-                or source["execution"]["advisor_reconciliation"]["completion_policy"] != block["completion_policy"]
-                or report.get("profile_pin") != block["completion_policy"]
-                or report.get("workflow_id") != workflow):
-            raise ValueError("retained advisor frontier differs")
-        ledger_snapshot = _pointer(root, workflow, terminal["ledger"])
-        ledger_raw = ledger_snapshot["text"].encode("utf-8")
-        if (ledger_snapshot.get("contract") != "advisor-ledger-snapshot/v1"
-                or digest_bytes(ledger_raw) != ledger_snapshot["sha256"]
-                or report["ledger_sha256"] != ledger_snapshot["sha256"]):
-            raise ValueError("retained original ledger bytes differ")
-        ledger = json.loads(ledger_raw)
-        if ledger.get("workflow_id") != workflow:
-            raise ValueError("retained ledger identity differs")
-        retained_closure = []
-        for pair in terminal["evidence_closure"]:
-            saved = _pointer(root, workflow, pair["retained"])
-            retained_closure.append(saved)
-            if saved.get("original") != pair["original"] or digest_bytes(saved["text"].encode()) != pair["original"]["sha256"]:
-                raise ValueError("retained original evidence differs")
-        replay = subprocess.run(
-            ["node", str(root / ".agents/scripts/advisor-reconcile.mjs"),
-             "validate-completion-assessment", "--root", str(root), "--workflow-id", workflow],
-            cwd=root, shell=False, capture_output=True, text=True, encoding="utf-8", timeout=20,
-            input=json.dumps({"assessment": report, "source": source, "ledger": ledger,
-                              "evidence_closure": retained_closure}),
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
-        if replay.returncode or json.loads(replay.stdout).get("status") != "verified":
-            raise ValueError("shared retained item/eligibility validation refused")
-        debt = validate_disposition(root, source, report, terminal["decision"],
-                                    history_digest=terminal["source_history_digest"])
-        saved_report = _pointer(root, workflow, terminal["final_report"])
-        text = saved_report["text"].encode("utf-8")
-        projected = _report(text)
-        if (digest_bytes(text) != saved_report["source_sha256"]
-                or digest_bytes(evidence_bytes(root, saved_report["source_ref"])) != saved_report["source_sha256"]
-                or state.get("artifacts", {}).get("final_report") != saved_report["source_ref"]
-                or projected.get("debt") != debt or block["debt"] != debt
-                or projected.get("raw_verdict") != report["raw_verdict"]
-                or projected.get("open_obligations") != [i["id"] for i in report["items"]]):
-            raise ValueError("retained report/state debt differs")
-        return []
-    except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.TimeoutExpired) as exc:
-        return ["retained advisor completion invalid: " + str(exc)]
+    validate_disposition(root, state, observed["assessment"], projection["completion_decision"],
+                         history_digest=observed["source_history_digest"])

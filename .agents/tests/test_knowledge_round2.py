@@ -1447,9 +1447,9 @@ class SessionlessResourceConflictTests(unittest.TestCase):
         self.assertTrue(result["unsettled"], result)
 
 class SessionlessCorruptionTests(unittest.TestCase):
-    """Phase 2 PRE (VP-013, REQ-008/REQ-004, AC30-31): inspect gathers corrupt refs by role, damaged control
-    fails dependent operations closed, damaged business payloads are quarantined by user decision and never
-    reused. Cancel still succeeds over damaged control and reports what it could not read or settle."""
+    """Damaged control fails dependent operations closed; a damaged or missing business payload can still be
+    invalidated at its head by user decision. Cancel succeeds over damaged control and reports what it could
+    not read or settle."""
 
     # Reuse the B03/B05 host helpers unchanged (plain functions bind as methods; static ones stay static).
     decision = SessionlessSuccessorTests.decision
@@ -1466,17 +1466,7 @@ class SessionlessCorruptionTests(unittest.TestCase):
     target = staticmethod(SessionlessSuccessorTests.target)
     non_delivery_payload = staticmethod(SessionlessSuccessorTests.non_delivery_payload)
 
-    # --- Pinned Phase 2 B surface (design 6.7, 7; plan CHG-010). Adjust names here only. ---
-    # inspect: corrupt_refs[]: {ref|pointer, role: control|business}; quarantined entries carry quarantine|quarantined.
-    # project_knowledge.quarantine[]: {pointer, recorded_sha256, observed_sha256 (null when missing), diagnostic,
-    #   user_decision_ref}.
-    CORRUPT_CONTROL = "corrupt_control"
-
     # ---- helpers ----
-
-    @staticmethod
-    def ref_of(value):
-        return value["ref"] if isinstance(value, dict) else value
 
     @staticmethod
     def listed(error):
@@ -1487,29 +1477,14 @@ class SessionlessCorruptionTests(unittest.TestCase):
         return digest_bytes((fx["root"] / fx["state_ref"]).read_bytes())
 
     def damage(self, fx, pointer):
-        """Append garbage to an intact pinned file; returns the observed SHA-256."""
+        """Append garbage to an intact pinned file; returns the damaged bytes."""
         path = fx["root"] / pointer["ref"]
         original = path.read_bytes()
         self.assertEqual(digest_bytes(original), pointer["sha256"],
                          f"precondition: {pointer['ref']} matches its pin before damage")
         damaged = original + b"\n#p2-damaged\n"
         path.write_bytes(damaged)
-        return digest_bytes(damaged)
-
-    def degraded_view(self, fx):
-        try:
-            return serve(fx["root"], "inspect", {"workflow_id": fx["workflow"]})["result"]
-        except Exception as error:  # noqa: BLE001 - any failure here is the missing degraded view
-            self.fail("Phase 2 behavior missing: inspect must return a degraded view with corrupt_refs[] "
-                      f"instead of stopping at the first damaged ref: {type(error).__name__}: {error}")
-
-    def corrupt_index(self, view):
-        entries = view.get("corrupt_refs")
-        self.assertIsInstance(entries, list, "Phase 2 behavior missing: inspect must report corrupt_refs[]")
-        index = {}
-        for entry in entries:
-            index[self.ref_of(entry.get("ref") or entry.get("pointer"))] = entry
-        return index
+        return damaged
 
     def chain(self, fx):
         refs, head = [], self.state(fx).get("operation_head")
@@ -1583,96 +1558,41 @@ class SessionlessCorruptionTests(unittest.TestCase):
             self.assertIsInstance(outcome.get(key), list, f"cancel result must always carry '{key}'")
         return outcome
 
-    # ---- VP-013: inspect gathers every damaged ref by role and control fails closed ----
+    # ---- VP-013: damaged control fails closed ----
 
-    def test_p2_v013_inspect_gathers_independent_corrupt_refs_by_role_and_dependent_operation_fails_closed(self):
+    def test_p2_v013_operation_depending_on_damaged_control_is_refused(self):
         fx = self.started_writer()
         root, workflow = fx["root"], fx["workflow"]
-        clean = self.view(fx)
-        self.assertFalse(clean.get("corrupt_refs"), "precondition: an intact workflow reports no corrupt refs")
         reason = serve(root, "put-evidence", {
             "workflow_id": workflow, "name_hint": "p2-corrupt-reason.md",
             "content_text": "Attempt is damaged; record non-delivery.\n"})["result"]
-        chain = self.chain(fx)
-        self.assertGreaterEqual(len(chain), 3, "precondition: the operation chain has older records")
-        observed = {
-            fx["claim_ptr"]["ref"]: ("control", self.damage(fx, fx["claim_ptr"])),
-            fx["boundary_ptr"]["ref"]: ("control", self.damage(fx, fx["boundary_ptr"])),
-            fx["marker_ptr"]["ref"]: ("control", self.damage(fx, fx["marker_ptr"])),
-            chain[len(chain) // 2]["ref"]: ("control", self.damage(fx, chain[len(chain) // 2])),
-            fx["checked"]["ref"]: ("business", self.damage(fx, fx["checked"])),
-        }
+        for name in ("claim_ptr", "boundary_ptr", "marker_ptr"):
+            self.damage(fx, fx[name])
+        self.refused(fx, "non-delivery-corrupt", "non-delivery",
+                     self.non_delivery_payload(fx["attempt_id"], reason), revision=self.revision(fx))
 
-        index = self.corrupt_index(self.degraded_view(fx))
-        for ref, (role, sha) in observed.items():
-            with self.subTest(ref=ref):
-                self.assertIn(ref, index, "every independently damaged ref is gathered, not only the first")
-                self.assertEqual(index[ref].get("role"), role)
+    # ---- VP-013: a damaged or missing business payload is withdrawn at its head ----
 
-        error = self.refused(fx, "non-delivery-corrupt", "non-delivery",
-                             self.non_delivery_payload(fx["attempt_id"], reason),
-                             revision=self.revision(fx))
-        self.assertIn(self.CORRUPT_CONTROL, self.listed(error),
-                      "an operation depending on a damaged control ref fails closed as corrupt_control")
-
-    # ---- VP-013: business quarantine (damaged and missing), never reused, next admission possible ----
-
-    def test_p2_v013_damaged_business_payload_is_quarantined_by_user_decision_and_never_reused(self):
-        fx = self.reached_pre()
-        checked = fx["checked"]
-        observed = self.damage(fx, checked)
-        damaged_bytes = (fx["root"] / checked["ref"]).read_bytes()
-        index = self.corrupt_index(self.degraded_view(fx))
-        self.assertIn(checked["ref"], index, "the sealed plan check is damaged business evidence")
-        self.assertEqual(index[checked["ref"]].get("role"), "business")
-
-        decision = self.decision(fx, "quarantine the damaged plan check and invalidate it")
-        payload = self.successor_payload("invalidate", self.target("evidence", checked),
-                                         "payload bytes no longer match the sealed pin", decision)
-        response = self.submit(fx, "quarantine", "successor", payload)
-        self.assertEqual(response["status"], "committed", response)
-        records = self.knowledge(fx).get("quarantine")
-        self.assertIsInstance(records, list, "Phase 2 behavior missing: knowledge.quarantine[] record")
-        entry = next((item for item in records if self.ref_of(item.get("pointer")) == checked["ref"]), None)
-        self.assertIsNotNone(entry, f"Phase 2 behavior missing: no quarantine record for {checked['ref']}")
-        self.assertEqual(entry.get("recorded_sha256"), checked["sha256"])
-        self.assertEqual(entry.get("observed_sha256"), observed)
-        self.assertEqual(entry.get("user_decision_ref"), decision)
-
-        self.assertEqual(self.replay(fx, "quarantine", "successor", payload), response,
-                         "replay verifies the quarantine record and provenance without re-reading the payload")
-        self.assertEqual((fx["root"] / checked["ref"]).read_bytes(), damaged_bytes,
-                         "quarantined bytes are neither repaired nor rewritten nor reused")
-        after = self.degraded_view(fx)
-        row = self.corrupt_index(after).get(checked["ref"])
-        self.assertTrue(row is None or row.get("quarantine") or row.get("quarantined"),
-                        "a quarantined ref no longer blocks")
-        self.assertFalse([item for item in after["blockers"] if "corrupt" in str(item)],
-                         "the next admission is possible after quarantine and invalidate")
-        self.assertTrue(after["allowed_actions"])
-
-    def test_p2_v013_missing_business_payload_is_quarantined_with_null_observed_and_a_diagnostic(self):
-        fx = self.reached_pre()
-        baseline = fx["baseline"]
-        path = fx["root"] / baseline["ref"]
-        self.assertEqual(digest_bytes(path.read_bytes()), baseline["sha256"],
-                         "precondition: the bind baseline is intact before removal")
-        path.unlink()
-        index = self.corrupt_index(self.degraded_view(fx))
-        self.assertIn(baseline["ref"], index, "a missing business ref is reported as corrupt")
-        self.assertEqual(index[baseline["ref"]].get("role"), "business")
-
-        decision = self.decision(fx, "quarantine the missing bind baseline and invalidate it")
-        response = self.submit(fx, "quarantine-missing", "successor", self.successor_payload(
-            "invalidate", self.target("evidence", baseline), "baseline file is gone", decision))
-        self.assertEqual(response["status"], "committed", response)
-        entry = next((item for item in self.knowledge(fx).get("quarantine") or []
-                      if self.ref_of(item.get("pointer")) == baseline["ref"]), None)
-        self.assertIsNotNone(entry, "Phase 2 behavior missing: no quarantine record for the missing ref")
-        self.assertEqual(entry.get("recorded_sha256"), baseline["sha256"])
-        self.assertIsNone(entry.get("observed_sha256"), "a missing ref records a null observed SHA")
-        self.assertTrue(entry.get("diagnostic"), "a missing ref records a diagnostic")
-        self.assertEqual(entry.get("user_decision_ref"), decision)
+    def test_p2_v013_damaged_or_missing_business_payload_is_invalidated_by_head(self):
+        for label, name in (("damaged plan check", "checked"), ("missing bind baseline", "baseline")):
+            with self.subTest(label):
+                fx = self.reached_pre()
+                target = fx[name]
+                path = fx["root"] / target["ref"]
+                if name == "checked":
+                    left = self.damage(fx, target)
+                else:
+                    path.unlink()
+                    left = None
+                decision = self.decision(fx, "invalidate the " + label)
+                payload = self.successor_payload("invalidate", self.target("evidence", target), label, decision)
+                response = self.submit(fx, "invalidate-broken", "successor", payload)
+                self.assertEqual(response["status"], "committed", response)
+                self.assertEqual(self.state(fx)["current_state"], response["result"]["rewind_to"])
+                self.assertEqual(self.replay(fx, "invalidate-broken", "successor", payload), response)
+                self.assertEqual(path.read_bytes() if path.exists() else None, left,
+                                 "the broken payload is neither repaired nor rewritten")
+                self.assertNotIn("quarantine", self.knowledge(fx))
 
     # ---- VP-013: cancel over a damaged operation chain reports it ----
 

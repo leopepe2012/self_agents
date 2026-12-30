@@ -328,11 +328,6 @@
               "properties": {"ref": {"type": "string"}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
               "additionalProperties": false
             },
-            "terminal_assessment": {
-              "type": "object", "required": ["ref", "sha256"],
-              "properties": {"ref": {"type": "string"}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
-              "additionalProperties": false
-            },
             "completion_decision": {
               "type": ["object", "null"],
               "properties": {"ref": {"type": "string"}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},

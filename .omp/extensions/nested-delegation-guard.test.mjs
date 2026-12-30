@@ -55,11 +55,10 @@ function startedImplementerFixture(t) {
   const approval = { status: "approved", knowledge_approval_ref: "ref-approval" };
   const plan = write(evidenceDir + "plan.json", {});
   const intent = write(evidenceDir + "intent.json", { approval_ref: "ref-approval" });
-  const provenance = write(evidenceDir + "provenance.json", { intent, plan_check: plan });
   const boundaryValue = { contract: "knowledge-core-boundary/v1", workflow_id: workflow,
     attempt_id: attemptId, dispatch_id: "d1", role: "implementer", state: "IMPLEMENTATION",
     allowed_paths: ["src/x.py"], intent_digest: intent.sha256, entry_sequence: 0,
-    approval_snapshot: approval, intent_provenance: provenance, baseline: write(evidenceDir + "baseline.json", {}) };
+    approval_snapshot: approval, baseline: write(evidenceDir + "baseline.json", {}) };
   const boundary = write(evidenceDir + "boundary.json", boundaryValue);
   const claim = write(evidenceDir + "claim.json", { workflow_id: workflow, boundary,
     dispatch_id: "d1", intent_digest: intent.sha256 });
@@ -77,7 +76,7 @@ function startedImplementerFixture(t) {
   write(`.agents/orchestration/runtime/${workflow}.json`, {
     workflow_id: workflow, status: "running", workflow_definition_version: 6,
     current_state: "IMPLEMENTATION", active_agent: "implementer", approval, history: [],
-    execution: { project_knowledge: { intent, plan_check: plan, intent_provenance: [provenance],
+    execution: { project_knowledge: { intent, plan_check: plan,
       outstanding_boundary: boundary, dispatch_claim: claim, attempts: { [attemptId]: attempt } } } });
   return { root: base, extra: { sessionManager: { getSessionFile: () => sessionFile } } };
 }

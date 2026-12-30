@@ -87,7 +87,7 @@ Creates an implementation-ready technical plan based on verified requirements an
 - Identify missing information and blocking questions instead of making unsupported assumptions.
 - Include a tester-consumable `verification_plan` with deterministic expected results and verification mapping for code-changing work.
 - Persist four separate Markdown artifacts by default: spec, implementation plan, tasks, and verification plan. The implementation plan excludes verification-plan content; explicit user no-write requests are the only handoff-only exception.
-- The orchestrator uses the approved artifacts to dispatch dependency-ready tasks and reconcile progress with runtime evidence; planner retains solution/specification ownership.
+- The orchestrator uses the approved artifacts to dispatch dependency-ready tasks and reconciles progress with runtime evidence outside those files; planner retains solution/specification ownership.
 - Present the plan for user review and approval.
 
 May create or update planning documents only in the workspace. Model: opus.
@@ -112,7 +112,7 @@ Workspace-write. Model: sonnet.
 Creates approved test-only artifacts, builds the spec-first baseline in `PRE_IMPLEMENT_TESTING`, executes the approved verification plan in the final `TESTING` gate, and returns evidence without modifying production code.
 
 - Add or update test source, test scripts, fixtures, mocks/stubs/fakes, snapshots/golden files, and test-only harness configuration within approved verification scope.
-- Run every selected final case fresh; run broader suites only when the plan selects them.
+- Report a pass only after every selected final case ran fresh. In a repair round run the failed cases first and stop if one still fails. Run broader suites only when the plan selects them.
 - Report result, probable cause on failure, commands, coverage, logs/exit codes, and detailed evidence.
 - Classify failures as `production_code`, `test_artifact`, `environment_or_tooling`, `verification_plan_gap`, or `unknown` for orchestrator routing.
 - Never modify production code or choose workflow transitions.

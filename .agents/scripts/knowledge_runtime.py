@@ -44,8 +44,6 @@ def knowledge_runtime_errors(root: Path, state: dict) -> list[str]:
             verify_default_policy(root,state)
             journal(root,state)  # A retained native journal cannot silently become core.
             if state.get("current_state") in TERMINAL:
-                from knowledge_recovery import historical
-                historical(root,state)
                 return []
             if not default_live_enabled():
                 return ["Default v6 execution is staged; activation requires later batches"]
@@ -71,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--phase", choices=("bootstrap", "scope-plan", "verify",
                                          "core-admission-refusal", "core-prepare", "core-arm", "core-resolve",
                                          "core-review-prepare", "core-review-arm", "core-review-resolve",
-                                         "core-complete", "core-history", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent"), required=True)
+                                         "core-complete", "core-request-build", "core-request-preflight", "activation-plan", "activation-intent"), required=True)
     parser.add_argument("--preflight-operation",choices=("transition-publish","ordinary-publish","activation-plan","activation-intent","core-prepare","core-review-prepare","finalize-return"))
     parser.add_argument("--implementation-plan")
     parser.add_argument("--planned-path", action="append", default=[])
@@ -183,13 +181,6 @@ def main(argv: list[str] | None = None) -> int:
             request = obj(strict_json(evidence_bytes(root, args.core_request), args.core_request,
                                       "runtime_knowledge_invalid"), "Activation request")
             output.update((plan_check if args.phase == "activation-plan" else bind_checked)(root, state, request))
-        elif args.phase == "core-history":
-            from knowledge_recovery import historical
-            if args.core_request:
-                refuse("Historical audit has no caller-selected evidence")
-            if args.state != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":
-                refuse("Historical audit requires canonical state reference")
-            output.update(historical(root, state))
         elif args.phase.startswith("core-"):
             from knowledge_core import prepare, arm, resolve, complete
             if args.state != f".agents/orchestration/runtime/{state.get('workflow_id')}.json":

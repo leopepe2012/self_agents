@@ -28,7 +28,7 @@ RUNTIME defines `work_id`, `occurrence_id` and when `generation` increases under
 
 ### Effective work
 
-Arm, claim, implementation carry and historical replay read one view of the current accepted heads. A fresh head refuses another attempt with `retry_predecessor_invalid`, also after BLOCKED or under a changed intent. A failed newer attempt shadows the older success; it never restores it.
+Arm, claim and implementation carry read one view of the current accepted heads. A fresh head refuses another attempt with `retry_predecessor_invalid`, also after BLOCKED or under a changed intent. A failed newer attempt shadows the older success; it never restores it.
 
 A verified route withdraws only heads older than the result it cites:
 
@@ -43,7 +43,7 @@ A verified route withdraws only heads older than the result it cites:
 
 - An advisor-only findings route counts only with its pinned checkpoint. A new execution plan or approval alone opens nothing, and no route reopens PREPARE_CODEBASE. A replaced dependency receipt makes the dependent unit stale. Successor invalidation, stale cutoffs and rewind withdraw heads per [correction](#stale-cutoff-and-rewind).
 - A retry across intents needs every step between them: the committed `bind`, then its own `plan_revision_ready` or `approved` transition, in order and all published before the arm. A missing, undated, reordered or later publication at any step refuses. Same-intent retries need none of this.
-- Replay judges each attempt at its arm publication. It uses only preceding results, routes and corrections, never later evidence or today's files. A route without its own transition publication and provenance proves nothing, so history from before the log keeps its original restrictions.
+- A route counts only through the resolution that its history entry cites and through its own transition publication. An undated route opens nothing, so history from before the log keeps its original restrictions.
 
 ### Direct failure scope
 
@@ -84,31 +84,33 @@ A replaced claimed attempt still consumes its attempt. Only a genuine `not_start
 
 A terminal attempt with a valid return and a reconciled snapshot is an ordinary delivery and goes through RUNTIME [finalization](./RUNTIME_CONTRACT.md#core-return-finalization).
 
-An unclaimed boundary is not an attempt. Prepare fresh baseline/preflight or readiness evidence for the same slot, phase, role, intent, unit, scope and tester cycle, then repeat `arm` or `review-arm`. One CAS replaces the boundary without creating or charging an attempt. Different work, stale revision or an already claimed boundary refuses without replacing the old boundary. For remediation, reusing the unclaimed arm's user decision requires exactly the same `debt_refs` and consent; changing either requires a new user decision.
+An unclaimed boundary is not an attempt. Prepare fresh baseline/preflight or readiness evidence for the same slot, phase, role, intent, unit, scope and tester cycle, then repeat `arm` or `review-arm`. One CAS replaces the boundary without creating or charging an attempt. Different work, stale revision or an already claimed boundary refuses without replacing the old boundary. A debt remediation repeats exactly its `debt_refs`.
 
 After `not_started` or `not_delivered`, a legal BLOCKED transition may cite the latest exact resolution through the decision's `recovery_resolution`, with its original resume target and evidence. This remains available for review; it invents no return or new resume edge.
 
 ### Integration debt and remediation
 
-- Open integration debt comes from a real integrated failure or withdrawal of an accepted delivery. Missing or bad returns closed as `not_delivered` are neither failure, debt nor pending work. Their retained Git receipts need no delivery settlement and never prove success.
+- Open integration debt comes from a real integrated failure or withdrawal of a settling delivery. Missing or bad returns closed as `not_delivered` are neither failure, debt nor pending work. Their retained Git receipts need no delivery settlement and never prove success.
 - Every effective debt receipt (not `reverted` or `kept_as_is`) needs exactly one settlement:
-  - `delivered`: that attempt's delivery is accepted and effective;
-  - `remediated`: an accepted remediation bound by `debt_ref`;
+  - `delivered`: that attempt's own settling delivery;
+  - `remediated`: the settling delivery of a remediation bound by `debt_refs`;
   - `reverted` or `kept_as_is`; or
-  - `empty`: a replay-verifiable equal snapshot and equal before/after tree OIDs.
-- Invalidating a settling delivery reopens the debt. An active integrated snapshot that still awaits finalization is waiting debt under RUNTIME, not open debt. Replacement or non-delivery ends that wait without creating debt.
+  - `empty`: the receipt shows equal before/after tree OIDs.
+- A settling delivery is an accepted one, or a completed TESTING return whose sealed `failed` report has only `production_code` failures and the event `production_failure`, [stopped early](./TESTING_CONTRACT.md#failure-isolation-and-repair-rounds) or not. The latter settles only the tester's Git part: the result stays `failed` and gives no pass, effective head or right to review. A mixed or test failure, a blocked or missing return, and an unsuccessful PRE return settle nothing.
+- Withdrawing a settling delivery, or evidence that such a failed return pins, reopens every debt it settled. Withdrawing evidence never reopens debt that an accepted delivery settled; only withdrawing that delivery itself or a receipt it settled does. A reverted receipt stays `reverted`; the others reopen. An active integrated snapshot that still awaits finalization is waiting debt under RUNTIME, not open debt. Replacement or non-delivery ends that wait without creating debt.
 - Open debt (`integrated_debt`) blocks forward transition, completion, admission of later work and ordinary admission of the same `work_id`.
 - Debts of one `work_id` form a lineage. Debts of another lineage are never bypassed.
 - Remediation is a special occurrence of the same `work_id`. It keeps spent attempts, the role and the path kind. The role follows the receipt: PRE ⇒ tester, implementation ⇒ implementer; a mixed receipt is invalid.
 - Its authority scope is the union of the checked paths of its `debt_ref` receipts in one lineage, not the full unit scope.
-- It dispatches only in the original work's phase (rewind first). It needs a user decision, and a fresh approval when the original is stale. It keeps lifecycle, PRE, TESTING and review.
-- Only one remediation may be open per lineage. A failed remediation leaves the debt open, and the next needs another user decision. A real integrated remediation failure joins the same lineage. Missing delivery adds no debt and does not settle existing debt.
-- For an initial remediation run `core-prepare` with `{dispatch,allowed_paths,debt_refs}`. Then submit `arm` directly with the same `debt_refs` and fresh consent for that work, even when `inspect` offers no arm action for unbound debt. Other debt still blocks admission.
-- A held-claim replacement inherits the binding: prepare and `claim` need no `debt_refs` or consent. An unclaimed re-arm may reuse consent only for the identical debt set.
+- **The orchestrator decides it** while the approval is live. Record the reason and the receipts with the operation, outside the plan package, and list each repair in the final report. A stale approval, changed approved content, `successor` and `cancel` still need the user.
+- It dispatches only in the original work's phase and keeps lifecycle, PRE, TESTING and review. Reconcile pending Git first, then repair before any other move. Do not enter `BLOCKED` with debt: that phase cannot be armed there. If the workflow has already left that phase, or the debt belongs to other work, ask the user.
+- Only one remediation may be open per lineage. A real integrated remediation failure joins the same lineage, and the next remediation binds every open receipt. Missing delivery adds no debt and does not settle existing debt.
+- For an initial remediation run `core-prepare` with `{dispatch,allowed_paths,debt_refs}`. Then submit `arm` directly with the same `debt_refs`, even when `inspect` offers no arm action for unbound debt. Both refuse a `consent` field. Other debt still blocks admission.
+- A held-claim replacement inherits the binding: prepare and `claim` need no `debt_refs`.
 
 ### Effective projection
 
-Physical history is immutable. Replay verifies each record's provenance at its original time, except quarantined payloads. The projection folds that history in CAS order. Each publication has a per-workflow monotonic `publication_seq`, and the facts written by one CAS form one atomic group, ordered by request position.
+Physical history is immutable. The projection folds it in CAS order from the facts recorded then; it [proves no closed work again](./RUNTIME_CONTRACT.md#evidence-is-judged-once). Each publication has a per-workflow monotonic `publication_seq`, and the facts written by one CAS form one atomic group, ordered by request position.
 
 It yields effective heads, occurrences, consumed attempts, debt, the stale set and the permitted maintenance. Managed admission, transition, PRE aggregation, completion and `inspect` read it. Evidence sealed outside a publication binds to the first publication that recognizes it. Each later reference is a use.
 
@@ -119,12 +121,12 @@ A successor is a user-decided, append-only correction. Delivery after a successo
 ### Head invalidation
 
 - The target is an effective head in the same workflow: an accepted occurrence delivery, sealed evidence or an integration receipt. CAS covers revision and head. Forks, cycles, stale targets and other workflows refuse.
-- Lifecycle, claim, consent and operation-receipt evidence cannot be invalidated. Approval is never a direct target; it becomes stale when its basis does.
+- Lifecycle, claim and operation-receipt evidence cannot be invalidated. Approval is never a direct target; it becomes stale when its basis does.
 - Record: `kind ∈ {invalidate, revert, accept-as-is}`, `target`, `reason`, `user_decision_ref`, `operation_id`, `publication_seq`, `stale[]`, `rewind_to?`, `git?`.
 
 ### Receipt and delivery linkage
 
-- An accepted delivery with an integration receipt is linked both ways: `delivery.receipt_ref` ↔ `receipt.delivery_ref`. Invalidating the delivery opens debt for the receipt.
+- A [settling delivery](#integration-debt-and-remediation) with an integration receipt is linked both ways: `delivery.receipt_ref` ↔ `receipt.delivery_ref`. Invalidating the delivery opens debt for the receipt.
 - `revert` invalidates the linked delivery in the same CAS, with the same cutoff and rewind.
 - `accept-as-is` invalidates no delivery. It settles debt only when no accepted delivery is linked to the receipt.
 - A Git disposition makes stale only results that depend on that receipt or delivery.
@@ -146,12 +148,10 @@ Conflict or drift before the Git CAS refuses without effect. The user then appro
 - Withdrawal covers unsuccessful returns too: a withdrawn failure or finding authorizes no transition. A fresh attempt in that phase follows under the normal retry rules, and its result can exit.
 - Publication order alone withdraws nothing. Independent deliveries stay fresh, whichever came first, and refuse a retry with unchanged spend. A dependent of withdrawn work cannot satisfy an exit until it is delivered on the replacement.
 
-**The correction-log check**
+**Trust in the log**
 
-- Before live authorization and in replay, the publication groups that carry a correction or settlement must equal those in the postimage of the newest operation that is not marked `log_unpinned`. Each `invalidate` or `revert` is recomputed from the publications before it. A missing, altered or added group refuses.
-- `cancel` bypasses this check and preserves the old groups without validating or repairing them. Its new operation records only the user decision, observations and cancellation result.
-- The host trusts the runtime state file and operation chain that it writes. The guard, not this check, keeps agents from editing them. The check catches accidental or partial damage. It is no defence against deliberate edits.
-- Other publication groups are not compared, although they help decide what a correction withdraws. A cancellation does not certify the preceding log.
+- The fold refuses a malformed or incomplete publication sequence. It does not compare the log with earlier operations or recompute a recorded correction. The host trusts the state file that it writes; the guard keeps agents from editing it.
+- `cancel` needs no readable log. It preserves the old groups without repairing or certifying them and records only the user decision, observations and cancellation result.
 
 **Rewind**
 
@@ -161,7 +161,7 @@ Conflict or drift before the Git CAS refuses without effect. The user then appro
 - Rewind into IMPLEMENTATION: [survivors that may carry](./PLANNING_CONTRACT.md#successor-rewind-re-entry) keep their receipt and spend. The default work and units that cannot carry are delivered again.
 - Rewind to an earlier phase: nothing downstream is withdrawn yet. The next accepted exit replaces the basis and withdraws the results built on the old one, phase by phase. A new approval reopens PREPARE_CODEBASE and PRE, `codebase_prepared` reopens PRE, and `baseline_ready` reopens IMPLEMENTATION. The routes above then reopen testing and review. Without a published rewind before them these exits reopen nothing.
 - A plan with execution units cannot be approved again once the closed history holds an IMPLEMENTATION boundary, even one that never started. The plan check refuses with `execution_unit_revision_unsupported`, also when the new plan drops the units. After a rewind to plan approval use `cancel`. Before that boundary the [PRE reapproval](./PLANNING_CONTRACT.md#pre-execution-unit-reapproval) conditions apply. Post-unit remediation reapproval is no way out: it needs a REMEDIATION_APPROVAL entered by review `findings_found`, not by a rewind.
-- A rebind must name the original aggregate baseline unchanged, so a withdrawn baseline has no replacement. The host refuses to bind it again or to approve over it. Use `cancel`. Replay of retained history does not refuse it.
+- A rebind must name the original aggregate baseline unchanged, so a withdrawn baseline has no replacement. The host refuses to bind it again or to approve over it. Use `cancel`.
 
 ## Cancellation and maintenance
 
@@ -184,7 +184,7 @@ Observe armed boundaries as well as attempts, unmatched claims, parent/delegated
 
 One state CAS sets `CANCELLED`, terminal status, active agent, approval requirement, timestamp and final edge. Preserve prior attempts, claims, markers, workspace, returns, indexes, receipts and history as-is for inspection. Write the new operation's decision, observations and result using the existing operation/postimage format; keep `previous` as an opaque pointer without reading its old head or repairing a damaged publication log. Cancellation is not shared attempt retirement, cleanup, Git settlement, a new recovery anchor or certification of earlier history.
 
-After acknowledgment loss, `operation`, `inspect` and exact replay read the cancel operation's own facts. Exact replay returns the recorded result without a second CAS; known reuse of the ID with different content conflicts. Do not scan history for previously used consent. Verification checks the new cancel record, not the damaged earlier chain. Audit may report open attempts on `CANCELLED`; it does not relax `COMPLETED` or `DEFERRED` checks.
+After acknowledgment loss, `operation`, `inspect` and exact replay read the cancel operation's own facts. Exact replay returns the recorded result without a second CAS; known reuse of the ID with different content conflicts. Do not scan history for previously used consent. Verification checks the new cancel record, not the damaged earlier chain. Only `CANCELLED` may keep open work; `COMPLETED` and `DEFERRED` may not.
 
 Cancellation asserts no delivery or success, rolls back nothing, stops no writer and leaves no writer-path protection. A child may keep writing after cancellation. The user must inspect `git diff`, the reported workspaces and refs before restarting.
 
@@ -210,9 +210,13 @@ Receipt-specific `accept-as-is` remains a successor only for open receipt debt w
 
 ## Damaged data
 
-For non-cancel operations, classify a ref by its role, not file type. Damaged control (attempt, boundary, claim, operation chain or marker) refuses dependent actions; never integrate or revert by a caller-supplied OID. A damaged sealed return, report, manifest or evidence payload requires a quarantine record with pointer, recorded and observed SHA and user decision. Replay verifies that record and provenance, never reuses its payload.
+Nothing scans for damaged files or keeps a list of them. An action reads what it needs and refuses when that is missing or changed. Never infer success from a missing file.
 
-Host cancellation remains available if the state itself, workflow identity and user decision can be read and the state can be written. It reports independent faults rather than requiring a complete control chain, known paths, a recovery anchor or a repaired operation head. An unreadable or truncated state JSON is outside this guarantee. `inspect` may return a degraded view; such a view grants no authority for other writes.
+- **Control records** (attempt, boundary, claim, resolution, receipt, operation chain or marker): dependent actions refuse. Never integrate or revert by a caller-supplied OID.
+- **Sealed evidence** (for example a report, manifest, plan check or skip decision): the user may withdraw its head with [`invalidate`](#successor-correction), even if the file is damaged. The host finds the head in the publication log and needs a new user decision; it does not open the withdrawn file. The records that the log itself reads must be readable. `revert` and a live `accept-as-is` also need the full current context.
+- **Withdrawn does not mean resumable.** The rewind checks only schema and state model. The next operation needs its own sources: deliver the work again, or present the plan again while the originals it is compared with are readable. If the head cannot be identified, or the original plan or aggregate baseline is lost, only `cancel` is left. Inspect the unfinished work, then start again.
+
+Host cancellation remains available if the state itself, workflow identity and user decision can be read and the state can be written. It reports independent faults rather than requiring a complete control chain, known paths, a recovery anchor or a repaired operation head. An unreadable or truncated state JSON is outside this guarantee. `inspect` may return a [degraded view](./RUNTIME_CONTRACT.md#main-operations); such a view grants no authority for other writes.
 
 ## Multi-unit PRE
 
@@ -223,7 +227,7 @@ RUNTIME owns the declaration, dispatch, observation and aggregate rules for [ord
 - **Failed unit.** `test_artifact_failure` returns to that unit with the same `work_id` and occurrence.
 - **Skipped unit.** An optional unit may be `skipped` by a recorded orchestrator decision. That is an effective result, not a pass, and the unit is never redispatched.
   - Under an unchanged declaration the skip survives later stages and a rewind to PRE, read from the retained PRE exit. Withdrawing its decision ends it.
-  - The earlier exit still verifies, without opening the withdrawn decision, whose bytes may be damaged.
+  - Later reads never open a withdrawn decision, whose bytes may be damaged.
   - A skip pointer does not prove which unit it skipped.
 - **Narrowed scope.** Only a verified [remediation](#integration-debt-and-remediation) narrows a unit's write scope, to exactly its bound receipt paths.
 - **Changed declaration.** It needs an approved plan revision. Unchanged declarations keep their results across that revision.
@@ -263,9 +267,9 @@ This repair opens when main publishes a failed final receipt as [Knowledge compl
 - The missing documents are the document and index paths in the receipt. Name all of them and no other document. One attempt need not change them all.
 - **Code, plan without a trace:** any part of the approved production scope. **Plan with a [versioned trace](./RUNTIME_CONTRACT.md#versioned-planning-trace):** all code paths of its REMEDIATION implementer tasks or none. An IMPLEMENTATION task opens no code.
 - Tester-owned, reuse-only and handover paths stay closed, and the dispatch claims no unit. After a post-unit reapproval, code of the retained units stays closed too; only their missing documents may be written.
-- The host reads the status from the retained report, not from the live file or `testing.last_result`. Damaged report evidence refuses every repair dispatch, also one for documents only.
+- The host reads the status that the resolution recorded when the report was received, not a report file or `testing.last_result`.
 - `compile_failed` and a retry change nothing.
-- **Integration debt is the only narrower scope.** A consented [debt remediation](#integration-debt-and-remediation) writes exactly the paths of its bound receipts, and these must lie inside the scope above. A replacement claim keeps the binding.
+- **Integration debt is the only narrower scope.** A [debt remediation](#integration-debt-and-remediation) writes exactly the paths of its bound receipts, and these must lie inside the scope above. A replacement claim keeps the binding.
 
 **End.** The repair passes TESTING and a new review. The next review verdict, `review_accepted` or `findings_found`, ends it. A blocked review gives no verdict. If knowledge is still missing at the next completion, the new receipt replaces the old set.
 
@@ -290,7 +294,7 @@ For both routes first submit `ordinary-publish` with `execution.blocker` and its
 2. Put its exact pointer in the transition decision's `admission_refusal` and `evidence`.
 3. Under the OS state lock and CAS, publication recomputes state, history and its tail, intent, dispatch records, markers and the digest of the approved files. Records are classified by contract and exact pointers, not by filename alone. Any mismatch or uncertainty keeps the boundary. Inspect the exact attempt, replace the same work or close it without delivery; use user-consented cancellation when no continuation is legal. Publication-lock files, guard metadata and unpublished arm artifacts are not observation or refusal inputs.
 
-A ceiling warning is not an admission refusal or a BLOCKED reason. Historical validation checks immutable hashes, the exact history index and no dispatch reuse, without replaying current Git. Writers that do not cooperate stay outside the CAS guarantee.
+A ceiling warning is not an admission refusal or a BLOCKED reason. Writers that do not cooperate stay outside the CAS guarantee.
 
 ### Operational blocker
 
@@ -318,13 +322,13 @@ Core rechecks the settled frontier under the normal transition CAS and pins the 
 
 | Publication | Identity |
 |---|---|
-| Transition | Workflow ID, history sequence and prefix, ordinary decision and provenance |
+| Transition | Workflow ID, history sequence and prefix, and ordinary decision |
 | Core execution | Workflow, derived stage slot and intent, dispatch ID, boundary, claim and resolution pointers |
 | Result | Indexed candidate and delivery revision pointers |
 | Tester | Cycle token and stage or dispatch envelope |
 | Host | Original operation ID, request, attempt, native chain, snapshot and disposition |
 
-- **Without equivalence hold.** Never delete orphan evidence, repeat external work or repin immutable pointers. Accepted returns need original evidence, never automatic reindexing or redispatch. Inspect the original operation and resolution, or use historical audit.
+- **Without equivalence hold.** Never delete orphan evidence, repeat external work or repin immutable pointers. Accepted returns need original evidence, never automatic reindexing or redispatch. Inspect the original operation and resolution.
 
 ## Committed return lookup
 
@@ -376,13 +380,13 @@ The same PID and start means alive; a missing PID in a complete observation or a
 
 ### Historical disposition
 
-RUNTIME owns the ordinary [retained history verification](./RUNTIME_CONTRACT.md#retained-history-verification). It applies here too.
+Finished and old records are read-only. No command [certifies them again](./RUNTIME_CONTRACT.md#evidence-is-judged-once), and none is migrated.
 
-- Current history checks require the retained exact attempt, claim, lifecycle and provenance. Unsupported old formats require the old code separately; never infer a live owner or rewrite history.
-- **Records with retired knowledge scheduling.** Live operations refuse scopes and intents that carry its fields, even null ones, so such a workflow cannot continue: cancel it and start fresh. A finished record is not rewritten, but its deep audit may refuse, for example on a result that left knowledge unfinished under a schedule or on registry bytes that drifted within one dispatch.
+- Read an unsupported old format with the old code separately; never add a compatibility reader to the current runtime, infer a live owner or rewrite history.
+- **Records with retired knowledge scheduling.** Live operations refuse scopes and intents that carry its fields, even null ones, so such a workflow cannot continue: cancel it and start fresh. A finished record is not rewritten.
 - Historical v5 validation needs the pinned harness. Staged v6 fixtures from that harness are not production history.
-- **Old cancellation records.** Earlier cancellation formats are retained data, not a migration or recovery mechanism. Inventory reads only `current_state`. Deep inspection or audit may return partial information or refuse unsupported old history; that is not deletion authority. For a full historical read use the old code separately, never add a compatibility reader to current runtime.
-- Preserve uncertain or unrecoverable state, evidence and workspaces under quarantine. Isolate any separately approved successor from them. Never relabel the original as repaired, cancelled or complete. No legacy runtime is migrated.
+- **Old cancellation records.** Earlier cancellation formats are retained data, not a migration or recovery mechanism. Inventory reads only `current_state`. `inspect` may return partial information for them; that is not deletion authority.
+- Preserve uncertain or unrecoverable state, evidence and workspaces unchanged. Isolate any separately approved successor from them. Never relabel the original as repaired, cancelled or complete.
 
 ## Retained operations
 

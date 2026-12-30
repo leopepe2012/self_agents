@@ -143,13 +143,14 @@ class ActivationTests(unittest.TestCase):
             ("TESTING","testing_blocked",[
                 ({"production_code"},{"production_failure"}),
                 ({"test_artifact"},{"test_artifact_failure"}),
+                ({"verification_plan_gap"},{"testing_blocked"}),
                 ({"production_code","unknown"},{"testing_blocked"}),
                 ({"test_artifact","environment_or_tooling"},{"testing_blocked"}),
                 ({"production_code","test_artifact"},{"testing_blocked"}),
                 ({"verification_plan_gap","unknown"},{"testing_blocked"})]),
             ("PRE_IMPLEMENT_TESTING","pre_testing_blocked",[
                 ({"test_artifact"},{"test_artifact_failure"}),
-                ({"verification_plan_gap"},{"spec_or_scope_change_required"}),
+                ({"verification_plan_gap"},{"spec_or_scope_change_required","pre_testing_blocked"}),
                 ({"test_artifact","verification_plan_gap"},{"pre_testing_blocked"}),
                 ({"verification_plan_gap","unknown"},{"pre_testing_blocked"})])):
             for classes,expected in examples:
@@ -336,7 +337,6 @@ preparation_targets:
         with patch("knowledge_transition.requires_default", return_value=True), \
                 patch("knowledge_transition.worktree") as worktree, \
                 patch("knowledge_transition.transition_edge", return_value=({"PLANNING": {}}, "ordinary")), \
-                patch("knowledge_transition_history.validate_decision"), \
                 patch("knowledge_transition.default_live_enabled", return_value=True), \
                 patch("knowledge_transition.pointer", side_effect=fake_pointer):
             worktree.require_parent_idle.return_value = None
@@ -452,16 +452,15 @@ class KgfAmendmentAndRevisionTests(unittest.TestCase):
                 "verification_plan":{"cases":selected,"verification_mapping":obligations}})
         exact=projected("w06-exact-vp.json",cases,mapping)
         expected=({row["id"]:row for row in cases},mapping)
-        for historical in (False,True):
-            self.assertEqual(revision_projection(self.root,self.workflow,exact,raw,vp,historical=historical),expected)
-            for name,selected,obligations in (
-                    ("omitted",cases[1:],mapping),
-                    ("changed",[{**cases[0],"objective":"forged"},cases[1]],mapping),
-                    ("mapping",cases,[{**mapping[0],"expected_result":"forged"}])):
-                with self.subTest(historical=historical,name=name):
-                    pointer=projected("w06-"+name+".json",selected,obligations)
-                    with self.assertRaisesRegex(CheckError,"projection differs from authoritative versioned verification rows|mapping references missing VP"):
-                        revision_projection(self.root,self.workflow,pointer,raw,vp,historical=historical)
+        self.assertEqual(revision_projection(self.root,self.workflow,exact,raw,vp),expected)
+        for name,selected,obligations in (
+                ("omitted",cases[1:],mapping),
+                ("changed",[{**cases[0],"objective":"forged"},cases[1]],mapping),
+                ("mapping",cases,[{**mapping[0],"expected_result":"forged"}])):
+            with self.subTest(name=name):
+                pointer=projected("w06-"+name+".json",selected,obligations)
+                with self.assertRaisesRegex(CheckError,"projection differs from authoritative versioned verification rows|mapping references missing VP"):
+                    revision_projection(self.root,self.workflow,pointer,raw,vp)
 
     def test_kgf_verification_revision_diff_approval_and_protected_projection(self):
         """VP-011: exact VP revision approval binds presented bytes; protected cases refuse."""

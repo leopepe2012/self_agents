@@ -50,6 +50,8 @@ Expansion signals: shared/core utility behavior, public contracts or schema, sec
 
 `test_execution_plan.decisions` (shape in `TESTING_CONTRACT.md`) is canonical: `case_id`, `mode: execute`, `selection_source`, `assessment_ref`, `reason`. Active sources are `deterministic`, `risk_override` and `fallback_conservative`. Link resolver provenance only through `selection_source` and `assessment_ref`; never copy the final decision into a semantic assessment or treat provenance as execution authority.
 
+The offline analyzer `python .agents/scripts/test_scope_shadow.py` is advisory and selects nothing. It reads only the exact ref and digest a delivered cycle recorded: a missing or since overwritten source makes that cycle `not_evaluable`, never a pass, and no comparison bridges the gap.
+
 `python .agents/scripts/build_test_execution_plan.py`, fed from the approved verification plan, may draft `always` cases, `impact_paths` glob matches and evaluated triggers. It lists every other case in `unresolved_cases` and never excludes one. The draft is not dispatchable until the orchestrator resolves it here. It cannot authorize risk expansion or semantic narrowing, or reconstruct a mutation receipt.
 
 ## 4. PRE and first final cycle
@@ -61,7 +63,7 @@ Expansion signals: shared/core utility behavior, public contracts or schema, sec
 ## 5. Remediation cycles
 
 - Always rebuild impact assessment from the current remediation delta, not the original frontier or Jev assessment.
-- Rerun the check that exposed the repaired defect.
+- The selected set includes the check that exposed the repaired defect. A repair round runs the failed cases first, stops if one still fails, and otherwise runs each other selected case once on the final code; the order never changes the selection ([failure isolation and repair rounds](./TESTING_CONTRACT.md#failure-isolation-and-repair-rounds)).
 - Broaden scope when review/test evidence shows a wider blast radius, within the approval rule above.
 
 ## 6. Tester boundary

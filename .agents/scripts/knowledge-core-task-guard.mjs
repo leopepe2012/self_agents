@@ -69,9 +69,7 @@ function active(root,id,attemptId) {
   const correction=Boolean(boundary.parent_boundary);
   const parent=correction ? evidence(root,id,boundary.parent_boundary) : boundary;
   const claim=evidence(root,id,a.claim);
-  const intent=evidence(root,id,k.intent), provenance=evidence(root,id,parent.intent_provenance);
-  if(!equal(parent.intent_provenance,k.intent_provenance?.at(-1)) || intent.approval_ref!==a.approval_ref ||
-     !equal(provenance.intent,k.intent) || !equal(provenance.plan_check,k.plan_check)) throw Error('approval provenance changed');
+  if(evidence(root,id,k.intent).approval_ref!==a.approval_ref) throw Error('intent approval changed');
   if(state.status!=='running' || state.workflow_definition_version!==6 || a.status!=='open' ||
      a.workflow_id!==id || a.attempt_id!==attemptId || boundary.attempt_id!==attemptId || boundary.workflow_id!==id ||
      a.role!==boundary.role || a.role!==state.active_agent || phases[a.phase]!==a.role ||
@@ -216,7 +214,7 @@ export async function releaseCoreWriter(cwd,event) {
 
 const hostTools=new Set(['create_workflow','put_evidence','inspect','submit','operation','tester_stage',
   'native_event','delegated_writer','knowledge_dispatch_arm']);
-const mutationModule=/\b(?:knowledge_(?:operations|runtime|activation|bootstrap|transition|core|worktree|snapshot|recovery|return_correction|return_rejection|artifact_history)|tester_stage|runtime_state_publication)\b/i;
+const mutationModule=/\b(?:knowledge_(?:operations|runtime|activation|bootstrap|delivery_revision|transition|core|worktree|snapshot|recovery|return_correction|return_rejection)|tester_stage|runtime_state_publication)\b/i;
 const MCP_READ_VERBS=new Set(['callers','callees','check','compare','explore','fetch','files','find','get','impact','inspect',
   'list','lookup','node','query','read','retrieve','search','status','view']);
 const MCP_MUTATION_VERBS=new Set(['accept','add','apply','approve','archive','assign','cancel','close','commit','create',
@@ -405,7 +403,7 @@ const RUNTIME_PHASES={
     '--verification-revision':'evidence'},
   'activation-plan':{'--core-request!':'evidence'}, 'activation-intent':{'--core-request!':'evidence'},
   'core-prepare':{'--core-request!':'evidence'}, 'core-review-prepare':{'--core-request!':'evidence'},
-  'core-complete':{}, 'core-history':{},
+  'core-complete':{},
   'core-request-build':{'--core-request!':'evidence','--preflight-operation!':PREVIEWS,'--expected-state-sha256':'sha'},
   'core-request-preflight':{'--core-request!':'evidence','--preflight-operation!':PREVIEWS,'--expected-state-sha256':'sha'},
 };

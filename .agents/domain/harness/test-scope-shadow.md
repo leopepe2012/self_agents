@@ -14,15 +14,16 @@ report or decide anything for a workflow.
 
 - Shadow only. No workflow script, extension, contract step or operational CI step may call it. It writes
   nothing, runs no test and has no switch: not running it is "off".
-- Read only digest-verified retained evidence. Never fall back to a live slot such as `test-report.json`, which
-  the next cycle overwrites.
+- Read each source only at the ref and digest that the cycle's receipt pinned. Core keeps no copy, and the next cycle
+  overwrites slots such as `test-report.json`. A source that is missing or has other bytes makes the cycle
+  `not_evaluable`. Never read newer bytes in its place, and never compare across that gap.
 - `would_reuse` needs proof: an executed pass in the previous delivered cycle, the same check and the same inputs.
   A proven change or an earlier nonpass gives `would_run`, even when other facts are missing. Everything else is
   `unknown`.
 - Same inputs means that both cycles declare the same `impact_paths` and `expected_result`, and that the matching
   files and the test files are unchanged. A missing declaration is doubt; a different one is a proven change.
 - Every command of the case must prove its test files, in both cycles. Two forms do:
-  - a `python .agents/scripts/run_scoped_tests.py` call whose retained plan and runner evidence agree on what was
+  - a `python .agents/scripts/run_scoped_tests.py` call whose pinned plan and runner evidence agree on what was
     tested. The runner, `--plan` and `--output` paths, resolved against the recorded `cwd`, must be exactly the
     runner and those two documents below the `workspace_root` that both record. A path with `..`, a character that
     a shell acts on (operators, expansions, backslashes, single quotes), a partly quoted word or a `cwd` outside
@@ -59,11 +60,13 @@ To roll back, stop running it.
 `RULE_VERSION` stayed 1 when the proof rules were tightened, because no version 1 output had informed a decision.
 That exception is over: every later correction raises it.
 
-Full lifecycle replay is not used. It is expensive, and one defect would discard valid neighboring cycles. The
-analyzer therefore checks recorded acceptance and links, not independent approval or chronology.
+The analyzer checks recorded acceptance and links, not independent approval or chronology. A full lifecycle check
+would be expensive, and one defect would discard valid neighboring cycles.
 
 ## Known pitfalls
 
+- **Few cycles are evaluable.** A new cycle overwrites the report of the previous one, so normally only the last
+  cycle of a workflow still has its source. The statistics then lack most reruns and comparisons.
 - **A low saving is not evidence against narrow reruns.** Every scoped run is normally followed by
   `validate_test_scope_selector.py --execution-plan <path> --evidence <path>` for the same cases. Only
   `run_scoped_tests.py` is compared by content; every other command is compared by exact text and `cwd`. Those
@@ -93,7 +96,7 @@ analyzer therefore checks recorded acceptance and links, not independent approva
 - `.agents/scripts/test_scope_shadow.py`: `read_workflow` (delivery order and links), `read_cycle` (evidence
   checks), `classify` (whole-file runs), `identities`, `scoped_passed`, `inputs_changed` and `decide`
   (predictions), `measure` and `score` (results).
-- `.agents/tests/test_test_scope_shadow.py`: retained-evidence fixtures and expected decisions.
+- `.agents/tests/test_test_scope_shadow.py`: evidence fixtures and expected decisions.
 
 ## Not yet surveyed
 
@@ -104,3 +107,4 @@ and runners other than Python `unittest` for whole-file detection.
 
 - [Added the read-only shadow analyzer](../../plans/2026-12-25-test-scope-shadow/).
 - [Required stronger proof before reuse](../../plans/2026-12-25-test-scope-shadow-fixes/).
+- [Sources read at their pinned digest, overwritten ones not evaluable](../../plans/2026-12-26-guard-simplification-s6/).

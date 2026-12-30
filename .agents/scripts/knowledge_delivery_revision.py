@@ -1,14 +1,12 @@
 """Profile-independent artifact snapshot identity shared by the v6 readers.
 
 The retired S tester delivery revisions (seal, redeliver and sealed correction)
-have no reader; only the content-addressed snapshot reference and the evidence
-pointer walk remain.
+have no reader; only the content-addressed snapshot store remains.
 """
-from check_knowledge_targets import CheckError
+import os
 
-
-def reject(message):
-    raise CheckError("tester_delivery_revision_invalid",message)
+from check_knowledge_targets import digest_bytes, evidence_bytes, ignored_runtime_ref
+from knowledge_bootstrap import _temporary, _sync_dir
 
 
 def snapshot_ref(workflow,digest):
@@ -16,14 +14,19 @@ def snapshot_ref(workflow,digest):
             "sha256":digest}
 
 
-def flatten(value):
-    if isinstance(value,dict) and set(value)=={"ref","sha256"}:
-        yield value
-    elif isinstance(value,dict):
-        for item in value.values():
-            yield from flatten(item)
-    elif isinstance(value,list):
-        for item in value:
-            yield from flatten(item)
-    else:
-        reject("Invalid delivery dependency shape")
+def retain_bytes(root,workflow,raw):
+    """Same content-addressed no-clobber store used at seal and resolution."""
+    saved=snapshot_ref(workflow,digest_bytes(raw))
+    ignored_runtime_ref(root,workflow,saved["ref"])
+    target=root/saved["ref"]
+    temp=_temporary(target.parent,raw)
+    try:
+        try:
+            os.link(temp,target)
+        except FileExistsError:
+            pass
+        evidence_bytes(root,saved["ref"],saved["sha256"])
+        _sync_dir(target.parent)
+    finally:
+        temp.unlink(missing_ok=True)
+    return saved

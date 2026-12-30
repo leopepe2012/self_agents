@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -9,7 +10,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "prune_runtime_artifacts.py"
 RUNTIME_REL = Path(".agents") / "orchestration" / "runtime"
@@ -116,6 +119,26 @@ class PruneRuntimeArtifactsTest(unittest.TestCase):
         result = run_prune(self.root, "wf-1", "--apply")
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertTrue(candidate.exists())
+
+    def test_v6_cancelled_label_without_a_committed_cancel_deletes_nothing(self) -> None:
+        sys.path.insert(0, str(SCRIPT.parent))
+        self.addCleanup(sys.path.remove, str(SCRIPT.parent))
+        import knowledge_runtime
+        import prune_runtime_artifacts as prune
+
+        runtime = build_workspace(self.root, current_state="CANCELLED")
+        state_path = runtime / "wf-1.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state.update(workflow_definition_version=6, workflow_name="wf_quick_update", status="cancelled",
+                     execution={"project_knowledge": {"dispatch_claim": {"ref": "held"}}})
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        candidate = runtime / "wf-1-evidence" / "cycle1-selector.log"
+        # Enrollment checks are not under test here: only the terminal label is forged over open work.
+        with patch.object(knowledge_runtime, "knowledge_runtime_errors", return_value=[]), \
+                redirect_stderr(io.StringIO()) as stderr:
+            code = prune.main(["--root", str(self.root), "--workflow-id", "wf-1", "--apply"])
+        self.assertEqual(code, 2, stderr.getvalue())
+        self.assertIn("host cancellation entry is missing", stderr.getvalue())
         self.assertTrue(candidate.exists())
 
     def test_candidate_prune_imports_leave_no_script_bytecode(self) -> None:

@@ -11,7 +11,6 @@ sys.path.insert(0, str(SCRIPTS))
 from check_knowledge_targets import digest_bytes
 from knowledge_bootstrap import canonical_bytes
 from knowledge_lifecycle import lifecycle_ref
-from knowledge_provenance import store
 
 WORKFLOW = "w1"
 PREFIX = ".agents/orchestration/runtime/w1-evidence/"
@@ -48,7 +47,7 @@ class NativeEvidenceFixture(unittest.TestCase):
         return {"ref": ref, "sha256": digest_bytes(raw)}
 
     def store(self, kind, value):
-        return store(self.root, WORKFLOW, kind, value)
+        return self.save(f"{PREFIX}core-{kind}-{digest_bytes(canonical_bytes(value))}.json", value)
 
     def state(self):
         return json.loads((self.root / STATE_REF).read_bytes())

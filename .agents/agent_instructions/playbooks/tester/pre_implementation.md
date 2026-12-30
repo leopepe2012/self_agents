@@ -27,6 +27,8 @@ Classify every manifest entry with exactly one observation:
 - `not_executed`: a narrow readiness exception with a stated reason; `not_executed` creates no pass evidence;
 - `blocked`: wrong artifact, missing spec, compile/import failure unrelated to the planned contract, or unavailable environment/tooling.
 
+Before you return a blocker, run the failing check alone and name the faulty `file:line` for a test error; without proof classify it `unknown`. For a `verification_plan_gap` propose `pre_testing_blocked` when only the execution plan lacks a command or case, and `spec_or_scope_change_required` when the approved package must change.
+
 Generic build failure, arbitrary import error, missing tool/service/credential, and harness failure are not red. `planned_missing_contract` is a readiness classification, not a compile pass. PRE observations are not final evidence: they raise no final coverage counter and cannot satisfy `tests_passed`.
 
 Return `base_spec_test_manifest` (JSON; contract in `.agents/orchestration/contracts/TESTING_CONTRACT.md`) and the canonical Markdown `pre_test_report` (fenced YAML). Use `.agents/orchestration/models/pre-test-report.sample.yaml` as an **illustrative shape**, not a substitute for the required contract. Include `context_preflight`, refs, current `cycle_token`, each observation, changes, and blockers.
