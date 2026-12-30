@@ -1791,6 +1791,7 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertEqual(entry["settlement"]["kind"], "delivered")
         self.assertEqual(entry["settlement"]["receipt_ref"], receipt["receipt_id"])
         self.assertEqual(self.debt_blockers(view), [], "an effective delivered settlement leaves no debt")
+        self.assertNotIn("remediation_hint", view, "a settled receipt needs no remediation advice")
         head = ctx["git"](root, "rev-parse", "HEAD")
         response = self.submit(ctx, "invalidate-delivery", "successor", self.successor_payload(
             "invalidate", receipt["receipt_id"], "accepted delivery withdrawn",
@@ -1802,6 +1803,8 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertEqual(entry["receipt"], receipt)
         for blocked in ("transition-publish", "arm", "complete"):
             self.assertNotIn(blocked, view["allowed_actions"], f"reopened debt must block {blocked}")
+        self.assertEqual(view.get("remediation_hint"),
+                         {"action": "arm", "debt_refs": [receipt["receipt_id"]]})
         self.assertEqual(ctx["git"](root, "rev-parse", "HEAD"), head, "invalidate runs no Git")
         self.assertEqual((root / ctx["changed_path"]).read_bytes(), b"p2 integrated pre tester bytes\n")
         marker = self.decision(ctx, "forward-progress probe")
@@ -1883,6 +1886,7 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         view = self.view(ctx)[0]
         self.assertEqual(len(view["outstanding_attempt_ids"]), 1)
         self.assertEqual(len(self.debt_blockers(view)), 1, "admission alone settles nothing")
+        self.assertNotIn("remediation_hint", view, "an armed, unclaimed remediation needs no advice")
         rearm = self.arm_request(ctx, paths, debt_refs=refs)
         self.assertEqual(self.submit(ctx, "remediation-rearm", "arm", rearm)["status"], "committed")
         self.assertEqual(self.knowledge(ctx)["outstanding_boundary"], rearm["boundary"])
@@ -1893,6 +1897,7 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertEqual(self.view(ctx)[0]["outstanding_attempt_ids"], [rearmed["attempt_id"]])
         concurrent = self.arm_request(ctx, paths, debt_refs=refs)
         self.claim_armed(ctx)
+        self.assertNotIn("remediation_hint", self.view(ctx)[0], "a claimed remediation needs no advice")
         self.assertEqual(self.refused(ctx, "second-open-remediation", "arm", concurrent).code, "slot_busy")
 
     def test_p2_v007_second_failed_remediation_accumulates_debt_and_binds_every_receipt(self):
@@ -1909,6 +1914,9 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertEqual(self.receipt(ctx)["receipt_id"], first["receipt_id"], "first receipt stays open")
         self.assertNotIn("arm", view["allowed_actions"])
         refs = [first["receipt_id"], second["receipt_id"]]
+        ordered = [item["receipt_ref"] for item in view["debt"]]
+        self.assertCountEqual(ordered, refs)
+        self.assertEqual(view.get("remediation_hint"), {"action": "arm", "debt_refs": ordered})
         for index, ref in enumerate(refs):
             self.refused(second_ctx, f"partial-debt-{index}", "arm",
                          self.arm_request(second_ctx, paths, debt_refs=[ref]))
