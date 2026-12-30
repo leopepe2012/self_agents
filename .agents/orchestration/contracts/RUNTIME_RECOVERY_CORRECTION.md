@@ -105,7 +105,7 @@ After `not_started` or `not_delivered`, a legal BLOCKED transition may cite the 
 - **The orchestrator decides it** while the approval is live. Record the reason and the receipts with the operation, outside the plan package, and list each repair in the final report. A stale approval, changed approved content, `successor` and `cancel` still need the user.
 - It dispatches only in the original work's phase and keeps lifecycle, PRE, TESTING and review. Reconcile pending Git first, then repair before any other move. Do not enter `BLOCKED` with debt: that phase cannot be armed there. If the workflow has already left that phase, or the debt belongs to other work, ask the user.
 - Only one remediation may be open per lineage. A real integrated remediation failure joins the same lineage, and the next remediation binds every open receipt. Missing delivery adds no debt and does not settle existing debt.
-- For an initial remediation run `core-prepare` with `{dispatch,allowed_paths,debt_refs}`. Then submit `arm` directly with the same `debt_refs`, even when `inspect` offers no arm action for unbound debt. Both refuse a `consent` field. Other debt still blocks admission.
+- For an initial remediation run `core-prepare` with `{dispatch,allowed_paths,debt_refs}`. Then submit `arm` directly with the same `debt_refs`, even when `inspect` offers no arm action for unbound debt. When one arm can bind all open debt, `inspect` lists those `debt_refs` in `remediation_hint` as advice, not approval. Both `core-prepare` and `arm` refuse a `consent` field. Other debt still blocks admission.
 - A held-claim replacement inherits the binding: prepare and `claim` need no `debt_refs`.
 
 ### Effective projection

@@ -602,7 +602,8 @@ def _inspect_view(root, workflow_id, state, revision):
                 unclaimed.append(armed)
         blockers = []
         # The same rule over the same records and the same fold as the publisher guard.
-        debt = projection.open_debt((a for a, _, _ in rows), outcomes, _effective(root, workflow_id, k))
+        view = core.publication_view(root, state)
+        debt = projection.open_debt((a for a, _, _ in rows), outcomes, None if view is None else set(view["settled"]))
         blockers.extend("integrated_debt:" + item["attempt_id"] for item in debt)
         actions = set(ACTIONS)
         if state["current_state"] in TERMINAL:
@@ -652,18 +653,24 @@ def _inspect_view(root, workflow_id, state, revision):
         if pending:
             blockers.append("pending:" + pending["request"]["operation_id"])
             actions = {pending["request"]["action"], "cancel"} if state["current_state"] not in TERMINAL else set()
+        # Advise only an arm that binds all open debt: the publisher refuses any unbound remainder.
+        # The phase match also excludes BLOCKED and terminal states, where no attempt originates.
+        indebted = {item["attempt_id"] for item in debt}
+        origins = {(b["role"], b["state"], b["slot_id"]) for a, b, _ in rows if a["attempt_id"] in indebted}
+        receipts = view["receipts"] if view else {}
+        advise = (k.get("policy") and not (parent or k.get("dispatch_claim") or outstanding or pending)
+                  and len(origins) == 1 and all(phase == state["current_state"] for _, phase, _ in origins)
+                  and all(receipts.get(item["receipt_ref"], {}).get("attempt_id") == item["attempt_id"]
+                          for item in debt_view))
         return {"workflow_id": workflow_id, "revision": revision, "phase": state["current_state"],
                 "publication_seq": k.get("publication_seq", 0),
                 **(core.ceiling_warnings(state, boundary) if parent else {}),
                 **({"pending_request": pending["request"]} if pending else {}),
                 "attempts": attempts, "outstanding_attempt_ids": outstanding + unclaimed,
                 "debt": debt_view,
+                **({"remediation_hint": {"action": "arm", "debt_refs": [item["receipt_ref"] for item in debt_view]}}
+                   if advise else {}),
                 "blockers": blockers, "allowed_actions": sorted(actions)}
-
-
-def _effective(root, workflow, k):
-    """Effectively settled attempts for the read-only view (None without a log); publishers use `core.publication_view`."""
-    return projection.settled_attempts(k, lambda pointer: core.pointer(root, workflow, pointer))
 
 
 def remediation_receipts(root, state, boundary_ref):
