@@ -383,32 +383,38 @@ def live_projection(root, state, *, checked_plan=None):
     return receipt
 
 
+def planning_slots(root, state):
+    """Path and current digest of every declared planning artifact, traced or not."""
+    slots = {}
+    for slot in SLOTS:
+        if name := state["artifacts"].get(slot):
+            if (data := read_optional_bytes(root, name)) is None:
+                raise CheckError("evidence_unusable", f"Missing evidence or SHA-256 mismatch: {slot} {name}", name)
+            slots[slot] = {"path": name, "sha256": digest_bytes(data)}
+    return slots
+
+
 def verify_same_approval_revision(prior, plan, *, direct=False):
-    """An ordinary same-approval revision is not authority for a new trace.
+    """One approval covers one planning package: the same slots, paths and bytes, traced or not.
 
-    Both receipts are independently derived/verified by their callers. Only
-    implementation-plan prose and task coordination prose may differ on the
-    existing content-only direct route; the normalized graph cannot change.
+    `direct` is only for a bind that `authorize_direct_revision` verified: the implementation
+    plan digest may then advance, never its path, another slot or the normalized graph.
     """
-    old, new = prior.get("planning_trace"), plan.get("planning_trace")
-    if old is None and new is None:
-        return
-    if (old is None or new is None
-            or old["graph_digest"] != new["graph_digest"]
-            or any(old["sources"][slot]["original"]["ref"] != new["sources"][slot]["original"]["ref"]
-                   for slot in SLOTS)
-            or any(old["sources"][slot] != new["sources"][slot]
-                   for slot in ("spec","verification_plan"))
-            or (not direct and old["sources"]["implementation_plan"] != new["sources"]["implementation_plan"])):
-        reject("Same approval cannot change approved planning trace; new explicit approval required")
+    old, new = ({**item.get("planning_slots", {}),
+                 "implementation_plan": {"path": item["plan_ref"], "sha256": item["plan_digest"]}}
+                for item in (prior, plan))
+    if direct:
+        old["implementation_plan"]["sha256"] = plan["plan_digest"]
+    before, after = ((item.get("planning_trace") or {}).get("graph_digest") for item in (prior, plan))
+    if old != new or before != after:
+        reject("Same approval cannot change approved planning trace or package; this requires new explicit approval")
 
 
-def verify_post_unit_trace_revision(root, prior, plan, *, preview=False, historical=False):
+def verify_post_unit_trace_revision(root, prior, plan):
     """Completed implementation ownership is not rewritten by remediation approval.
 
     The first disjoint post-unit route may append new remediation CHG/TASK
     rows only. All prior graph rows and spec/verification authority stay exact.
-    Preview reads the freshly checked original bytes; replay reads snapshots.
     """
     old,new=prior.get("planning_trace"),plan.get("planning_trace")
     if old is None and new is None:
@@ -418,14 +424,11 @@ def verify_post_unit_trace_revision(root, prior, plan, *, preview=False, histori
                    for slot in SLOTS)
             or any(old["sources"][slot]!=new["sources"][slot] for slot in ("spec","verification_plan"))):
         reject("Post-unit remediation must retain approved trace sources and spec/verification identity")
-    before=verify_retained(root,prior,historical=True)
-    if preview:
-        after=projection({slot:evidence_bytes(root,pair["original"]["ref"],pair["original"]["sha256"])
-                          for slot,pair in new["sources"].items()})
-        if after is None or canonical_digest(after)!=new["graph_digest"]:
-            reject("Post-unit remediation trace differs from checked projection")
-    else:
-        after=verify_retained(root,plan,historical=historical)
+    before=verify_retained(root,prior)
+    after=projection({slot:evidence_bytes(root,pair["original"]["ref"],pair["original"]["sha256"])
+                      for slot,pair in new["sources"].items()})
+    if after is None or canonical_digest(after)!=new["graph_digest"]:
+        reject("Post-unit remediation trace differs from checked projection")
     if any(before[key]!=after[key] for key in ("requirements","cases","pre_obligations","zero_obligation_rationale")):
         reject("Post-unit remediation cannot revise retained requirement or verification authority")
     for key in ("changes","tasks"):
@@ -441,14 +444,20 @@ def verify_post_unit_trace_revision(root, prior, plan, *, preview=False, histori
         reject("Post-unit remediation trace must assign exactly the new production scope to new remediation tasks")
 
 
-def verify_retained(root, plan, *, historical=False, state=None, retain=False, approval=None):
+def verify_retained(root, plan, *, state=None, retain=False):
+    # Untraced packages too: work under an approval needs the exact approved bytes of every slot.
+    if state is not None and not retain and "planning_slots" in plan:
+        approved, live = plan["planning_slots"], planning_slots(root, state)
+        if approved != live:
+            reject("Live planning trace differs from the approved package bytes: " + ", ".join(
+                f"{slot} {(approved.get(slot) or live[slot])['path']}"
+                for slot in SLOTS if approved.get(slot) != live.get(slot)))
     trace = plan.get("planning_trace")
     if trace is None:
         return
     from knowledge_core import pointer
-    from knowledge_delivery_revision import snapshot_ref
+    from knowledge_delivery_revision import retain_bytes, snapshot_ref
     from knowledge_plan_controls import validate_path_name
-    from knowledge_artifact_history import retain_bytes
     if (not isinstance(trace, dict) or set(trace) != {"contract", "sources", "graph_digest"}
             or trace["contract"] != CONTRACT or not isinstance(trace["sources"], dict)
             or set(trace["sources"]) != set(SLOTS)):
@@ -475,7 +484,7 @@ def verify_retained(root, plan, *, historical=False, state=None, retain=False, a
         if retain:
             if retain_bytes(root, workflow, evidence_bytes(root, ref, original["sha256"])) != pair["snapshot"]:
                 reject("Planning trace retention differs")
-        raw[slot] = pointer(root, workflow, pair["snapshot"], json=False, historical=historical)
+        raw[slot] = pointer(root, workflow, pair["snapshot"], json=False)
     if trace["sources"]["implementation_plan"]["original"] != {"ref": plan["plan_ref"], "sha256": plan["plan_digest"]}:
         reject("Planning trace differs from checked implementation plan")
     verification = plan.get("verification_revision_identity")
@@ -484,16 +493,8 @@ def verify_retained(root, plan, *, historical=False, state=None, retain=False, a
     graph = projection(raw)
     if graph is None or canonical_digest(graph) != trace["graph_digest"]:
         reject("Retained planning trace graph differs")
-    verify_context(graph,plan,approval=state["approval"] if state is not None else approval)
+    verify_context(graph,plan,approval=state["approval"] if state is not None else None)
     verify_preparation_trace(graph,raw["implementation_plan"],plan["planned_paths"])
-    if state is not None and not retain:
-        # Spec, solution and verification are approved content, not status
-        # sheets. Task coordination prose can change only under the existing
-        # controls and delta rules, never change the machine-readable graph.
-        live = {slot: evidence_bytes(root, pair["original"]["ref"])
-                for slot, pair in trace["sources"].items()}
-        if projection(live) != graph or any(live[s]!=raw[s] for s in SLOTS if s!="tasks"):
-            reject("Live planning trace differs from approved graph or source bytes")
     return graph
 
 def approved_verification_projection(raw, cases, mapping):

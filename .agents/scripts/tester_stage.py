@@ -911,171 +911,6 @@ def clock_after_return(candidate: dict[str, Any], workflow_id: str, now: str) ->
         return run_checker("check_stage_clock.py", Path(scratch), workflow_id, now)
 
 
-def _preseal_uncertain(message: str):
-    from check_knowledge_targets import CheckError
-    raise CheckError("correction_uncertain", message)
-
-
-def _split_flow(text):
-    parts, start, quote, depth = [], 0, None, 0
-    escaped = False
-    for index, char in enumerate(text):
-        if quote:
-            if char == quote and not escaped:
-                quote = None
-            escaped = char == "\\" and not escaped
-        elif char in "\"'":
-            quote = char
-        elif char in "[{":
-            depth += 1
-        elif char in "]}":
-            depth -= 1
-        elif char == "," and depth == 0:
-            parts.append(text[start:index].strip())
-            start = index + 1
-    if quote or depth:
-        from check_knowledge_targets import CheckError
-        raise CheckError("correction_ineligible", "Original report projection cannot be recovered")
-    parts.append(text[start:].strip())
-    return parts
-
-
-def normalize_pre_rows(raw):
-    """Build an in-memory format-only candidate; never write the report."""
-    import re
-    text = raw.decode("utf-8-sig")
-    lines = []
-    for line in text.splitlines():
-        match = re.fullmatch(r"(\s*)-\s*\{(.*)\}\s*", line)
-        if match:
-            fields = _split_flow(match[2])
-            for index, field in enumerate(fields):
-                lines.append(match[1] + ("- " if index == 0 else "  ") + field)
-        else:
-            lines.append(line)
-    return ("\n".join(lines) + "\n").encode()
-
-
-def pre_facts(raw):
-    """Recover only canonical flat fields or their mechanically equivalent flow row."""
-    import re
-    from knowledge_stage_evidence import pre_projection, yaml_ids, yaml_scalar
-    lines = [line for line in normalize_pre_rows(raw).decode("utf-8").splitlines()
-             if not re.fullmatch(r"\s+reason:\s*(?:' *'|\" *\")?\s*", line)]
-    report = pre_projection(("\n".join(lines) + "\n").encode())
-    for key in ("observations", "blockers", "artifact_changes"):
-        if key in report:
-            report[key] = [{field: yaml_ids(value) if value.strip().startswith("[") else yaml_scalar(value)
-                            for field, value in row.items()} for row in report[key]]
-    return report
-
-
-def preseal_parent(root, state, expected_state_sha256, phase):
-    """Shared facts of a refused tester close, before any seal.
-
-    Requires the exact state bytes and the current unheld tester boundary of
-    ``phase`` with its claim. A cycle that already delivered returns
-    ``sealed: True``: a changed sealed alias is never snapshotted as an
-    original preseal report. Otherwise also requires an idle parent, a
-    completed native lifecycle, a delta inside the boundary scope, and the
-    boundary's own plan and cycle.
-    """
-    from check_knowledge_targets import evidence_bytes, strict_v6_git_boundary
-    from knowledge_core import context, pointer, require_claim, trusted_controls, writer_delta
-    from knowledge_lifecycle import for_resolution
-    from knowledge_stage_evidence import tester_plan
-    import knowledge_worktree as worktree
-    k, intent, workflow = context(root, state)
-    state_ref = f"{RUNTIME_REL}/{workflow}.json"
-    evidence_bytes(root, state_ref, expected_state_sha256)
-    returned = state["execution"]["dispatch_return"]
-    active = k.get("outstanding_boundary")
-    if state["current_state"] != phase or not active:
-        _preseal_uncertain("Expected current unheld PRE mutation boundary")
-    boundary = pointer(root, workflow, active)
-    if (boundary.get("contract") != "knowledge-core-boundary/v1" or boundary.get("state") != state["current_state"]
-            or boundary.get("role") != "tester" or state.get("active_agent") != "tester"
-            or boundary.get("intent_digest") != k["intent"]["sha256"]):
-        _preseal_uncertain("PRE boundary identity differs")
-    claim = require_claim(root, workflow, k, active, boundary)
-    if returned.get("delivered_report") or returned.get("last_verdict") == "delivered":
-        return {"sealed": True, "workflow": workflow, "active": active, "boundary": boundary}
-    worktree.require_parent_idle(root, workflow)
-    lifecycle = for_resolution(root, workflow, active, boundary, claim)
-    if not lifecycle or lifecycle.get("status") != "completed":
-        _preseal_uncertain("Positive completed parent lifecycle required for preseal recovery")
-    controls = trusted_controls(root, intent)
-    strict_v6_git_boundary(root, intent["planned_paths"], controls)
-    pointer(root, workflow, boundary["baseline"])
-    if writer_delta(root, workflow, k, boundary, controls) - set(boundary["allowed_paths"]):
-        _preseal_uncertain("PRE delta outside parent scope")
-    plan_ref = tester_plan(root, state)
-    if plan_ref != boundary.get("tester_plan"):
-        _preseal_uncertain("PRE plan differs from parent boundary")
-    plan = pointer(root, workflow, plan_ref)
-    token = returned.get("cycle_token")
-    if not token or boundary.get("tester_cycle_token", token) != token:
-        _preseal_uncertain("PRE cycle differs from parent boundary")
-    return {"sealed": False, "workflow": workflow, "state_ref": state_ref, "active": active, "boundary": boundary,
-            "claim": claim, "lifecycle": lifecycle, "plan_ref": plan_ref, "plan": plan, "token": token}
-
-
-def retain_preseal_originals(root, parent, pairs, expected_state_sha256):
-    """Retain exact original bytes and recheck the revision for a non-authorizing PRE hold."""
-    from check_knowledge_targets import digest_bytes, evidence_bytes
-    from knowledge_artifact_history import retain_bytes
-    from knowledge_core import pointer
-    workflow = parent["workflow"]
-    originals = []
-    for path, data in pairs:
-        original = {"ref": path, "sha256": digest_bytes(data)}
-        if pointer(root, workflow, original, json=False) != data:
-            _preseal_uncertain("PRE original changed before retention")
-        originals.append({"original": original, "snapshot": retain_bytes(root, workflow, data)})
-    evidence_bytes(root, parent["state_ref"], expected_state_sha256)
-    boundary = parent["boundary"]
-    return {"action": "hold_unprofiled_preseal",
-            "workflow_id": workflow, "boundary": parent["active"], "claim": parent["claim"],
-            "dispatch": boundary["dispatch"], "dispatch_id": boundary["dispatch_id"], "cycle_token": parent["token"],
-            "native_lifecycle": parent["lifecycle"], "originals": originals,
-            "retry_safe": False, "transition_authorized": False}
-
-
-def retain_preseal_evidence(root, state, report, raw, expected_state_sha256):
-    """Preserve exact unsealed PRE report and manifest bytes after a refused close.
-
-    Diagnostic only: the close stays refused and no correction, acceptance or
-    transition authority follows. The recovery projection identifies the
-    report; it does not validate the report's assertions.
-    """
-    from check_knowledge_targets import digest_bytes, evidence_bytes, strict_json
-    parent = preseal_parent(root, state, expected_state_sha256, PRE_STATE)
-    if parent["sealed"]:
-        return {"action": "reconcile_sealed_delivery", "retry_safe": False, "transition_authorized": False}
-    workflow = parent["workflow"]
-    report_ref = f"{RUNTIME_REL}/{workflow}-evidence/pre-test-report.md"
-    manifest_ref = state["artifacts"].get("base_spec_test_manifest")
-    plan = parent["plan"]
-    facts = pre_facts(raw)
-    if (report != {"ref": report_ref, "sha256": digest_bytes(raw)}
-            or state["artifacts"].get("pre_test_report") != report_ref
-            or facts.get("cycle_token") != parent["token"]
-            or facts.get("pre_test_execution_plan_ref") != parent["plan_ref"]["ref"]
-            or facts.get("manifest_ref") != manifest_ref
-            or facts.get("source_snapshot_ref") != plan.get("source_snapshot_ref")):
-        _preseal_uncertain("Failed PRE report identity differs from current plan or cycle")
-    if not isinstance(manifest_ref, str):
-        _preseal_uncertain("Exact PRE manifest unavailable")
-    manifest_raw = evidence_bytes(root, manifest_ref)
-    manifest = strict_json(manifest_raw, manifest_ref, "correction_uncertain")
-    if (not isinstance(manifest, dict) or manifest.get("workflow_id") != workflow
-            or manifest.get("verification_plan_ref") != plan.get("verification_plan_ref")
-            or manifest.get("source_snapshot_ref") != plan.get("source_snapshot_ref")):
-        _preseal_uncertain("PRE manifest identity differs from current plan")
-    return retain_preseal_originals(root, parent, ((report_ref, raw), (manifest_ref, manifest_raw)),
-                                    expected_state_sha256)
-
-
 def close_stage(args: argparse.Namespace) -> int:
     output: dict[str, Any] = {
         "action": "close", "delivered": False, "stage_return": None, "stage_clock": None, "runtime_updated": False,
@@ -1146,7 +981,6 @@ def close_stage(args: argparse.Namespace) -> int:
         try:
             ignored_runtime_ref(root, args.workflow_id, ref)
             from knowledge_stage_evidence import validate_tester_delivery
-            from knowledge_artifact_history import retain_bytes
             raw=evidence_bytes(root,ref)
             report_pointer={"ref":ref,"sha256":hashlib.sha256(raw).hexdigest()}
             if report_pointer["sha256"] == block(state, "dispatch_return").get("replacement_report_sha256"):
@@ -1156,8 +990,8 @@ def close_stage(args: argparse.Namespace) -> int:
             except (CheckError, ValueError) as validation_error:
                 if phase == PRE_STATE:
                     # Diagnostics only: use the same constrained PRE parser
-                    # as the validator. Do not adopt a report-declared alias,
-                    # infer a missing manifest, or bypass existing recovery.
+                    # as the validator. Do not adopt a report-declared alias
+                    # or infer a missing manifest.
                     from knowledge_stage_evidence import pre_projection
                     from check_knowledge_targets import optional_regular_path
                     try:
@@ -1174,13 +1008,8 @@ def close_stage(args: argparse.Namespace) -> int:
                             delivery_diagnostic("missing_pre_manifest", manifest_slot="base_spec_test_manifest",
                                                 expected_manifest_ref=pinned)
                     except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError):
-                        # Keep the original validation and recovery diagnostic.
+                        # Keep the original validation diagnostic.
                         pass
-                    try:
-                        output["preseal_recovery"]=retain_preseal_evidence(root,state,report_pointer,raw,expected_sha)
-                    except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as recovery_error:
-                        output["preseal_recovery"]={"action":"hold_and_reconcile","retry_safe":False,
-                            "transition_authorized":False,"diagnostic_error":str(recovery_error)}
                 raise validation_error
             if (not block(state, "dispatch_return").get("delivered_report")
                     or "delivery_dependencies" in block(state, "dispatch_return")):
@@ -1194,11 +1023,6 @@ def close_stage(args: argparse.Namespace) -> int:
                 current=evidence_bytes(root,ref,report_pointer["sha256"])
                 if validate_tester_delivery(root,state,current)!=dependencies:
                     raise CheckError("tester_delivery_changed","Tester report dependencies changed before seal")
-                retain_bytes(root,args.workflow_id,current)
-                if delivery_dependencies is not None:
-                    from knowledge_delivery_revision import flatten
-                    for dependency in flatten(delivery_dependencies):
-                        retain_bytes(root,args.workflow_id,evidence_bytes(root,dependency["ref"],dependency["sha256"]))
             seal_check = seal_delivery
         except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             if "delivery_diagnostic" not in output:

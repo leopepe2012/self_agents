@@ -8,8 +8,6 @@ from __future__ import annotations
 import argparse
 import copy
 import re
-from contextlib import contextmanager
-from contextvars import ContextVar
 
 from check_knowledge_targets import (
     CheckError, baseline_matches, canonical_digest, capture_v2_baseline, changed_paths_v2,
@@ -17,10 +15,10 @@ from check_knowledge_targets import (
     reconcile_intent, scope_matches_intent, strict_json, verify_dispatch_registry,
     DOC_OBLIGATIONS, INDEX_OBLIGATIONS,
 )
-from knowledge_bootstrap import verify_default_policy
-from knowledge_projection import (RECEIPT_CONTRACT, SETTLEMENT_CONTRACT, SUCCESSOR_CONTRACT, DEFAULT_SLOT_ATTEMPTS,
+from knowledge_bootstrap import store, verify_default_policy
+from knowledge_projection import (RECEIPT_CONTRACT, SETTLEMENT_CONTRACT, DEFAULT_SLOT_ATTEMPTS,
                                   corrected_records, effective_works, fold, has_envelope, progress_blockers,
-                                  publication_frontier, recompute_correction, spent, transition_seqs)
+                                  settles_debt, spent, transition_seqs)
 import knowledge_worktree as worktree
 from workflow_definition import requires_default, TERMINAL, reject_retired_knowledge
 from check_result_contract import build_report, dispatch_problems, extract_payload, registry_problems, match_row, Refusal
@@ -38,29 +36,6 @@ def reject(message):
     raise CheckError("core_boundary_invalid", message)
 
 
-QUARANTINED = "Quarantined evidence is never read or reused"
-_QUARANTINE = ContextVar("knowledge_core_quarantine", default=frozenset())
-
-
-@contextmanager
-def quarantine_scope(refs):
-    """Candidate checks of a quarantining successor (contract damaged-data-and-recovery-anchor).
-
-    Inside the scope a read of a quarantined ref stops with `QUARANTINED` instead of verifying
-    damaged bytes; the caller decides which of its checks may end there. Every other read stays strict.
-    """
-    token = _QUARANTINE.set(frozenset(refs))
-    try:
-        yield
-    finally:
-        _QUARANTINE.reset(token)
-
-
-def _refuse_quarantined(value):
-    if value["ref"] in _QUARANTINE.get():
-        raise CheckError("evidence_quarantined", f"{QUARANTINED}: {value['ref']}", value["ref"])
-
-
 def check_pointer_identity(root, workflow, value, *, historical=False):
     """Check pointer shape and ownership/path admission, not content integrity."""
     if (not isinstance(value, dict) or set(value) != {"ref", "sha256"}
@@ -74,8 +49,15 @@ def check_pointer_identity(root, workflow, value, *, historical=False):
 
 def pointer(root, workflow, value, *, json=True, historical=False):
     check_pointer_identity(root, workflow, value, historical=historical)
-    _refuse_quarantined(value)
     return (evidence_json if json else evidence_bytes)(root, value["ref"], value["sha256"])
+
+
+SCOPE_KEYS = ("approved_scope", "approved_verification_scope",
+              "approved_remediation_scope", "approved_remediation_verification_scope")
+
+
+def scope_identity(approval):
+    return {key: sorted(approval.get(key, [])) for key in SCOPE_KEYS}
 
 
 def approved_scope(state):
@@ -83,8 +65,7 @@ def approved_scope(state):
     if not isinstance(approval, dict):
         reject("Missing ordinary approval")
     paths = set()
-    for key in ("approved_scope", "approved_verification_scope",
-                "approved_remediation_scope", "approved_remediation_verification_scope"):
+    for key in SCOPE_KEYS:
         values = approval.get(key, [])
         if not isinstance(values, list) or not all(isinstance(p, str) and p for p in values):
             reject("Expected exact approved path list: " + key)
@@ -109,7 +90,6 @@ def context(root, state):
     # strict JSON) and validates the receipt. The separate pointer reader
     # used to repeat that same read; keep its path/ownership admission first.
     check_pointer_identity(root, workflow, k["intent"])
-    _refuse_quarantined(k["intent"])
     intent = load_intent(root, k["intent"]["ref"], k["intent"]["sha256"], workflow)
     checked = scope_matches_intent(root, intent, current=True)
     if checked is None or checked["policy_digest"] != k["policy"]["sha256"] or intent["policy_snapshot"] != policy:
@@ -137,137 +117,17 @@ def context(root, state):
         reject("Checked plan, approval, scope and intent disagree")
     from knowledge_execution_units import verify_retained, verify_live_unit_revision
     verify_retained(root, plan, approval)
-    verify_live_unit_revision(root,state,plan,intent,graph)
+    verify_live_unit_revision(root,state,plan,graph)
     return k, intent, workflow
 
 
-def closed(root, workflow, k, *, historical=False):
-    with evidence_membership_pass():
-        return _closed(root, workflow, k, historical=historical)
-
-
-def _closed(root, workflow, k, *, historical=False):
-    def read(value, *, json=True):
-        return pointer(root, workflow, value, json=json, historical=historical)
-    history = k.get("boundary_history", [])
-    if not isinstance(history, list):
-        reject("Invalid boundary history")
+def closed(root, workflow, k):
+    """Closed `(boundary, resolution)` pairs in `boundary_history` order; each was judged when it was received."""
     records = []
-    seen = set()
-    for ref in history:
-        entry = read(ref)
-        version=entry.get("contract")
-        if version!=RESOLUTION or entry.get("workflow_id")!=workflow:
-            reject("Invalid resolution lineage")
-        boundary = read(entry["boundary"])
-        if (boundary.get("workflow_id") != workflow or boundary.get("contract") not in (MUTATION, REVIEW)
-                or boundary["dispatch_id"] in seen or entry.get("dispatch_id") != boundary["dispatch_id"]):
-            reject("Repeated or mismatched boundary resolution")
-        seen.add(boundary["dispatch_id"])
-        if "retry_reservation" in boundary:
-            reject("Retired retry reservation in boundary")
-        if entry.get("outcome") not in ("accepted", "failed", "not_started", "not_delivered"):
-            reject("Invalid boundary resolution outcome")
-        # Retired profile result lineage (candidate, disposition, delivery revision,
-        # infrastructure exemption) has no reader; fail closed instead of ignoring it.
-        if any(key in entry for key in ("result_candidate", "return_disposition", "delivery_revision",
-                                        "infrastructure_evidence", "correction_lineage")):
-            reject("Retired profile result lineage in resolution")
-        normalized_ordinary=None
-        if entry.get("return") is not None:
-            from knowledge_result_lineage import normalized_projection
-            normalized_ordinary=normalized_projection(root,workflow,boundary,entry,historical=historical)
-        read(normalized_ordinary["ordinary_snapshot"] if normalized_ordinary else entry["diagnostic"])
-        if entry["outcome"] in ("not_started", "not_delivered"):
-            diagnostic = read(entry["diagnostic"])
-            expected = retirement({"workflow_id": workflow, "boundary": entry["boundary"],
-                                   "dispatch_id": boundary["dispatch_id"], "claim": entry.get("claim")},
-                                  entry.get("native_lifecycle") or {})
-            if (entry != {**expected, "diagnostic": entry["diagnostic"]}
-                    or diagnostic.get("contract") != "knowledge-core-non-delivery/v1"
-                    or any(diagnostic.get(key) != value for key, value in expected.items() if key != "contract")
-                    or entry.get("claim") is None):
-                reject("Invalid non-delivery diagnostic or fabricated result")
-        elif entry.get("return") is None or entry.get("acceptance") is None or entry.get("claim") is None:
-            reject("Resolved actual dispatch lacks return/acceptance/claim")
-        if entry.get("claim") is not None:
-            claim = read(entry["claim"])
-            if claim != {"contract": CLAIM, "workflow_id": workflow, "boundary": entry["boundary"],
-                         "dispatch_id": boundary["dispatch_id"], "intent_digest": boundary["intent_digest"]}:
-                reject("Historical dispatch claim differs from resolution")
-        if entry["outcome"] in ("not_started", "not_delivered"):
-            from knowledge_lifecycle import inspect_lifecycle
-            if inspect_lifecycle(root, workflow, entry["boundary"], boundary, entry["claim"],
-                                 historical=historical) != entry["native_lifecycle"]:
-                reject("Retired attempt lifecycle differs from its original claim")
-        elif entry.get("claim") is not None or entry.get("native_lifecycle") is not None:
-            from knowledge_lifecycle import verify_retained
-            verify_retained(root,workflow,entry["boundary"],boundary,entry.get("claim"),
-                            entry.get("native_lifecycle"),historical=historical)
-            chain=entry["native_lifecycle"]
-            if chain["status"]=="vetoed":
-                if entry["outcome"]!="not_started":
-                    reject("Native veto cannot establish an actual return")
-            if entry["outcome"]=="accepted" and entry["native_lifecycle"]["status"]!="completed":
-                reject("Historical accepted result lacks completed native invocation")
-        if entry["outcome"] == "accepted" and entry.get("receipt") is None:
-            reject("Accepted resolution lacks receipt")
-        if "receipt_ref" in entry and (boundary["contract"] != MUTATION or entry["outcome"] != "accepted"
-                                       or not isinstance(entry["receipt_ref"], str)
-                                       or not re.fullmatch(r"[0-9a-f]{64}", entry["receipt_ref"])):
-            reject("Integration receipt link requires an accepted mutation delivery")
-        if entry.get("receipt") is not None:
-            receipt = read(entry["receipt"])
-            if boundary["contract"] == MUTATION and (
-                    receipt.get("boundary") != entry["boundary"]
-                    or receipt.get("ordinary_return") != entry.get("return")
-                    or receipt.get("ordinary_evidence") != entry["diagnostic"]
-                    or receipt.get("ordinary_acceptance") != entry.get("acceptance")
-                    or receipt.get("dispatch_claim") != entry.get("claim")
-                    or receipt.get("dispatch_id") != boundary["dispatch_id"]
-                    or receipt.get("intent_digest") != boundary["intent_digest"]
-                    or receipt.get("ordinary_success") is not (entry["outcome"] == "accepted")):
-                reject("Mutation receipt differs from immutable boundary resolution")
-        if entry.get("receipt") is not None and boundary["contract"] == MUTATION:
-            delivery = receipt.get("tester_delivery")
-            if delivery is not None:
-                # Canonical report is mutable across later cycles. Its digest
-                # is checked at transition time, not replayed historically.
-                if (not isinstance(delivery,dict) or set(delivery) != {"ref","sha256"}
-                        or not isinstance(delivery["sha256"],str) or not re.fullmatch(r"[0-9a-f]{64}",delivery["sha256"])
-                        or delivery["ref"] not in (f"{PREFIX}{workflow}-evidence/pre-test-report.md",
-                                                    f"{PREFIX}{workflow}-evidence/test-report.json")):
-                    reject("Invalid tester delivery pointer")
-        read(boundary["dispatch"])
-        if entry.get("return") is not None:
-            if entry.get("acceptance") is None:
-                reject("Actual return lacks ordinary acceptance evidence")
-            read(normalized_ordinary["raw_snapshot"] if normalized_ordinary else entry["return"],json=False)
-            read(normalized_ordinary["acceptance_snapshot"] if normalized_ordinary else entry["acceptance"])
-        if boundary["contract"] == MUTATION:
-            read(boundary["baseline"])
-            read(boundary["preflight"])
-        else:
-            read(boundary["readiness"])
-            if "completed_review_cycle" in entry:
-                if entry["completed_review_cycle"] != boundary["cycle"] + 1:
-                    reject("Completed reviewer cycle differs from dispatch cycle")
-                # Review report is a mutable ordinary artifact; verify its
-                # pointer shape here, and actual bytes at resolve/completion.
-                ref = entry.get("review_report")
-                if (not isinstance(ref, dict) or set(ref) != {"ref", "sha256"}
-                        or not isinstance(ref["ref"], str) or not ref["ref"].startswith(PREFIX+workflow+"-evidence/")
-                        or not re.fullmatch(r"[0-9a-f]{64}", ref.get("sha256", ""))):
-                    reject("Invalid completed review report pointer")
-        if boundary["contract"]==MUTATION and entry.get("receipt") and "mutation_delta" in receipt:
-            reject("Unsupported mutation delta pin")
-        from knowledge_artifact_history import verify as verify_artifacts
-        verify_artifacts(root,workflow,boundary,entry,receipt if entry.get("receipt") is not None and boundary["contract"]==MUTATION else None,historical=historical)
-        records.append((boundary, entry))
-    accepted = [(b["dispatch_id"], e["receipt"]) for b, e in records
-                if b["contract"] == MUTATION and e["receipt"] is not None]
-    if accepted != [(item["dispatch_id"], item["evidence"]) for item in k["results"]]:
-        reject("Result history does not match boundary resolutions")
+    with evidence_membership_pass():
+        for ref in k.get("boundary_history", []):
+            resolution = pointer(root, workflow, ref)
+            records.append((pointer(root, workflow, resolution["boundary"]), resolution))
     return records
 
 
@@ -335,12 +195,6 @@ def matches_artifact_allocation(workflow,boundary):
 def trusted_controls(root,intent):
     checked=scope_matches_intent(root,intent,current=True)
     return checked["controls"] if checked else None
-
-
-def controls_for_boundary(root,workflow,boundary):
-    provenance=pointer(root,workflow,boundary["intent_provenance"])
-    return trusted_controls(root,pointer(root,workflow,provenance["intent"]))
-
 
 
 def reconcile(root, workflow, k, intent, phase, *, boundary=None, review=None,state=None,writer_paths=None):
@@ -480,268 +334,150 @@ def work_generation(state, role, phase, unit_id):
     return generation
 
 
-_EFFECTIVE = ContextVar("knowledge_core_effective", default=None)
-
-
-@contextmanager
-def effective_pass():
-    """Verify each retained route and correction once per replay; both are immutable evidence."""
-    token = _EFFECTIVE.set({})
-    try:
-        yield
-    finally:
-        _EFFECTIVE.reset(token)
-
-
-def verify_corrections(root, state, *, before=None):
-    """Refuse a correction log its operation chain does not pin, or a correction its own prefix does not give.
-
-    Every authorization and replay calls this before a correction or settlement counts. Corrections are
-    checked in publication order: each recomputation folds the earlier ones, which are verified by then.
-    """
+def publication_view(root, state):
+    """The fold a live authorization reads; None without a publication log."""
     k = (state.get("execution") or {}).get("project_knowledge") or {}
-    memo = _EFFECTIVE.get()
-    memo = {} if memo is None else memo
-    if "pinned" not in memo:
-        memo["pinned"] = corrections_pinned(root, state)
-    genuine = memo["pinned"]
-    for group in k.get("publications") or []:
-        if not genuine or (before is not None and group["publication_seq"] >= before):
-            break
-        for fact in group["facts"]:
-            key = ("successor", group["publication_seq"], fact["ref"]["sha256"])
-            if genuine and fact["kind"] == "successor":
-                if key not in memo:
-                    memo[key] = _genuine_correction(
-                        k, group, fact["ref"], lambda ref: pointer(root, state["workflow_id"], ref, historical=True))
-                genuine = memo[key]
-    if not genuine:
-        raise CheckError("successor_correction_invalid",
-                         "Retained successor correction differs from its committed operation")
+    return fold(k, lambda ref: pointer(root, state["workflow_id"], ref)) if has_envelope(k) else None
 
 
-def corrections_pinned(root, state):
-    """Whether every publication with a correction or settlement is the one the operation chain committed.
+def effective_work(root, state, records):
+    """Effective heads by slot: the single view of arm, claim and carry.
 
-    The postimage of the newest operation holds the whole log of its moment; later groups (native events,
-    tester stages) carry neither fact. An operation committed over a differing log (`log_unpinned`) is no
-    reference. Trust boundary: the chain pinned by `operation_head` is trusted; whoever can rewrite the
-    state and that whole chain consistently is outside this check.
+    A route counts only through the resolution its entry cites and its own publication; an undated
+    entry opens nothing.
     """
-    from knowledge_operations import _records
-    current = _correction_groups((state.get("execution") or {}).get("project_knowledge") or {})
-    for _, record in _records(root, state, historical=True) if state.get("operation_head") else ():
-        if record.get("postimage") and not record.get("log_unpinned"):
-            saved = pointer(root, state["workflow_id"], record["postimage"], historical=True)
-            return current == _correction_groups(saved["execution"].get("project_knowledge") or {})
-    # Corrections and settlements are published only with an operation record, so without a usable one none may exist.
-    return not current
-
-
-def _correction_groups(k):
-    return {position: group for position, group in enumerate(k.get("publications") or [])
-            if any(fact["kind"] in ("successor", "settlement") for fact in group["facts"])}
-
-
-def _genuine_correction(k, group, ref, read):
-    record = read(ref)
-    if record.get("contract") != SUCCESSOR_CONTRACT:
-        return False
-    if record.get("operation_id") != group["operation_id"]:
-        return False
-    if record.get("kind") == "accept-as-is":
-        return True
-    expected = recompute_correction(k, record["target"], group["publication_seq"], read)
-    return expected is not None and all(record.get(key) == value for key, value in expected.items())
-
-
-def verified_view(root, state, *, historical=False):
-    """The fold a live authorization reads, its corrections verified first; None without a publication log."""
-    verify_corrections(root, state)
-    k = (state.get("execution") or {}).get("project_knowledge") or {}
-    if not has_envelope(k):
-        return None
-    return fold(k, lambda ref: pointer(root, state["workflow_id"], ref, historical=historical))
-
-
-def effective_work(root, state, records, *, before=None):
-    """Effective heads by slot at one frontier: the single view of arm, claim, carry and replay.
-
-    `state["history"]` and `records` are already cut to the frontier; `before` is its publication
-    sequence in a replay, so no later correction is visible. A route counts only through its own
-    retained provenance and publication; a workflow without that evidence opens nothing.
-    """
-    memo = _EFFECTIVE.get()
-    if memo is None:
-        with effective_pass():
-            return effective_work(root, state, records, before=before)
-    from knowledge_transition_history import verify_rewind, verify_route
     workflow, history = state["workflow_id"], state["history"]
     k = state["execution"]["project_knowledge"]
-    verify_corrections(root, state, before=before)
 
     def read(value):
         return pointer(root, workflow, value, historical=True)
 
-    def verify(entry):
-        key = (workflow, entry["sequence"])
-        if key not in memo:
-            index = entry["sequence"] - 1
-            if entry.get("successor"):
-                verify_rewind(root, state, index)
-                memo[key] = _stranded_records(root, state, records, index)
-            else:
-                memo[key] = verify_route(root, state, index, records)
-        return memo[key]
+    seqs = transition_seqs(k, history)
 
-    seqs = {sequence: seq for sequence, seq in transition_seqs(k, history).items() if before is None or seq < before}
-    return effective_works(records, history, seqs, corrected_records(k, records, read, before), verify)
+    def route(entry):
+        if entry.get("successor"):
+            return _stranded_records(root, state, records, entry, seqs[entry["sequence"]])
+        cited = entry.get("resolution")
+        return k["boundary_history"].index(cited) if cited else None, entry.get("failed_units")
+
+    return effective_works(records, history, seqs, corrected_records(k, records, read), route)
 
 
-def _stranded_records(root, state, records, index):
-    """Implementation results the rewind at history position `index` cannot carry, so they are delivered again.
+def _binds(k, before=None):
+    """Committed intent binds in publication order, each with the pointers its request carried."""
+    binds = []
+    for group in k.get("publications") or []:
+        if before is not None and group["publication_seq"] >= before:
+            break
+        facts = {fact["kind"]: fact["ref"] for fact in group["facts"]}
+        if {"intent", "plan_check", "baseline"} <= facts.keys():
+            binds.append({**facts, "publication_seq": group["publication_seq"]})
+    return binds
+
+
+def verify_reused_approval(root, workflow, k, approval, plan, *, direct=False):
+    """The bound approval covers only its own package and role scopes; one that a later bind replaced is spent."""
+    if not k.get("intent"):
+        return
+    from knowledge_plan_trace import verify_same_approval_revision
+    approval_ref = approval["knowledge_approval_ref"]
+    if pointer(root, workflow, k["intent"])["approval_ref"] == approval_ref:
+        verify_same_approval_revision(pointer(root, workflow, k["plan_check"]), plan, direct=direct)
+        if k.get("bound_scope") != scope_identity(approval):
+            reject("Same approval cannot move paths between role-specific scopes")
+    elif any(pointer(root, workflow, bound["intent"])["approval_ref"] == approval_ref for bound in _binds(k)):
+        raise CheckError("planning_trace_invalid", "Same approval cannot change approved planning trace or package: "
+                         "a later bind replaced this approval, so even the identical package requires new explicit approval")
+
+
+def _stranded_records(root, state, records, entry, seq):
+    """Implementation results the rewind `entry`, published at `seq`, cannot carry, so they are delivered again.
 
     Only disjoint units under the intent bound at the rewind may carry (`completion_record`).
     """
     from knowledge_execution_units import handover_hops
-    if state["history"][index]["to_state"] != "IMPLEMENTATION":
-        # The plan check may itself be the corrected, unreadable evidence; read it only where it decides.
+    if entry["to_state"] != "IMPLEMENTATION":
+        # The plan check may itself be the withdrawn, unreadable evidence; read it only where it decides.
         return set()
-    workflow = state["workflow_id"]
-    chain = [pointer(root, workflow, ref, historical=True)
-             for ref in state["execution"]["project_knowledge"].get("intent_provenance") or []]
-    bound = next((value for value in reversed(chain) if value["entry_sequence"] <= index), None)
-    carried = bound is not None and not handover_hops(pointer(root, workflow, bound["plan_check"], historical=True))
+    bound = next(reversed(_binds(state["execution"]["project_knowledge"], seq)), None)
+    carried = bound is not None and not handover_hops(
+        pointer(root, state["workflow_id"], bound["plan_check"], historical=True))
     return {position for position, (boundary, _) in enumerate(records)
-            if boundary["state"] == "IMPLEMENTATION" and boundary["entry_sequence"] <= index
+            if boundary["state"] == "IMPLEMENTATION" and boundary["entry_sequence"] < entry["sequence"]
             and not (carried and boundary.get("execution_unit_id")
                      and boundary["intent_digest"] == bound["intent"]["sha256"])}
 
 
-def current_delivery(root, state, records, *, before=None):
-    """Whether the latest of `records` may still leave the current stage at the frontier `before`.
+def current_delivery(root, state, records):
+    """Whether the latest of `records` may still leave the current stage.
 
     A result a correction withdrew exits nothing, whatever its outcome, and a phase re-entered by a
     rewind exits only on a delivery made since that entry.
     """
-    verify_corrections(root, state, before=before)
     stage, k = state["current_state"], state["execution"]["project_knowledge"]
     entry = next((item for item in reversed(state["history"])
                   if item["to_state"] == stage and item["from_state"] not in (stage, "BLOCKED")), None)
     if entry and entry.get("successor") and records[-1][0]["entry_sequence"] < entry["sequence"]:
         return False
     return len(records) - 1 not in corrected_records(
-        k, records, lambda ref: pointer(root, state["workflow_id"], ref, historical=True), before, returns=True)
+        k, records, lambda ref: pointer(root, state["workflow_id"], ref, historical=True), returns=True)
 
 
-def _bind_seq(root, state, value, groups):
-    """Publication in `groups` that committed the bind retained by the provenance `value`, else None."""
-    intent = pointer(root, state["workflow_id"], value["intent"], historical=True)
-    request = {"plan_check": value["plan_check"], "intent": value["intent"],
-               "baseline": {"ref": intent["baseline_ref"], "sha256": intent["baseline_digest"]},
-               **({"revision_decision": value["revision_decision"]} if value.get("revision_decision") else {})}
-    operation = (value.get("authorization") or {}).get("operation_id")
-    for group in groups:
-        if (group["phase"] == value["source_state"]
-                and all({"kind": kind, "ref": ref} in group["facts"] for kind, ref in request.items())
-                and (group["operation_id"] == operation
-                     or _recovered_bind(root, state, group["operation_id"], operation))):
-            return group["publication_seq"]
-    return None
+def _revision_chain(state, old, new):
+    """Whether dated revisions or reapprovals in `state["history"]` carried intent `old` to `new`.
 
-
-def _recovered_bind(root, state, committed, reserved):
-    """Whether bind operation `committed` finished the plan publication that `reserved` left pending."""
-    from knowledge_operations import _records
-    payload = None
-    for _, record in _records(root, state, historical=True):
-        request = record["request"]
-        if request["operation_id"] == committed and record["status"] == "committed" and request["action"] == "bind":
-            payload = request["payload"]
-        elif payload is not None and request["operation_id"] == reserved:
-            return record["status"] == "pending" and request["action"] == "bind" and request["payload"] == payload
-    return False
-
-
-def _revision_chain(root, state, records, old, new, entry, frontier):
-    """Whether dated revisions or reapprovals before history position `entry` carried intent `old` to `new`.
-
-    Every step after `old` needs its committed bind and then its own authorizing transition, all in
-    order and, in a replay, before the publication `frontier`. Without a log or a dated arm none counts.
-    """
-    from knowledge_transition_history import verify_retained_entry
-    workflow, k = state["workflow_id"], state["execution"]["project_knowledge"]
-    if not has_envelope(k) or frontier == 0:
-        return False
-    groups = [group for group in k["publications"] if frontier is None or group["publication_seq"] < frontier]
-    chain = [pointer(root, workflow, ref, historical=True) for ref in k.get("intent_provenance") or []]
-    digests = [value["intent"]["sha256"] for value in chain]
-    if old not in digests or new not in digests or digests.index(old) >= digests.index(new):
-        return False
-    steps = chain[digests.index(old):digests.index(new) + 1]
-    history = state["history"][:entry]
-    seqs = transition_seqs({"publications": groups}, history)
-
-    def authorizes(step, decision):
-        if not step.get("ordinary_decision"):
-            return False
-        if decision:
-            return step["event"] == "plan_revision_ready" and step["ordinary_decision"] == decision
-        return step["event"] == "approved" and step["from_state"] in ("PLAN_REVIEW", "REMEDIATION_APPROVAL")
-
-    last = 0
-    ends = [value["entry_sequence"] for value in steps[2:]] + [entry]
-    for previous, bound, end in zip(steps, steps[1:], ends):
-        index = next((index for index in range(bound["entry_sequence"], end)
-                      if authorizes(history[index], bound.get("revision_decision"))), None)
-        if bound["previous_intent"] != previous["intent"] or index is None:
-            return False
-        committed, authorized = _bind_seq(root, state, bound, groups), seqs.get(history[index]["sequence"])
-        if committed is None or authorized is None or not last < committed < authorized:
-            return False
-        _, value = verify_retained_entry(root, state, index, records)
-        if value["intent"] != bound["intent"] or value["plan_check"] != bound["plan_check"]:
-            return False
-        last = authorized
-    return True
-
-
-def reopened_work(root, state, boundary, records, prior, *, historical=False):
-    """Facts that may relax the predecessor rules: `(fresh head?, same or verified successor intent?)`.
-
-    Reads only what the attempt's own frontier knew: its closed prefix, its history entries and,
-    in a replay, the publications before its arm.
+    Every step after `old` needs its committed bind and then its own authorizing transition, in order.
     """
     k = state["execution"]["project_knowledge"]
-    frontier = publication_frontier(k, boundary["dispatch"]) if historical else None
-    entry = boundary["entry_sequence"]
-    state = {**state, "history": state["history"][:entry]}
+    binds = _binds(k)
+    digests = [bound["intent"]["sha256"] for bound in binds]
+    if old not in digests or new not in digests[digests.index(old) + 1:]:
+        return False
+    steps = binds[digests.index(old) + 1:digests.index(new) + 1]
+    ends = [bound["publication_seq"] for bound in steps[1:]] + [k["publication_seq"] + 1]
+    seqs = transition_seqs(k, state["history"])
+
+    def authorizes(entry, bound):
+        if any(entry.get(key) != bound[key] for key in ("intent", "plan_check")):
+            return False
+        if "revision_decision" in bound:
+            return (entry["event"] == "plan_revision_ready"
+                    and entry["ordinary_decision"] == bound["revision_decision"])
+        return entry["event"] == "approved" and entry["from_state"] in ("PLAN_REVIEW", "REMEDIATION_APPROVAL")
+
+    return all(any(bound["publication_seq"] < seqs.get(entry["sequence"], 0) < end and authorizes(entry, bound)
+                   for entry in state["history"])
+               for bound, end in zip(steps, ends))
+
+
+def reopened_work(root, state, boundary, records, prior):
+    """Facts that may relax the predecessor rules: `(fresh head?, same or verified successor intent?)`."""
+    k = state["execution"]["project_knowledge"]
     previous = prior[-1][0]
     fresh = prior[-1][1]["outcome"] == "accepted"
-    # Without a dated arm (no log, or an arm older than it) no exception is provable.
-    if fresh and has_envelope(k) and frontier != 0:
-        fresh = effective_work(root, state, records, before=frontier)[boundary["slot_id"]]["head"] is not None
+    # Without a log no exception is provable.
+    if fresh and has_envelope(k):
+        fresh = effective_work(root, state, records)[boundary["slot_id"]]["head"] is not None
         # The dispatch carries the current accepted dependency receipts; different ones were superseded.
         fresh = fresh and previous.get("unit_dependency_receipts") == boundary.get("unit_dependency_receipts")
         # Pinned PRE observations name the first unit without a fresh result; `verify_boundary` checks them.
-        fresh = fresh and not _pre_unit_stale(root, state, boundary, records, frontier)
+        fresh = fresh and not _pre_unit_stale(root, state, boundary, records)
     same = previous["intent_digest"] == boundary["intent_digest"]
-    return fresh, same or _revision_chain(root, state, records, previous["intent_digest"],
-                                          boundary["intent_digest"], entry, frontier)
+    return fresh, same or _revision_chain(state, previous["intent_digest"], boundary["intent_digest"])
 
 
-def _pre_unit_stale(root, state, boundary, records, frontier):
+def _pre_unit_stale(root, state, boundary, records):
     if "pre_unit" not in boundary:
         return False
     from knowledge_execution_units import verify_pre_rows
     state = {**state, "approval": boundary.get("approval_snapshot", state.get("approval")),
              "current_state": boundary["state"]}
-    verify_pre_rows(root, state, boundary["pre_unit"], records, before=frontier)
+    verify_pre_rows(root, state, boundary["pre_unit"], records)
     return True
 
 
-def check_retry_predecessor(boundary, prior, *, historical=False, reopened=None):
-    """Same derived attempt and predecessor rules for live and retained lineage.
+def check_retry_predecessor(boundary, prior, *, reopened=None):
+    """Derived attempt and predecessor rules of one work.
 
     The ordinal follows charged spend, so a native veto keeps it. `reopened()` supplies
     verified effective-work facts (`reopened_work`); without it an accepted result stays
@@ -749,8 +485,7 @@ def check_retry_predecessor(boundary, prior, *, historical=False, reopened=None)
     """
     attempt = boundary["attempt"]
     if type(attempt) is not int or attempt != spent(prior) + 1:
-        raise CheckError("retry_predecessor_invalid", "Historical slot attempt or retry lineage differs" if historical
-                         else "Caller cannot substitute the derived slot or attempt")
+        raise CheckError("retry_predecessor_invalid", "Caller cannot substitute the derived slot or attempt")
     if prior:
         previous, resolution = prior[-1]
         fresh = resolution["outcome"] == "accepted"
@@ -759,11 +494,11 @@ def check_retry_predecessor(boundary, prior, *, historical=False, reopened=None)
             fresh, same = reopened()
         if (fresh or not same or previous["state"] != boundary["state"] or previous["role"] != boundary["role"]
                 or previous.get("execution_unit_id") != boundary.get("execution_unit_id")):
-            raise CheckError("retry_predecessor_invalid", "Historical slot attempt or retry lineage differs" if historical
-                             else "Retry requires resolved unsuccessful predecessor under same intent and role")
+            raise CheckError("retry_predecessor_invalid",
+                             "Retry requires resolved unsuccessful predecessor under same intent and role")
 
 
-def attempt_blockers(root, workflow, k, *, historical=False):
+def attempt_blockers(root, workflow, k):
     """Forward-progress blockers (design §4.4) over the validated attempts and their resolutions.
 
     Transition, completion, inventory and the host guard read this one view, so a direct
@@ -774,16 +509,14 @@ def attempt_blockers(root, workflow, k, *, historical=False):
     from knowledge_projection import settled_attempts
     outcomes = {}
     for ref in k.get("boundary_history", []):
-        entry = pointer(root, workflow, ref, historical=historical)
+        entry = pointer(root, workflow, ref)
         outcomes[entry["dispatch_id"]] = entry["outcome"]
-    effective = settled_attempts(k, lambda ref: pointer(root, workflow, ref, historical=historical))
-    return progress_blockers((attempt for attempt, _, _ in _attempts(root, workflow, k, historical=historical)),
-                             outcomes, effective)
+    effective = settled_attempts(k, lambda ref: pointer(root, workflow, ref))
+    return progress_blockers((attempt for attempt, _, _ in _attempts(root, workflow, k)), outcomes, effective)
 
 
 def require_progress(root, state):
     """Refuse a forward move or completion while an integrated effect is unsettled or pending."""
-    verify_corrections(root, state)
     blockers = attempt_blockers(root, state["workflow_id"], state["execution"]["project_knowledge"])
     if blockers:
         item = blockers[0]
@@ -829,14 +562,13 @@ def _require_role_scope(approval, role, scope):
         raise CheckError("scope_exceeds_approval", "Dispatch scope exceeds role-specific approved paths")
 
 
-def _live_authority(root, state, intent, *, boundary=None, refusal):
-    from knowledge_provenance import check_live
-    provenance = check_live(root, state, intent)
-    if boundary is not None and (boundary.get("intent_provenance") != provenance
-                                 or boundary.get("approval_snapshot") != state["approval"]
+def _live_authority(state, *, boundary=None, refusal=None):
+    # `context` compares only the path union, so a path moved between role groups shows up here.
+    if state["execution"]["project_knowledge"].get("bound_scope") != scope_identity(state["approval"]):
+        reject("Approved role-specific scope differs from the bound approval")
+    if boundary is not None and (boundary.get("approval_snapshot") != state["approval"]
                                  or boundary.get("attempt_id") != attempt_identity(state["workflow_id"], boundary["dispatch_id"])):
         reject(refusal)
-    return provenance
 
 
 def attempt_identity(workflow, dispatch):
@@ -881,13 +613,12 @@ def writer_delta(root, workflow, k, boundary, controls):
 
 
 def _settle_delivered(root, workflow, k, boundary, receipt_ref, delivery):
-    """Settle the attempt's integration receipt by its accepted delivery (design §4.4, §5.2).
+    """Settle the attempt's integration receipt by its settling delivery (design §4.4, §5.2).
 
     The delivery names the receipt by `receipt_id` only and the settlement names both, so no
     record hashes one that hashes it back. Mutates `k`; returns the facts of this CAS,
     the settlement before the attempt record that links it.
     """
-    from knowledge_provenance import store
     linked = integration_link(root, workflow, k, boundary)
     if not linked or linked[1]["receipt_id"] != receipt_ref:
         reject("Delivery receipt link differs from the attempt's unsettled integration receipt")
@@ -900,14 +631,13 @@ def _settle_delivered(root, workflow, k, boundary, receipt_ref, delivery):
 
 
 def _settle_remediated(root, workflow, k, receipt_refs, delivery):
-    """Settle every receipt a remediation bound by its accepted delivery (design §4.4).
+    """Settle every receipt a remediation bound by its settling delivery (design §4.4).
 
     Same shape and CAS as `_settle_delivered`, with kind `remediated`; the fold keeps each
-    only while that delivery stays accepted, so withdrawing it reopens all of them.
+    only while that delivery stands, so withdrawing it reopens all of them.
     """
     if not receipt_refs:
         return []
-    from knowledge_provenance import store
     wanted, links = set(receipt_refs), []
     for aid, ref in list(k.get("attempts", {}).items()):
         attempt = pointer(root, workflow, ref)
@@ -930,10 +660,10 @@ def _settle_remediated(root, workflow, k, receipt_refs, delivery):
     return links
 
 
-def receipt_paths(root, workflow, k, receipt_refs, *, historical=False):
+def receipt_paths(root, workflow, k, receipt_refs):
     """Sorted path union of this workflow's integration receipts `receipt_refs` (design §4.4)."""
     from knowledge_projection import fold
-    receipts = fold(k, lambda ref: pointer(root, workflow, ref, historical=historical))["receipts"]
+    receipts = fold(k, lambda ref: pointer(root, workflow, ref))["receipts"]
     if any(rid not in receipts for rid in receipt_refs):
         reject("Remediation binds a receipt this workflow does not hold")
     return sorted({path for rid in receipt_refs for path in receipts[rid]["paths"]})
@@ -965,6 +695,9 @@ def same_work(boundary, held):
 
 def prepare(root, state, request, *, review=False, retiring=()):
     """Pre-dispatch evidence of the next attempt; no state change."""
+    if request.get("debt_refs") is not None or "consent" in request:
+        from knowledge_request_validation import validate_request
+        validate_request("arm" if "boundary" in request else "core-prepare", request)
     k, intent, workflow = context(root, state)
     from knowledge_operations import _active, _markers, _pending_integration
     if _pending_integration(root, state):
@@ -1008,12 +741,12 @@ def prepare(root, state, request, *, review=False, retiring=()):
     allocation = {"dispatch_id": did, "slot_id": slot, "attempt": attempt, "state": state["current_state"],
                   "role": role, "intent_digest": k["intent"]["sha256"],"entry_sequence":len(state["history"]), **unit_fields}
     preflight = _admission_frontier(root, state, intent, allocation, records, prior)
-    provenance = _live_authority(root, state, intent, refusal="Dispatch differs from approved intent")
+    _live_authority(state)
     common = {"workflow_id": workflow, "dispatch_id": did, "slot_id": slot, "attempt": attempt,
               "role": role, "state": state["current_state"], "intent_digest": k["intent"]["sha256"],
               "dispatch": request["dispatch"], "entry_sequence": len(state["history"]),
               "approval_snapshot": copy.deepcopy(state["approval"]),
-              "intent_provenance":provenance,"attempt_id":attempt_identity(workflow, did),
+              "attempt_id":attempt_identity(workflow, did),
               "artifact_allocation":dispatch_artifact_allocation(workflow,did,state["current_state"],role),
               **unit_fields}
     if review:
@@ -1138,8 +871,7 @@ def claim_dispatch(root, state, request, *, shared_checkout=False):
             or boundary.get("state") != state.get("current_state")
             or boundary.get("role") != state.get("active_agent") or state.get("status") != "running"):
         reject("Dispatch claim differs from armed role/state/intent")
-    _live_authority(root, state, intent, boundary=boundary,
-                    refusal="Claim differs from approval provenance or attempt")
+    _live_authority(state, boundary=boundary, refusal="Claim differs from approval or attempt")
     if not matches_artifact_allocation(workflow,boundary):
         reject("Claim requires original exact per-dispatch artifact allocation")
     dispatch, role, ownership = dispatch_identity(root, workflow, state, {"dispatch": boundary["dispatch"]},
@@ -1357,20 +1089,9 @@ def completed_blocked_review(root,state,boundary):
     return marker["state"]=="pending"
 
 
-def resolve(root,state,request,*,review=False,normalize=False):
-    proposal=_resolve(root,state,request,review=review,normalize=normalize)
-    workflow=state["workflow_id"]
-    resolution=proposal["resolution"]
-    boundary=pointer(root,workflow,resolution["boundary"])
-    from knowledge_artifact_history import manifest
-    resolution["artifact_snapshots"]=manifest(workflow,boundary,resolution,None if review else proposal["receipt"])
-    return proposal
-
-
-def _resolve(root, state, request, *, review=False, normalize=False):
+def resolve(root, state, request, *, review=False, normalize=False):
     k, intent, workflow = context(root, state)
     worktree.require_parent_idle(root,workflow)
-    closed(root, workflow, k)
     key = "expected_review" if review else "outstanding_boundary"
     active = k.get(key)
     if not active:
@@ -1405,7 +1126,7 @@ def _resolve(root, state, request, *, review=False, normalize=False):
     success = verified and payload.get("proposed_event") in success_events[boundary["state"]]
     if lifecycle["status"]!="completed" and (success or (review and payload.get("proposed_event")=="findings_found")):
         reject("Noncompleted native invocation cannot authorize ordinary success/findings")
-    lifecycle_fields={"native_lifecycle":lifecycle}
+    settled_fields={"native_lifecycle":lifecycle,"event":payload["proposed_event"]}
     if success and boundary["state"] in ("IMPLEMENTATION", "REMEDIATION"):
         if payload["result"]["compile_validation"]["result"] != "passed":
             reject("Successful implementation event contradicts compile validation")
@@ -1428,7 +1149,7 @@ def _resolve(root, state, request, *, review=False, normalize=False):
                         "dispatch_id": boundary["dispatch_id"], "boundary": active,
                         "outcome": "failed", "diagnostic": request["ordinary_evidence"],
                         "receipt": None, "return": request["return"], "acceptance": request["acceptance"], "claim": claim,
-                        **lifecycle_fields}}
+                        **settled_fields}}
         report_ref = state["artifacts"].get("review_report")
         if not isinstance(request.get("review_report"),dict):
             reject("Completed reviewer requires exact review report pointer")
@@ -1443,7 +1164,7 @@ def _resolve(root, state, request, *, review=False, normalize=False):
         resolution = {"contract": RESOLUTION, "workflow_id": workflow, "dispatch_id": boundary["dispatch_id"],
                       "boundary": active, "outcome": "accepted" if success else "failed", "diagnostic": request["ordinary_evidence"],
                       "receipt": boundary["readiness"], "return": request["return"], "acceptance": request["acceptance"], "claim": claim,
-                      "completed_review_cycle": boundary["cycle"] + 1, "review_report": request["review_report"], **lifecycle_fields}
+                      "completed_review_cycle": boundary["cycle"] + 1, "review_report": request["review_report"], **settled_fields}
         return {"review": receipt if success else None, "resolution": resolution, "ordinary_report": report}
     pointer(root, workflow, boundary["baseline"])
     preflight = pointer(root, workflow, boundary["preflight"])
@@ -1455,12 +1176,8 @@ def _resolve(root, state, request, *, review=False, normalize=False):
     receipt = reconcile(root, workflow, k, intent, "result", boundary=boundary, state=state, writer_paths=actual)
     verify_dispatch_registry(preflight, receipt)
     receipt.update(boundary=active, ordinary_return=request["return"], ordinary_evidence=request["ordinary_evidence"],
-                   ordinary_acceptance=request["acceptance"], ordinary_success=success, dispatch_claim=claim)
-    from knowledge_execution_units import unit_edits, verify_unit_edits
-    edits = unit_edits(root, state, boundary, actual, records)
-    if edits is not None:
-        receipt["unit_edits"] = edits
-        verify_unit_edits(root, state, boundary, receipt, actual, records, historical=False)
+                   ordinary_acceptance=request["acceptance"], ordinary_success=success, dispatch_claim=claim,
+                   actual_changed_paths=sorted(actual))
     if success and "execution_unit_id" in boundary:
         from knowledge_execution_units import make_completion, verify_completion
         receipt["execution_unit_completion"] = make_completion(root, boundary, actual,
@@ -1482,15 +1199,16 @@ def _resolve(root, state, request, *, review=False, normalize=False):
         projection=payload["result"]["pre_test_report" if boundary["state"]=="PRE_IMPLEMENT_TESTING" else "test_report"]
         if success or projection.get("report_ref") or state["execution"]["dispatch_return"].get("delivered_report"):
             from knowledge_transition import delivered_report
-            from knowledge_stage_evidence import validate_tester_delivery
-            receipt["tester_delivery"]=delivered_report(root,state,payload)
+            from knowledge_stage_evidence import demonstrated_passes, validate_tester_delivery
+            receipt["tester_delivery"]=delivered_report(root,state,payload["proposed_event"],result=projection)
             raw=pointer(root,workflow,receipt["tester_delivery"],json=False)
             if success and "delivery_dependencies" not in state["execution"]["dispatch_return"]:
                 # Keep existing success receipt shape for legacy sealed cycles.
-                receipt["stage_dependencies"]=dependent_evidence(root,state,payload)
+                receipt["stage_dependencies"]=dependent_evidence(root,state)
             else:
                 receipt["stage_dependencies"]=validate_tester_delivery(root,state,raw,
                     result=projection,event=payload["proposed_event"])
+            receipt.update(demonstrated_passes(root,workflow,boundary["state"],raw,receipt["stage_dependencies"]))
         if success and "pre_unit" in boundary:
             from knowledge_execution_units import pre_sealed
             results = (state["execution"]["dispatch_return"].get("pre_units") or {}).get("results", {})
@@ -1499,10 +1217,16 @@ def _resolve(root, state, request, *, review=False, normalize=False):
     resolution = {"contract": RESOLUTION, "workflow_id": workflow, "dispatch_id": boundary["dispatch_id"],
                   "boundary": active, "outcome": "accepted" if success else "failed",
                   "diagnostic": request["ordinary_evidence"], "return": request["return"], "acceptance": request["acceptance"], "claim": claim,
-                  **lifecycle_fields}
-    linked = integration_link(root, workflow, k, boundary) if success else None
+                  **settled_fields}
+    if "tester_delivery" in receipt:
+        resolution["tester_report"] = {key: projection[key] for key in ("status", "cycle_token")}
+    # The tester's sealed part is delivered once only production failures remain; the tests still failed.
+    if (boundary["state"] == "TESTING" and "tester_delivery" in receipt and projection["status"] == "failed"
+            and payload["proposed_event"] == "production_failure" and lifecycle["status"] == "completed"):
+        resolution["settles_debt"] = True
+    linked = integration_link(root, workflow, k, boundary) if settles_debt(resolution) else None
     if linked:
-        # An accepted delivery of an integrated attempt binds its receipt (design §5.2).
+        # A settling delivery of an integrated attempt binds its receipt (design §5.2).
         resolution["receipt_ref"] = linked[1]["receipt_id"]
     return {"receipt": receipt, "ordinary_report": report, "resolution": resolution}
 
@@ -1519,24 +1243,19 @@ def _resolution_fragment(root, state, request, proposal, *, review):
             reject("Result receipt differs from actual reconciliation")
         resolution["receipt"] = request["receipt"]
         updated["results"].append({"dispatch_id": resolution["dispatch_id"], "evidence": request["receipt"]})
-    if "normalized_return" in proposal:
-        resolution["normalized_return"] = proposal["normalized_return"]
     if pointer(root, workflow, request["resolution"]) != resolution:
         reject("Resolution evidence differs from actual result")
-    from knowledge_artifact_history import publish as publish_artifacts
     boundary=pointer(root,workflow,resolution["boundary"])
-    publish_artifacts(root,workflow,boundary,resolution,None if review else proposal["receipt"])
     links = []
     if not review and "receipt_ref" in resolution:
         links = _settle_delivered(root, workflow, updated, boundary, resolution["receipt_ref"], request["resolution"])
-    if not review and resolution["outcome"] == "accepted":
+    if not review and settles_debt(resolution):
         from knowledge_operations import remediation_receipts
         links += _settle_remediated(root, workflow, updated, remediation_receipts(root, state, resolution["boundary"]),
                                     request["resolution"])
     updated.setdefault("boundary_history", []).append(request["resolution"])
     updated["expected_review" if review else "outstanding_boundary"] = None
     updated.pop("dispatch_claim", None)
-    closed(root, workflow, updated)
     result = {"outcome": "resolved", "project_knowledge": updated,
               "ordinary_success": resolution["outcome"] == "accepted", **ceiling_warnings(state, boundary)}
     if links:
@@ -1547,105 +1266,21 @@ def _resolution_fragment(root, state, request, proposal, *, review):
     return result
 
 
-def normalized_preparation(root,workflow,boundary,resolution,projection,*,historical=False):
-    """Replay explicit preparation compile reference from retained exact bytes."""
-    from knowledge_delivery_revision import snapshot_ref
-    from knowledge_stage_evidence import project_preparation_compile
-    if boundary.get("state")!="PREPARE_CODEBASE" or resolution.get("outcome")!="accepted":
-        reject("Compile reference projection requires accepted preparation")
-    receipt=pointer(root,workflow,resolution["receipt"],historical=historical)
-    dependencies=receipt.get("stage_dependencies",{})
-    def retained(slot):
-        original=dependencies.get(slot)
-        if not isinstance(original,dict) or set(original)!={"ref","sha256"}:
-            reject("Preparation reference projection lacks exact "+slot+" dependency")
-        saved=snapshot_ref(workflow,original["sha256"])
-        if {"original":original,"snapshot":saved} not in resolution.get("artifact_snapshots",[]):
-            reject("Preparation reference projection lacks retained "+slot+" snapshot")
-        return original,saved,pointer(root,workflow,saved,historical=historical)
-    manifest,_,manifest_data=retained("manifest")
-    compile_pointer,compile_snapshot,actual=retained("compile")
-    payload=projection["envelope"]
-    provenance=pointer(root,workflow,boundary["intent_provenance"],historical=historical)
-    intent_pointer=provenance["intent"]
-    if intent_pointer["sha256"]!=boundary["intent_digest"]:
-        reject("Retained preparation intent differs from boundary")
-    intent=pointer(root,workflow,intent_pointer,historical=historical)
-    plan_identity={"path":intent["plan_ref"],"sha256":intent["plan_digest"]}
-    declaration=manifest_data.get("compile_validation_ref")
-    if (manifest_data.get("workflow_id")!=workflow
-            or payload["result"].get("codebase_preparation_manifest_ref")!=manifest["ref"]
-            or not isinstance(declaration,dict) or declaration.get("path")!=compile_pointer["ref"]
-            or manifest_data.get("implementation_plan_ref")!=plan_identity
-            or declaration.get("plan_snapshot_ref")!=plan_identity):
-        reject("Retained compile reference differs from pinned preparation manifest")
-    envelope=project_preparation_compile(payload,compile_pointer,actual)
-    return {**projection,"envelope":envelope,
-            "compile_evidence":{"original":compile_pointer,"snapshot":compile_snapshot}}
+def index(state):
+    items=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs")
+    if not isinstance(items,list):
+        raise CheckError("core_result_lineage_invalid","Expected ordinary result index")
+    return items
 
 
-def normalized_return_projection(root,workflow,boundary,resolution,*,historical=False,stage=False):
-    """Derive omitted identity and compile facts only from exact retained bytes."""
-    from knowledge_artifact_history import retain_bytes, publish
-    from knowledge_delivery_revision import snapshot_ref
-    from knowledge_lifecycle import verify_retained
-    from check_result_contract import normalize_envelope_v1
-    from knowledge_stage_evidence import has_preparation_compile_reference
-    if resolution.get("result_candidate") is not None or resolution.get("correction_lineage"):
-        reject("Normalized return cannot reinterpret candidate or correction history")
-    lifecycle=resolution.get("native_lifecycle")
-    if not isinstance(lifecycle,dict) or lifecycle.get("status") not in ("completed","failed","aborted"):
-        reject("Normalized return requires actual terminal lifecycle")
-    claim=pointer(root,workflow,resolution["claim"],historical=historical)
-    if claim!={"contract":CLAIM,"workflow_id":workflow,"boundary":resolution["boundary"],
-              "dispatch_id":boundary["dispatch_id"],"intent_digest":boundary["intent_digest"]}:
-        reject("Normalized return claim differs from exact boundary")
-    verify_retained(root,workflow,resolution["boundary"],boundary,resolution["claim"],lifecycle,historical=historical)
-    dispatch=pointer(root,workflow,boundary["dispatch"],historical=historical)
-    if not normalized_variant(boundary,dispatch):
-        reject("Normalized return has unsupported dispatch variant")
-    snapshots={}
-    for field,name in (("return","raw_snapshot"),("diagnostic","ordinary_snapshot"),("acceptance","acceptance_snapshot")):
-        original=resolution[field]
-        check_pointer_identity(root,workflow,original,historical=historical)
-        saved=snapshot_ref(workflow,original["sha256"])
-        if stage and retain_bytes(root,workflow,pointer(root,workflow,original,json=False))!=saved:
-            reject("Normalized ordinary input snapshot differs: "+field)
-        pointer(root,workflow,saved,json=False,historical=historical)
-        snapshots[name]=saved
-    try:
-        raw=pointer(root,workflow,snapshots["raw_snapshot"],json=False,historical=historical)
-        payload,errors=extract_payload(raw.decode("utf-8-sig"))
-        envelope,errors=normalize_envelope_v1(dispatch,payload,errors)
-    except (UnicodeError,Refusal,KeyError,TypeError) as exc:
-        reject("Retained return normalization refused: "+str(exc))
-    if errors or not isinstance(envelope,dict):
-        reject("Retained return normalization invalid")
-    projection={"contract":"knowledge-normalized-return/v3","dispatch":boundary["dispatch"],
-                "claim":resolution["claim"],"raw_return":resolution["return"],**snapshots,"envelope":envelope}
-    if has_preparation_compile_reference(envelope):
-        if stage:
-            receipt=pointer(root,workflow,resolution["receipt"])
-            publish(root,workflow,boundary,resolution,receipt)
-        projection=normalized_preparation(root,workflow,boundary,resolution,projection,historical=historical)
-    elif payload==envelope:
-        reject("Normalized return requires an actual omitted identity or compile reference")
-    report=pointer(root,workflow,snapshots["acceptance_snapshot"],historical=historical)
-    event=projection["envelope"].get("proposed_event")
-    if (report.get("result_contract")!="result-contract/v1" or report.get("dispatch_id")!=boundary["dispatch_id"]
-            or report.get("variant")!=dispatch["variant"] or report.get("schema")!={"outcome":"valid","errors":[]}
-            or report.get("dispatch_boundary")!={"outcome":"verified","reasons":[]}
-            or report.get("transition")!={"outcome":"not_evaluated","proposed_event":event,"in_allowed_events":True}
-            or event not in dispatch["allowed_events"] or report.get("transition_authorized") is not False):
-        reject("Normalized acceptance differs from retained ordinary return")
-    return projection
+def matches(state,did):
+    return [item for item in index(state) if isinstance(item,dict) and item.get("dispatch_id")==did]
 
 
 def verify_finalization_before_cas(root,state,request,proposal):
     """Recheck authority and perishable evidence immediately before the sole CAS."""
-    from knowledge_result_lineage import matches
     from knowledge_lifecycle import for_resolution
-    k,intent,workflow=context(root,state)
+    k,_,workflow=context(root,state)
     if k.get("outstanding_boundary") and k.get("expected_review"):
         reject("Ambiguous finalization boundaries before CAS")
     active=k.get("outstanding_boundary") or k.get("expected_review")
@@ -1671,13 +1306,9 @@ def verify_finalization_before_cas(root,state,request,proposal):
         if fresh["receipt"]!=pointer(root,workflow,proposal["receipt"]):
             reject("Finalization evidence changed before CAS")
         expected["receipt"]=proposal["receipt"]
-    if normalize:
-        expected["normalized_return"]=normalized_return_projection(root,workflow,boundary,expected)
     if expected!=resolution:
         reject("Finalization projection changed before CAS")
-    closed(root,workflow,proposal["project_knowledge"])
-    _live_authority(root,state,intent,boundary=boundary,
-                    refusal="Finalization attempt or intent provenance changed before CAS")
+    _live_authority(state,boundary=boundary,refusal="Finalization attempt or approval changed before CAS")
     worktree.require_parent_idle(root,workflow)
     if for_resolution(root,workflow,active,boundary,claim)!=resolution.get("native_lifecycle"):
         reject("Finalization lifecycle changed before CAS")
@@ -1690,12 +1321,9 @@ def finalize_return(root, state, request):
     a pre-CAS failure grants no authority and does not block another attempt.
     """
     from knowledge_request_validation import validate_request
-    from knowledge_result_lineage import index, matches
-    from knowledge_provenance import store
 
     validate_request("finalize-return",request)
     k,_,workflow=context(root,state)
-    closed(root,workflow,k)
     active=k.get("outstanding_boundary") or k.get("expected_review")
     if active!=request["boundary"]:
         reject("Finalization requires the exact outstanding boundary")
@@ -1731,9 +1359,6 @@ def finalize_return(root, state, request):
     else:
         receipt=store(root,workflow,"finalization-receipt",proposal["receipt"])
         base_resolution={**proposal["resolution"],"receipt":receipt}
-    if normalize:
-        proposal["normalized_return"]=normalized_return_projection(root,workflow,boundary,base_resolution,stage=True)
-        base_resolution["normalized_return"]=proposal["normalized_return"]
     resolution=store(root,workflow,"finalization-resolution",base_resolution)
     commit_request={**resolution_request,"receipt":receipt,"resolution":resolution}
     committed=_resolution_fragment(root,candidate,commit_request,proposal,review=review)
@@ -1743,27 +1368,27 @@ def finalize_return(root, state, request):
 
 
 def complete(root, state):
-    """Final reconciliation of the accepted review: a PASS receipt, or `failed` naming the missing approved documents."""
+    """Final reconciliation of the accepted review: a PASS receipt, or `failed` naming the missing approved documents.
+
+    Both rest on the exact bytes of the final TESTING report. A caller that publishes later reads that
+    digest again right before its CAS.
+    """
     k, intent, workflow = context(root, state)
     records = closed(root, workflow, k)
     review = k.get("review")
     # A review delivery a successor withdrew is still physically accepted; it no longer completes.
     from knowledge_projection import withdrawn_deliveries
-    # Legacy states without a boundary history or projection log carry no withdrawal.
-    history = k.get("boundary_history", [])
-    final = history[-1] if records and history else None
-    if final is not None:
-        verify_corrections(root, state)
-    withdrawn = final is not None and (final["ref"], final["sha256"]) in withdrawn_deliveries(
-        k, lambda ref: pointer(root, workflow, ref))
+    withdrawn = withdrawn_deliveries(k, lambda ref: pointer(root, workflow, ref))
+    effective = [pair for ref, pair in zip(k.get("boundary_history", []), records)
+                 if (ref["ref"], ref["sha256"]) not in withdrawn]
     if (state["current_state"] != "CODE_REVIEW" or k.get("outstanding_boundary") or k.get("expected_review") or k.get("dispatch_claim")
             or not review or review["cycle"] != state["execution"]["review_cycle"]
             or not records or records[-1][0]["contract"] != REVIEW
-            or records[-1][1]["outcome"] != "accepted" or withdrawn
+            or records[-1][1]["outcome"] != "accepted" or effective[-1:] != records[-1:]
             or records[-1][1]["boundary"] != review["boundary"]):
         reject("Completion requires current actual accepted reviewer and no outstanding boundary")
     from knowledge_operations import audit_attempts
-    audit_attempts(root, state, records, completion=True)
+    audit_attempts(root, state, effective)
     require_progress(root, state)
     final_boundary, final_resolution = records[-1]
     if "completed_review_cycle" in final_resolution and (
@@ -1772,6 +1397,18 @@ def complete(root, state):
             or final_resolution.get("review_report") != {"ref":review["report_ref"],"sha256":review["report_sha256"]}):
         reject("Current accepted review differs from committed completed cycle/report")
     evidence_bytes(root, review["report_ref"], review["report_sha256"])
+    # `audit_attempts` proved that an accepted TESTING delivery is still effective.
+    boundary, tested = next(pair for pair in reversed(effective) if pair[0]["contract"] == MUTATION)
+    delivered = state["execution"].get("dispatch_return", {}).get("delivered_report")
+    if (boundary["state"] != "TESTING" or tested["event"] != "tests_passed" or not delivered
+            or pointer(root, workflow, tested["receipt"]).get("tester_delivery") != delivered
+            or delivered["ref"] != state["artifacts"].get("test_report")):
+        reject("Completion requires the delivered report of the current final test pass")
+    report = pointer(root, workflow, delivered)
+    conclusion = report["conclusion"]
+    if (report["status"] != "passed" or report["cycle_token"] != tested["tester_report"]["cycle_token"]
+            or conclusion["result"] != "passed" or conclusion["blocking_failures"] or report.get("failures")):
+        reject("Final tester evidence does not support completion")
     output = reconcile(root, workflow, k, intent, "complete", review=review["evidence"],state=state)
     output.update(review_boundary=review["boundary"], review_cycle=review["cycle"],
                   review_report_sha256=review["report_sha256"])

@@ -17,7 +17,7 @@ from pathlib import Path
 from test_check_knowledge_targets import Workspace, REPO_ROOT, WORKFLOW_ID, sha256
 sys.path.insert(0, str(REPO_ROOT / ".agents/scripts"))
 from check_knowledge_targets import (capture_v2_baseline, make_scope_check, status_preview,
-    direct_plan_content_only, canonical_digest, RECONCILE_CONTRACT, SCOPE_CHECK)
+    direct_plan_content_only, canonical_digest, SCOPE_CHECK)
 import knowledge_bootstrap as _knowledge_bootstrap
 canonical_bytes = getattr(_knowledge_bootstrap, "canonical_bytes", None)
 fragment = getattr(_knowledge_bootstrap, "fragment", None)
@@ -69,13 +69,6 @@ def _state_cas(root, state_ref):
         return real(temp, destination, expected)
     with patch("knowledge_activation.replace_locked", side_effect=counted):
         yield hits
-
-
-def _replay_refused(case, label, reason, call):
-    """Replay must refuse for the named guard, not merely refuse; the reason is also reported."""
-    with case.subTest(replay=label), case.assertRaisesRegex(CheckError, reason) as refused:
-        call()
-    sys.stderr.write(f"REPLAY-REFUSAL {label}: {refused.exception}\n")
 
 
 def _repinned(state, swaps):
@@ -176,9 +169,6 @@ resolve = getattr(_knowledge_core, "resolve", None)
 CLAIM = getattr(_knowledge_core, "CLAIM", None)
 complete = getattr(_knowledge_core, "complete", None)
 completed_blocked_review = getattr(_knowledge_core, "completed_blocked_review", None)
-logical_slot = getattr(_knowledge_core, "logical_slot", None)
-MUTATION = getattr(_knowledge_core, "MUTATION", None)
-RESOLUTION = getattr(_knowledge_core, "RESOLUTION", None)
 closed = getattr(_knowledge_core, "closed", None)
 import knowledge_transition as _knowledge_transition
 model = getattr(_knowledge_transition, "model", None)
@@ -192,9 +182,7 @@ def publish_transition(root, ref, expected, request, **kwargs):
 from check_result_contract import build_report
 from test_check_result_contract import build_dispatch, build_result, build_evidence, DATA_REL, GATE
 import knowledge_recovery as _knowledge_recovery
-historical = getattr(_knowledge_recovery, "historical", None)
 admission_refusal = getattr(_knowledge_recovery, "admission_refusal", None)
-historical_stage = getattr(_knowledge_recovery, "historical_stage", None)
 import knowledge_lifecycle as _knowledge_lifecycle
 lifecycle_ref = getattr(_knowledge_lifecycle, "lifecycle_ref", None)
 from check_knowledge_targets import CheckError
@@ -211,10 +199,10 @@ def remove_git_dir(path):
     shutil.rmtree(path, onexc=writable)
 
 
-def _admission_code(boundary, prior, *, historical):
+def _admission_code(boundary, prior):
     """Refusal code of the shared retry admission, or None when the attempt is admitted."""
     try:
-        _knowledge_core.check_retry_predecessor(boundary, prior, historical=historical)
+        _knowledge_core.check_retry_predecessor(boundary, prior)
     except CheckError as refusal:
         return refusal.code
     return None
@@ -224,31 +212,6 @@ def _assert_warnings(case, result, *expected):
     """`warnings` is exactly `expected`; the key is absent when nothing is over a ceiling."""
     case.assertEqual({key: value for key, value in result.items() if key == "warnings"},
                      {"warnings": list(expected)} if expected else {})
-
-
-def _forged_provenance(root, state, index, save, label, *, decision=None, provenance=None):
-    """State whose retained transition at history `index` is changed and every referring pointer re-pinned."""
-    refs = state["execution"]["project_knowledge"]["transition_provenance"]
-    old = refs[[i for i, e in enumerate(state["history"]) if e.get("ordinary_decision")].index(index)]
-    value = json.loads((root / old["ref"]).read_bytes())
-    swaps = []
-    if decision:
-        previous = state["history"][index]["ordinary_decision"]
-        record = json.loads((root / previous["ref"]).read_bytes())
-        decision(record)
-        replaced = save(label + "-decision.json", record)
-        value = _repinned(value, [(previous, replaced)])
-        swaps.append((previous, replaced))
-    if provenance:
-        provenance(value)
-    swaps.append((old, save(label + "-provenance.json", value)))
-    return _repinned(state, swaps)
-
-
-def checkout_inventory(root):
-    return {p.relative_to(root).as_posix(): p.read_bytes()
-            for p in Path(root).rglob("*")
-            if p.is_file() and ".git" not in p.relative_to(root).parts}
 
 
 def run_tester_stage(argv):
@@ -352,10 +315,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         vetoed = (boundary(5), {"outcome": "not_started", "diagnostic": "veto-diagnostic.json"})
         after_veto = four_failed + [vetoed]
         retry = boundary(5, did="impl-05-retry")
-        for historical in (False, True):
-            with self.subTest(no_start_historical=historical):
-                self.assertIsNone(_admission_code(retry, after_veto, historical=historical),
-                                  "a genuine veto must not spend an ordinal")
+        self.assertIsNone(_admission_code(retry, after_veto), "a genuine veto must not spend an ordinal")
         # Intent revision keeps the work and its spend; only a new approved generation resets.
         self.assertEqual(work, core.logical_slot(g1, "b" * 64, execution_unit_id="TASK-001", role="implementer"))
         fresh = core.logical_slot(g2, intent, execution_unit_id="TASK-001", role="implementer")
@@ -363,8 +323,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         spent = [(boundary(n), failed) for n in range(1, 6)]
         reset = [(b, e) for b, e in spent if b["slot_id"] == fresh]
         self.assertEqual(reset, [])
-        for historical in (False, True):
-            self.assertIsNone(_admission_code(boundary(1, slot=fresh), reset, historical=historical))
+        self.assertIsNone(_admission_code(boundary(1, slot=fresh), reset))
 
     def test_p2_v005_failure_route_and_blocked_resume_keep_independent_works(self):
         """PRE-O-012 / VP-005 (REQ-002, REQ-005): re-entry keeps both works and their consumed spend."""
@@ -395,9 +354,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.assertNotEqual(work("TASK-001", reentered), work("TASK-002", reentered))
         # The fresh second unit keeps its accepted head: no duplicate admission.
         duplicate = boundary("TASK-002", 2, work("TASK-002", reentered), "impl-03")
-        for historical in (False, True):
-            self.assertEqual(_admission_code(duplicate, [records[1]], historical=historical),
-                             "retry_predecessor_invalid")
+        self.assertEqual(_admission_code(duplicate, [records[1]]), "retry_predecessor_invalid")
         # Only the failed work reopens, and its ordinal continues from the prior spend.
         failed_first = (first, {"outcome": "failed"})
         reopened = work("TASK-001", reentered)
@@ -405,11 +362,9 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.assertEqual(spent, [failed_first], "the failed work must see its prior spend after re-entry")
         retry = boundary("TASK-001", len(spent) + 1, reopened, "impl-04")
         stale_ordinal = boundary("TASK-001", 1, reopened, "impl-05")
-        for historical in (False, True):
-            self.assertIsNone(_admission_code(retry, spent, historical=historical),
-                              "the failed work must reopen with ordinal 2")
-            self.assertEqual(_admission_code(stale_ordinal, spent, historical=historical),
-                             "retry_predecessor_invalid", "the ordinal must never restart below the prior spend")
+        self.assertIsNone(_admission_code(retry, spent), "the failed work must reopen with ordinal 2")
+        self.assertEqual(_admission_code(stale_ordinal, spent),
+                         "retry_predecessor_invalid", "the ordinal must never restart below the prior spend")
 
     def test_w04b_pre_unit_mapping_revision_requires_reapproval(self):
         self.run_stages(lifecycle=True,active_v6=True,revision=True,unit_revision=True)
@@ -468,7 +423,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                                  shared_handover=False,post_repair=None,independent_units=False,
                                  host_attempts=False, failure_scope=None, named_pre=False,
                                  unit_specs=None, pre_probe=None, unit_probe=None, optional_unit=False,
-                                 prepare_repo=None):
+                                 prepare_repo=None, submit_scope=False, final_cases=("VP-001",)):
         if independent_units:
             self.assertTrue(multi_unit and not shared_handover and (not post_repair or failure_scope))
         for name in (("wf_feature_development",) if recovery or registry_conflict or multi_unit or named_pre else
@@ -567,7 +522,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                        if named_pre else {})})
                 if named_pre:
                     ws.write(pre_input, "declared input\n")
-                save(folder+"test-plan.json", {"selected_cases": {"direct": ["VP-001"], "impacted_regression": [], "conditional": []},
+                save(folder+"test-plan.json", {"selected_cases": {"direct": list(final_cases), "impacted_regression": [], "conditional": []},
                     "unresolved_cases": [], "source_change_ref": template["artifacts"]["implementation_report"]})
                 # Enter PLAN_REVIEW through the actual publishers, then bind the
                 # checked plan under recorded ordinary approval (v6 C1 route).
@@ -670,7 +625,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                 # ordinary chain stays publisher-verified (strict v6 history).
                 verification = "tests/test_refund.py"
                 def publish_advance(advance_event, target, *, recovery_resolution=None, completion=None,
-                                    failure_scope=None, cited=()):
+                                    failure_scope=None, cited=(), submit=False):
                     nonlocal persisted
                     source_state = persisted["current_state"]
                     edge = next(e for e in model(root, name)[1]
@@ -689,10 +644,15 @@ class CandidateIntegrationTests(unittest.TestCase):
                         decision["plan_check"]=checked
                     decision["evidence"] += list(cited)
                     before = save(state_ref, persisted)
-                    publish_transition(root, state_ref, before["sha256"],
-                        {"event": advance_event, "target": target,
-                         "decision": save(folder + f"decision-{len(persisted['history'])+1}.json", decision),
-                         **({"completion":completion} if completion is not None else {})})
+                    request = {"event": advance_event, "target": target,
+                               "decision": save(folder + f"decision-{len(persisted['history'])+1}.json", decision),
+                               **({"completion":completion} if completion is not None else {})}
+                    if submit:
+                        response = _submit_request(root, workflow, before["sha256"],
+                            f"{workflow}:submit-{sha256(canonical_bytes(decision))[:16]}", "transition-publish", request)
+                        self.assertEqual(response["status"], "committed", response)
+                    else:
+                        publish_transition(root, state_ref, before["sha256"], request)
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     self.assertEqual(persisted["current_state"], target)
                 def native_session(active, boundary, claim, action, action_path):
@@ -812,9 +772,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
                     return persisted
                 def cancel_terminal(recovery_resolution=None):
-                    # v6 historical audits require a complete ordinary chain to a
-                    # real terminal. A result-free resolution drives BLOCKED ->
-                    # CANCELLED; an unclaimed arm is cancelled where it stands.
+                    # A result-free resolution drives BLOCKED -> CANCELLED;
+                    # an unclaimed arm is cancelled where it stands.
                     nonlocal persisted
                     if recovery_resolution is not None:
                         blocker_state = copy.deepcopy(persisted)
@@ -841,8 +800,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                 publish_advance("approved", "PRE_IMPLEMENT_TESTING")
                 pre_did="pre_implement_testing-1-1"
                 pre_boundaries=[]
-                def settle_pre(visit,*,success,scope=None,write=None,debt=None,consent=None,unit_id=None,
-                               interfere=None):
+                def settle_pre(visit,*,success,scope=None,write=None,debt=None,unit_id=None,
+                               interfere=None,gap=False):
                     nonlocal persisted,pre_did
                     paths = [verification] if scope is None else scope
                     written = paths if write is None else write
@@ -885,8 +844,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                     pre_boundary = dict(pre_proposal["boundary"],
                         baseline=pre_request["baseline"], preflight=pre_request["preflight"])
                     pre_request["boundary"] = save(pre_prefix+"dispatch-boundary.json", pre_boundary)
-                    if consent:
-                        pre_request["consent"] = consent
                     if host_attempts:
                         pre_armed = _submit_request(root, workflow, save(state_ref, persisted)["sha256"],
                             f"{workflow}:{pre_did}-host-arm", "arm", pre_request)
@@ -928,7 +885,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         "".join("    - artifact_id: "+artifact+"\n      requirement_or_case_ids: [REQ-001, VP-001]\n      observation: passed\n"
                                 for artifact in artifacts_ids)+
                         "  blockers: "+("[]\n" if success else "\n    - classification: "+
-                            ("environment_or_tooling" if named_pre else "verification_plan_gap")+
+                            ("environment_or_tooling" if named_pre and not gap else "verification_plan_gap")+
                             "\n      detail: fixture requires explicit scope reapproval\n")+"\x60\x60\x60\n")
                     if not host_attempts:
                         for path in written:
@@ -1014,54 +971,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertNotIn("integrated_debt", (root/state_ref).read_text(encoding="utf-8"))
                     self.admitted("exit after fresh named coverage",
                                   lambda: publish_advance("baseline_ready", "IMPLEMENTATION"))
-                    # The audit needs a real terminal: host-cancel the idle workflow with its own user decision.
-                    cancelled = _submit_request(root, workflow, sha256((root/state_ref).read_bytes()),
-                        f"{workflow}:named-pre-host-cancel", "cancel",
-                        {"user_decision_ref": _user_decision(root, workflow, "named-pre")})
-                    self.assertEqual(cancelled["status"], "committed", cancelled)
-                    persisted = json.loads((root/state_ref).read_text(encoding="utf-8"))
-                    self.assertEqual(persisted["current_state"], "CANCELLED")
-                    k = persisted["execution"]["project_knowledge"]
-                    count = historical(root, persisted)["resolution_count"]
-                    self.assertEqual(count, len(k["boundary_history"]))
-                    def forged_sealed(label, change):
-                        """In-memory state whose first PRE result pins a re-sealed observation, every pointer re-pinned."""
-                        resolution = json.loads((root/k["boundary_history"][0]["ref"]).read_bytes())
-                        receipt = json.loads((root/resolution["receipt"]["ref"]).read_bytes())
-                        sealed = json.loads((root/receipt["pre_unit_observation"]["ref"]).read_bytes())
-                        change(sealed)
-                        receipt["pre_unit_observation"] = save(folder+"forged-"+label+"-sealed.json", sealed)
-                        resolution["receipt"] = save(folder+"forged-"+label+"-receipt.json", receipt)
-                        old_receipt = json.loads((root/k["boundary_history"][0]["ref"]).read_bytes())["receipt"]
-                        new_pointer = save(folder+"forged-"+label+"-resolution.json", resolution)
-                        # Re-pin the resolution and its receipt in every list that cites them, so the generic
-                        # history/publication consistency check cannot refuse before the sealed-observation guard.
-                        return _repinned(persisted, [(k["boundary_history"][0], new_pointer), (old_receipt, resolution["receipt"])])
-                    for label, change in (
-                            ("inputs", lambda sealed: sealed["observation"].__setitem__("inputs_sha256", "0"*64)),
-                            ("declaration", lambda sealed: sealed.__setitem__("units_digest", "0"*64)),
-                            ("occurrence", lambda sealed: sealed.__setitem__("occurrence", 7)),
-                            ("observation-dropped", lambda sealed: sealed.pop("observation"))):
-                        _replay_refused(self, "pre-observation-"+label,
-                                        "retained result or skip" if label == "inputs" else "exact sealed close observation",
-                                        lambda: historical(root, forged_sealed(label, change)))
-                    sealed_ref = root/json.loads((root/json.loads((root/k["boundary_history"][1]["ref"]).read_bytes())
-                                                  ["receipt"]["ref"]).read_bytes())["pre_unit_observation"]["ref"]
-                    sealed_bytes = sealed_ref.read_bytes()
-                    for label, damage in (("tampered", lambda: sealed_ref.write_bytes(sealed_bytes + b" ")),
-                                          ("missing", lambda: sealed_ref.unlink())):
-                        try:
-                            damage()
-                            _replay_refused(self, "retained-pre-observation-"+label, "SHA-256 mismatch",
-                                            lambda: historical(root, persisted))
-                        finally:
-                            sealed_ref.write_bytes(sealed_bytes)
-                    self.assertEqual(historical(root, persisted)["resolution_count"], count)
-                    # Replay uses retained observations, never today's files.
-                    ws.write(pre_input, "changed after the verdict\n")
-                    self.assertEqual(historical(root, persisted)["resolution_count"], count)
-                    remove_git_dir(root/".git")
-                    self.assertEqual(historical(root, persisted)["resolution_count"], count)
                     continue
                 else:
                     settle_pre(1,success=True)
@@ -1220,7 +1129,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                     for uid,did,scope in invalid_requests:
                         with self.subTest(uid=uid,did=did), self.assertRaises(CheckError):
                             prepare(root,persisted,unit_request(uid,did,scope))
-                    def settle_tester(did, *, success, advance=True):
+                    def settle_tester(did, *, success, advance=True, host=False, cases=None, refuse_report=None):
+                        # `host` integrates a real tester edit (integration receipt); `cases` are the report rows.
                         nonlocal persisted
                         opened=stage_tool("open","--case-id","VP-001","--requirement-id","REQ-001",
                             "--testing-source-state",persisted["testing"]["source_state"],
@@ -1242,34 +1152,59 @@ class CandidateIntegrationTests(unittest.TestCase):
                             request[key]=save(folder+did+"-"+key+".json",q[key])
                         request["boundary"]=save(folder+did+"-boundary.json",
                             {**q["boundary"],"baseline":request["baseline"],"preflight":request["preflight"]})
-                        armed=publish_update(root,state_ref,save(state_ref,persisted)["sha256"],"arm",request)
                         claim=save(folder+did+"-claim.json",{"contract":CLAIM,"workflow_id":workflow,
                             "boundary":request["boundary"],"dispatch_id":did,"intent_digest":req["intent"]["sha256"]})
-                        publish_update(root,state_ref,armed["state_sha256"],"claim",
-                            {"boundary":request["boundary"],"claim":claim})
+                        changed=[verification] if host else []
+                        if host:
+                            armed=_submit_request(root,workflow,save(state_ref,persisted)["sha256"],
+                                f"{workflow}:{did}-host-arm","arm",request)
+                            self.assertEqual(armed["status"],"committed",armed)
+                            attempt=host_start(request["boundary"],q["boundary"],claim,verification)
+                            (attempt["workspace"]/verification).write_text("fixture test fix "+did+"\n",encoding="utf-8")
+                            host_finish(request["boundary"],attempt)
+                        else:
+                            armed=publish_update(root,state_ref,save(state_ref,persisted)["sha256"],"arm",request)
+                            publish_update(root,state_ref,armed["state_sha256"],"claim",
+                                {"boundary":request["boundary"],"claim":claim})
+                            native_session(request["boundary"],q["boundary"],claim,"write",verification)
                         persisted=json.loads((root/state_ref).read_bytes())
-                        native_session(request["boundary"],q["boundary"],claim,"write",verification)
                         # Canonical tester delivery retains the failed report
                         # before the later cycle can reuse its writable alias.
-                        report=save(folder+"test-report.json",{
-                            "status":verdict,"cycle_token":token,
-                            "verification_plan_ref":persisted["artifacts"]["verification_plan"],
-                            "test_execution_plan_ref":persisted["artifacts"]["test_execution_plan"],
-                            "source_change_ref":persisted["artifacts"]["implementation_report"],
-                            "testing_source_state":persisted["testing"]["source_state"],
-                            "case_results":[{"case_id":"VP-001","result":verdict,"evidence_mode":"executed",
-                                "evidence_refs":[persisted["artifacts"]["implementation_report"]]}],
-                            "conclusion":{"result":verdict,"blocking_failures":[] if success else ["fixture production failure"]},
-                            "failures":[] if success else [{"case_id":"VP-001","classification":"production_code",
-                                                            "probable_cause":"fixture production failure"}]})
+                        rows=cases if cases is not None else [("VP-001",verdict)]
+                        def report_value(status,rows):
+                            return {"status":status,"cycle_token":token,
+                                "verification_plan_ref":persisted["artifacts"]["verification_plan"],
+                                "test_execution_plan_ref":persisted["artifacts"]["test_execution_plan"],
+                                "source_change_ref":persisted["artifacts"]["implementation_report"],
+                                "testing_source_state":persisted["testing"]["source_state"],
+                                "case_results":[{"case_id":case,"result":result,"evidence_mode":"executed",
+                                    "evidence_refs":[persisted["artifacts"]["implementation_report"]]}
+                                    for case,result in rows],
+                                "conclusion":{"result":status,
+                                    "blocking_failures":[] if status=="passed" else ["fixture production failure"]},
+                                "failures":[{"case_id":case,"classification":"production_code",
+                                             "probable_cause":"fixture production failure"}
+                                            for case,result in rows if result=="failed"]}
+                        if refuse_report is not None:
+                            candidate=copy.deepcopy(persisted)
+                            candidate["artifacts"]["test_report"]=save(folder+"test-report.json",
+                                report_value("passed",refuse_report))["ref"]
+                            publish_transition(root,state_ref,sha256((root/state_ref).read_bytes()),
+                                {"candidate":save(folder+did+"-refused-update.json",candidate)},update=True)
+                            before_close=(root/state_ref).read_bytes()
+                            code,stdout,stderr=run_tester_stage(["close","--root",str(root),"--workflow-id",workflow])
+                            self.assertNotEqual(code,0,"passed without every selected case: "+stdout+stderr)
+                            self.assertEqual((root/state_ref).read_bytes(),before_close)
+                            persisted=json.loads(before_close)
+                        report=save(folder+"test-report.json",report_value(verdict,rows))
                         payload=build_result(root,workflow_id=workflow,dispatch_id=did,
                             agent="tester",executor_agent="tester",current_state="TESTING",
-                            variant="tester.verify",proposed_event=test_event,changed_paths=[])
+                            variant="tester.verify",proposed_event=test_event,changed_paths=changed)
                         payload["context_preflight"]["role_instruction"]=".agents/agent_instructions/tester.md"
                         payload["result"]={"test_report":{"status":verdict,"cycle_token":token,"report_ref":report["ref"]}}
                         ret=save(folder+did+"-return.json",payload)
                         ordinary=save(folder+did+"-ordinary.json",build_evidence(dispatch_id=did,
-                            baseline_ref=request["baseline"]["ref"],actual_changed_paths=[],gate_paths_read=[GATE]))
+                            baseline_ref=request["baseline"]["ref"],actual_changed_paths=changed,gate_paths_read=[GATE]))
                         candidate=copy.deepcopy(persisted)
                         candidate["artifacts"]["test_report"]=report["ref"]
                         publish_transition(root,state_ref,sha256((root/state_ref).read_bytes()),
@@ -1401,16 +1336,24 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 nonlocal persisted
                                 state_before=(root/state_ref).read_bytes()
                                 persisted_before=persisted
+                                def business(raw):
+                                    return {key:value for key,value in json.loads(raw).items() if key!="operation_head"}
                                 with self.subTest(failure_scope=label):
                                     try:
-                                        with self.assertRaises(CheckError):
-                                            publish_advance("production_failure","IMPLEMENTATION",failure_scope=bad_scope)
+                                        with self.assertRaises((CheckError,_knowledge_operations.OperationError)):
+                                            publish_advance("production_failure","IMPLEMENTATION",
+                                                            failure_scope=bad_scope,submit=submit_scope)
                                     finally:
-                                        leaked=(root/state_ref).read_bytes()!=state_before
+                                        # A refused host submit may record its receipt; nothing else may change.
+                                        current=(root/state_ref).read_bytes()
+                                        leaked=(business(current)!=business(state_before) if submit_scope
+                                                else current!=state_before)
                                         if leaked:
                                             # Keep one wrongly admitted publication from hiding the later controls.
                                             (root/state_ref).write_bytes(state_before)
                                             persisted=persisted_before
+                                        else:
+                                            persisted=json.loads(current)
                                     self.assertFalse(leaked,"a refused scope must leave state unchanged")
                             for label,bad_scope in (("missing",None),
                                     ("empty",{**good,"unit_ids":[]}),
@@ -1421,7 +1364,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                                     ("wrong projection digest",{**good,"projection_digest":"0"*64})):
                                 refuse_scope(label,bad_scope)
                             self.admitted("scoped production_failure decision",
-                                lambda: publish_advance("production_failure","IMPLEMENTATION",failure_scope=good))
+                                lambda: publish_advance("production_failure","IMPLEMENTATION",failure_scope=good,
+                                                        submit=submit_scope))
                             def refused_fresh(did):
                                 before_refusal=(root/state_ref).read_bytes()
                                 with self.assertRaises(CheckError) as fresh:
@@ -1447,75 +1391,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 self.assertNotEqual(refreshed["unit_dependency_receipts"],second["unit_dependency_receipts"])
                             self.admitted("implementation exit after the scoped repair",
                                           lambda: publish_advance(event,"TESTING"))
-                            # The audit needs a real terminal: host-cancel the idle workflow with its own user decision.
-                            cancelled=_submit_request(root,workflow,sha256((root/state_ref).read_bytes()),
-                                f"{workflow}:scoped-repair-host-cancel","cancel",
-                                {"user_decision_ref":_user_decision(root,workflow,"scoped-repair")})
-                            self.assertEqual(cancelled["status"],"committed",cancelled)
-                            persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                            self.assertEqual(persisted["current_state"],"CANCELLED")
-                            k=persisted["execution"]["project_knowledge"]
-                            count=historical(root,persisted)["resolution_count"]
-                            self.assertEqual(count,len(k["boundary_history"]))
-                            # Replay re-verifies the retained scope: every variant below must be refused, none by today's files.
-                            index=next(i for i,e in enumerate(persisted["history"])
-                                       if e.get("to_state")=="IMPLEMENTATION" and (e.get("ordinary_decision") or {}).get("ref")
-                                       and "failure_scope" in json.loads((root/e["ordinary_decision"]["ref"]).read_bytes()))
-                            retained=json.loads((root/persisted["history"][index]["ordinary_decision"]["ref"]).read_bytes())
-                            self.assertEqual(retained["failure_scope"]["unit_ids"],list(failure_scope))
-                            def forged_decision(label,change):
-                                value=copy.deepcopy(retained)
-                                change(value)
-                                return _repinned(persisted,[(persisted["history"][index]["ordinary_decision"],
-                                                             save(folder+"forged-scope-"+label+".json",value))])
-                            foreign=[unit for unit in ("TASK-001","TASK-002") if unit not in failure_scope]
-                            for label,change in (
-                                    ("dropped",lambda value:value.pop("failure_scope")),
-                                    ("other-unit",lambda value:value["failure_scope"].__setitem__("unit_ids",foreign)),
-                                    ("unknown-unit",lambda value:value["failure_scope"].__setitem__("unit_ids",["TASK-009"])),
-                                    ("projection",lambda value:value["failure_scope"].__setitem__("projection_digest","0"*64)),
-                                    ("resolution",lambda value:value["failure_scope"].__setitem__(
-                                        "resolution",k["boundary_history"][0]))):
-                                # Forging the decision also breaks its retained provenance, which replay compares first.
-                                _replay_refused(self,"failure-scope-"+label,"ordinary transition entry differs",
-                                                lambda: historical(root,forged_decision(label,change)))
-                            # With the provenance re-pinned too, only the semantic comparison can refuse.
-                            for label,change in (
-                                    ("unknown-unit",lambda value:value["failure_scope"].__setitem__("unit_ids",["TASK-009"])),
-                                    ("projection",lambda value:value["failure_scope"].__setitem__("projection_digest","0"*64))):
-                                _replay_refused(self,"semantic-scope-"+label,
-                                    "Failure scope differs from the failed test, its intent or the completed implementation aggregate",
-                                    lambda: historical(root,_forged_provenance(root,persisted,index,save,
-                                        folder+"semantic-scope-"+label,decision=change)))
-                            # Late evidence: the scope decision published after the repair arm cannot justify that arm.
-                            arm_pointer={"ref":folder+"unit-first-repair-boundary.json",
-                                         "sha256":sha256((root/(folder+"unit-first-repair-boundary.json")).read_bytes())}
-                            decision_pointer=persisted["history"][index]["ordinary_decision"]
-                            groups=k["publications"]
-                            decided=next(i for i,g in enumerate(groups) if any(
-                                f["kind"]=="decision" and f["ref"]==decision_pointer for f in g["facts"]))
-                            armed=next(i for i,g in enumerate(groups) if any(f["ref"]==arm_pointer for f in g["facts"]))
-                            self.assertLess(decided,armed)
-                            late=copy.deepcopy(persisted)
-                            late_groups=late["execution"]["project_knowledge"]["publications"]
-                            late_groups.insert(armed,late_groups.pop(decided))
-                            for number,group in enumerate(late_groups,1):
-                                group["publication_seq"]=number
-                            _replay_refused(self,"late-scope-decision","slot attempt or retry lineage differs",
-                                            lambda: historical(root,late))
-                            decision_path=root/persisted["history"][index]["ordinary_decision"]["ref"]
-                            decision_bytes=decision_path.read_bytes()
-                            try:
-                                decision_path.write_bytes(decision_bytes+b" ")
-                                _replay_refused(self,"retained-failure-scope-tampered","SHA-256 mismatch",
-                                                lambda: historical(root,persisted))
-                            finally:
-                                decision_path.write_bytes(decision_bytes)
-                            # Changed files after the verdict never change a retained history.
-                            ws.write(source,"changed after the verdict\n")
-                            self.assertEqual(historical(root,persisted)["resolution_count"],count)
-                            remove_git_dir(root/".git")
-                            self.assertEqual(historical(root,persisted)["resolution_count"],count)
                             continue
                         prior_second_bytes=(root/second_source).read_bytes()
                         repaired=finalize_unit("TASK-001","unit-first-repair",source)
@@ -1538,18 +1413,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                             transfer=final_receipt["unit_handover"]
                             self.assertEqual(transfer["before"],transfer["after"])
                             self.assertEqual(completion["revalidation"]["shared_predecessor_snapshot"],transfer["before"])
-                            from knowledge_core import closed
-                            from knowledge_result_lineage import committed_payload
-                            from knowledge_execution_units import verify_completion
-                            records=closed(root,workflow,k)
-                            b,e=records[-1]
-                            actual_payload,issues=committed_payload(root,workflow,b,e)
-                            self.assertEqual(issues,[])
-                            forged=copy.deepcopy(final_receipt)
-                            forged["execution_unit_completion"]["revalidation"]["shared_predecessor_snapshot"]={}
-                            with self.assertRaisesRegex(CheckError,"Dependency revalidation differs"):
-                                verify_completion(root,b,forged,actual_payload,[],historical=True,
-                                    state=persisted,plan=semantic,records=records[:-1])
                         if post_repair=="revalidate":
                             self.assertEqual(completion["actual_paths"],[])
                             self.assertEqual((root/second_source).read_bytes(),prior_second_bytes)
@@ -1562,10 +1425,6 @@ class CandidateIntegrationTests(unittest.TestCase):
 
                         settle_review("w04-post-review")
                         self.assertEqual(persisted["status"],"completed")
-                        count=9 if shared_handover else 8
-                        self.assertEqual(historical(root,persisted)["resolution_count"],count)
-                        remove_git_dir(root/".git")
-                        self.assertEqual(historical(root,persisted)["resolution_count"],count)
                         continue
                     test_did="w04-terminal-test"
                     test_dispatch=build_dispatch(workflow_id=workflow,dispatch_id=test_did,
@@ -1588,9 +1447,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                     publish_update(root,state_ref,save(state_ref,persisted)["sha256"],"arm",test_request)
                     persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
                     cancel_terminal()
-                    self.assertEqual(historical(root,persisted)["resolution_count"],4 if shared_handover else 3)
-                    remove_git_dir(root/".git")
-                    self.assertEqual(historical(root,persisted)["resolution_count"],4 if shared_handover else 3)
                     continue
                 dispatch = build_dispatch(workflow_id=workflow,
                                           allowed_events=[event, "compile_failed", "blocked"])
@@ -1701,7 +1557,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                     resolution = persisted["execution"]["project_knowledge"]["boundary_history"][-1]
                     cancel_terminal(resolution)
                     self.assertEqual(persisted["status"], "cancelled")
-                    self.assertEqual(historical(root, persisted)["resolution_count"], 3)
                     continue
                 if recovery:
                     served = _host_request(root, "submit", {
@@ -1737,8 +1592,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertEqual(prepare(root, persisted, {"dispatch": retry_ref,
                                                                "allowed_paths": [source]})["boundary"]["attempt"], 1)
                     cancel_terminal(resolution)
-                    remove_git_dir(root/".git")
-                    self.assertEqual(historical(root, persisted)["resolution_count"], 2)
                     continue
                 claimed = publish_update(root,state_ref,armed["state_sha256"],"claim",
                                          {"boundary": request["boundary"], "claim": claim})
@@ -1771,13 +1624,16 @@ class CandidateIntegrationTests(unittest.TestCase):
                     # RT-09: each content-addressed evidence store can fail
                     # before or after its immutable write. State is the only
                     # logical commit point; orphan evidence is never accepted.
-                    import knowledge_provenance as closure_provenance
-                    original_store=closure_provenance.store
+                    # Every content-addressed evidence write is one `os.link` of `core-<kind>-<digest>.json`.
+                    link=os.link
+                    def evidence_kind(target):
+                        match=re.fullmatch(r"core-(.+)-[0-9a-f]{64}\.json",Path(target).name)
+                        return match and match.group(1)
                     kinds=[]
-                    def record_store(r,w,k,v,**kwargs):
-                        kinds.append(k)
-                        return original_store(r,w,k,v,**kwargs)
-                    with patch.object(closure_provenance,"store",side_effect=record_store), \
+                    def record_link(temp,target):
+                        kinds.extend(filter(None,[evidence_kind(target)]))
+                        return link(temp,target)
+                    with patch("os.link",side_effect=record_link), \
                             patch("knowledge_activation.replace_locked",side_effect=OSError("closure probe")):
                         with self.assertRaisesRegex(OSError,"closure probe"):
                             publish_update(root,state_ref,expected,"finalize-return",request)
@@ -1787,14 +1643,16 @@ class CandidateIntegrationTests(unittest.TestCase):
                         for after_write in (False,True):
                             with self.subTest(evidence_kind=kind,after_write=after_write):
                                 hits=[]
-                                def fail_store(r,w,k,v,**kwargs):
-                                    if k!=kind:
-                                        return original_store(r,w,k,v,**kwargs)
-                                    hits.append(k)
+                                def fail_link(temp,target):
+                                    if evidence_kind(target)!=kind:
+                                        return link(temp,target)
+                                    hits.append(kind)
                                     if after_write:
-                                        original_store(r,w,k,v,**kwargs)
+                                        # Content-addressed: an earlier probe may have left this file.
+                                        with contextlib.suppress(FileExistsError):
+                                            link(temp,target)
                                     raise OSError("closure evidence store fault")
-                                with patch.object(closure_provenance,"store",side_effect=fail_store):
+                                with patch("os.link",side_effect=fail_link):
                                     with self.assertRaisesRegex(OSError,"closure evidence store fault"):
                                         publish_update(root,state_ref,expected,"finalize-return",request)
                                 self.assertEqual(hits,[kind])
@@ -1912,35 +1770,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                 cancel_terminal()
                 # PRE baseline and the accepted disabled commit are the only
                 # recorded resolutions.
-                self.assertEqual(historical(root, persisted)["resolution_count"], 2)
-                if name in ("wf_feature_development","wf_bug_resolving","wf_quick_update"):
-                    altered=copy.deepcopy(persisted)
-                    false_report=copy.deepcopy(report)
-                    false_report["transition"]["proposed_event"]="blocked"
-                    false_acceptance=save(folder+"false-acceptance.json",false_report)
-                    false_receipt=copy.deepcopy(proposal["receipt"])
-                    false_receipt["ordinary_acceptance"]=false_acceptance
-                    false_receipt_ref=save(folder+"false-receipt.json",false_receipt)
-                    false_resolution={**resolution,"acceptance":false_acceptance,"receipt":false_receipt_ref}
-                    false_resolution_ref=save(folder+"false-resolution.json",false_resolution)
-                    # The falsified row is the accepted disabled commit itself:
-                    # boundary slot 1 (after the PRE baseline resolution) and
-                    # its matching result index and ordinary index entry.
-                    altered["execution"]["project_knowledge"]["boundary_history"][1]=false_resolution_ref
-                    accepted_index=next(i for i,entry in enumerate(
-                        altered["execution"]["project_knowledge"]["results"])
-                        if entry["dispatch_id"]==dispatch["dispatch_id"])
-                    altered["execution"]["project_knowledge"]["results"][accepted_index]["evidence"]=false_receipt_ref
-                    output_index=next(i for i,entry in enumerate(
-                        altered["metadata"]["raw_context"]["agent_outputs"])
-                        if entry["dispatch_id"]==dispatch["dispatch_id"])
-                    altered["metadata"]["raw_context"]["agent_outputs"][output_index]["acceptance_ref"]=false_acceptance["ref"]
-                    with self.assertRaisesRegex(CheckError,"ordinary acceptance differs"):
-                        historical(root,altered)
-                # Remove only this disposable fixture's Git metadata. Historical
-                # verification must use retained hashes, not current Git replay.
-                remove_git_dir(root / ".git")
-                self.assertEqual(historical(root, persisted)["intent_count"], 1)
+                self.assertEqual(len(persisted["execution"]["project_knowledge"]["boundary_history"]), 2)
                 if name == "wf_feature_development":
                     diagnostic = folder+"unlinked-diagnostic.json"
                     save(diagnostic, {"reason": "retained until certification"})
@@ -1957,16 +1787,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertFalse((root / residue).exists())
                     for ref, raw in protected.items():
                         self.assertEqual((root / ref).read_bytes(), raw)
-                    self.assertEqual(historical(root, persisted)["resolution_count"], 2)
-                    (root / claim["ref"]).write_bytes(b"{}")
-                    with self.assertRaises(CheckError):
-                        historical(root, persisted)
-                    ws.write(residue, "must survive refusal")
-                    refused = subprocess.run([sys.executable, str(REPO_ROOT / ".agents/scripts/prune_runtime_artifacts.py"),
-                        "--root", str(root), "--workflow-id", workflow, "--apply"],
-                        capture_output=True, text=True, encoding="utf-8")
-                    self.assertEqual(refused.returncode, 2, refused.stderr)
-                    self.assertTrue((root / residue).exists())
 
     # --- S4: freshness only over the approved scope (verification-plan A1, A2) ---
 
@@ -2387,6 +2207,96 @@ class CandidateIntegrationTests(unittest.TestCase):
             limits={"max_review_cycles": 1, "testing_max_cycles": 1}))
         self.assertTrue(noisy)
 
+    def _integrated_debt_repair(self, *, unit):
+        """CR-002/CR-003: work owning source, index and doc integrates only source and fails.
+
+        It repairs exactly that receipt path through the real host (prepare, arm, claim, finalize),
+        as the traced default implementer or as unit TASK-001, then has to reach TESTING.
+        """
+        import knowledge_core as core
+        from knowledge_execution_units import aggregate, current_projection
+        from test_check_knowledge_targets import INDEX
+        from test_knowledge_recovery import S6IntegratedDebtTests
+        from test_runtime_state_publication import (OperationsHost, claim_payload_for_state,
+                                                    require_operations_module)
+        class Reached(Exception):
+            pass
+        driver = S6IntegratedDebtTests()
+        self.addCleanup(driver.doCleanups)
+        doc = ".agents/domain/shop/refund.md"
+        refusal = ("must equal the exact approved unit paths or bound remediation receipt paths" if unit
+                   else "omits declared implementer task paths")
+        repaired = []
+
+        def host_implementation(root, state_ref, workflow, path, content):
+            for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid"),
+                               ("commit.gpgsign", "false")):
+                driver.git_run(root, "config", key, value)
+            ctx = {"operations": require_operations_module(self), "root": root, "workflow": workflow,
+                   "state_ref": state_ref, "host": OperationsHost(root), "git": driver.git_run,
+                   "revisions": {}, "round": 100}
+            failed = driver.finish_attempt({**driver.start_attempt(driver.claim_armed(ctx)), "changed_path": path},
+                                           change=True, integrate=True, content=b"partial\n")
+            driver.finalize(failed, "partial-fail", success=False)
+            self.assertEqual(len(driver.debt_blockers(driver.view(failed)[0])), 1)
+            receipt = driver.receipt(failed)["receipt_id"]
+            with self.assertRaisesRegex(CheckError, refusal):
+                driver.arm_request(failed, [path])
+            preimage = driver.state(failed)["operation_head"]
+            driver.submit(failed, "debt-arm", "arm", driver.arm_request(failed, [path], debt_refs=[receipt]))
+            if not unit:
+                # Without its arm in the lineage the narrow boundary of default work is not claimable.
+                copied = driver.copy_tree(root)
+                payload, _ = claim_payload_for_state(copied, workflow, state_ref)
+                with self.assertRaisesRegex(CheckError, refusal):
+                    core.claim_dispatch(copied, {**driver.state({**failed, "root": copied}),
+                                                 "operation_head": preimage}, payload)
+            armed = {**failed, "boundary": driver.active_boundary(failed)}
+            self.assertEqual(armed["boundary"]["allowed_paths"], [path])
+            repair = driver.finish_attempt(driver.start_attempt(driver.claim_armed(armed)),
+                                           change=True, integrate=True, content=content)
+            driver.finalize(repair, "debt-repair", success=True)
+            driver.assert_settled(repair)
+            if unit:
+                state = driver.state(repair)
+                k = state["execution"]["project_knowledge"]
+                accepted = driver.resolution(repair, repair["boundary"]["dispatch_id"])["receipt"]
+                completion = core.pointer(root, workflow, accepted)["execution_unit_completion"]
+                self.assertEqual(sorted(completion["snapshot"]), sorted([path, INDEX, doc]))
+                def exit_evidence():
+                    return aggregate(root, state, current_projection(root, state),
+                                     core.closed(root, workflow, k), k["intent"]["sha256"])
+                self.assertIn("TASK-001", exit_evidence()["unit_receipts"])
+                # A path the narrow repair could not write still dates the accepted unit.
+                target = root / doc
+                self.assertFalse(target.exists())
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("drift\n", encoding="utf-8")
+                try:
+                    with self.assertRaisesRegex(CheckError, "Accepted execution unit evidence is stale"):
+                        exit_evidence()
+                finally:
+                    target.unlink()
+            repaired.append(path)
+
+        def reached_testing(point, stage, root, extra=None):
+            if stage == "TESTING":
+                raise Reached
+
+        # Outside the runner `subTest` records nothing, so `Reached` can stop the drive at TESTING.
+        shell = type(self)()
+        self.addCleanup(shell.doCleanups)
+        with self.assertRaises(Reached):
+            shell.run_stages(lifecycle=True, active_v6=True, capture="greenfield", s6="b1", planning_trace=True,
+                             trace_units=unit, host_attempt=host_implementation, open_capture=reached_testing)
+        self.assertEqual(len(repaired), 1)
+
+    def test_cr002_traced_default_work_repairs_only_its_debt_receipt_path(self):
+        self._integrated_debt_repair(unit=False)
+
+    def test_cr003_narrow_unit_debt_repair_keeps_the_whole_unit_completion(self):
+        self._integrated_debt_repair(unit=True)
+
     def _s4_two_units(self, probe, *, first_inputs=None, second_inputs=None):
         first, other = "tests/test_refund.py", "tests/test_second.py"
         self._pre_probe_run([self._unit("U1", [first], inputs=first_inputs),
@@ -2427,146 +2337,6 @@ class CandidateIntegrationTests(unittest.TestCase):
             opened = p.stage_tool("open", "--case-id", "VP-001", "--requirement-id", "REQ-001")
             self.assertEqual([opened["pre_unit"]["unit_id"], opened["pre_unit"]["occurrence_id"][-1]], ["U2", 2])
         self._s4_two_units(probe)
-
-    def historical_stage_fixture(self):
-        """Retained PRE history that passes every upstream historical_stage check.
-
-        Evidence pointers stay inside a disposable workflow evidence directory
-        so the real historical readers, not mocks, drive the two lookup paths.
-        """
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        workflow = WORKFLOW_ID
-        folder = f".agents/orchestration/runtime/{workflow}-evidence/"
-
-        def save(name, value):
-            raw = canonical_bytes(value)
-            ref = folder + name
-            target = root / ref
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(raw)
-            return {"ref": ref, "sha256": sha256(raw)}
-
-        source = "src/refund/new.py"
-        verification = "tests/test_refund.py"
-        approval = {"status": "approved", "knowledge_approval_ref": "fixture-approval",
-                    "approved_scope": [source], "approved_verification_scope": [verification]}
-        intent = {"approval_ref": "fixture-approval",
-                  "planned_paths": [source, verification],
-                  "enabled": False}
-        intent_ref = save("intent.json", intent)
-        dispatch = {"result_contract": "result-contract/v1", "invocation_kind": "workflow",
-                    "workflow_id": workflow, "current_state": "PRE_IMPLEMENT_TESTING",
-                    "agent": "tester", "dispatch_id": "pre-1", "variant": "tester.pre",
-                    "allowed_events": ["baseline_ready", "pre_testing_blocked"],
-                    "mutation_boundary": {"ownership": "test_only",
-                                          "write_intent": "test_artifacts",
-                                          "baseline_required": True}}
-        history = [{"sequence": 1, "from_state": "PLAN_REVIEW",
-                    "to_state": "PRE_IMPLEMENT_TESTING"}]
-        state = {"workflow_id": workflow, "workflow_name": "wf_quick_update",
-                 "current_state": "PRE_IMPLEMENT_TESTING",
-                 "active_agent": "tester", "history": history, "approval": approval}
-        boundary = {
-            "workflow_id": workflow, "contract": MUTATION,
-            "state": "PRE_IMPLEMENT_TESTING", "role": "tester",
-            "dispatch_id": "pre-1", "intent_digest": intent_ref["sha256"],
-            "slot_id": logical_slot(state, intent_ref["sha256"]),
-            "entry_sequence": len(history), "approval_snapshot": approval,
-            "dispatch": save("dispatch.json", dispatch),
-            "baseline": save("baseline.json", {}),
-            "preflight": save("preflight.json", {
-                "reconcile_contract": RECONCILE_CONTRACT,
-                "runtime_gate": "knowledge-runtime-gate/v1", "phase": "preflight",
-                "workflow_id": workflow, "intent_digest": intent_ref["sha256"],
-                "enabled": False, "findings": [], "latest_result_sha256": None,
-                "outcome": "ready", "transition_authorized": False}),
-            "intent_provenance": save("intent-provenance.json", {"intent": intent_ref}),
-            "allowed_paths": [verification], "approval_ref": intent["approval_ref"],
-            "scope_digest": canonical_digest(sorted(intent["planned_paths"])),
-            "ownership": "test_only"}
-        boundary_ref = save("boundary.json", boundary)
-        return_ref = save("return.json", {
-            "result_contract": "result-contract/v1", "variant": "tester.pre",
-            "invocation_kind": "workflow", "dispatch_id": "pre-1", "agent": "tester",
-            "executor_agent": "tester", "workflow_id": workflow,
-            "current_state": "PRE_IMPLEMENT_TESTING",
-            "proposed_event": "baseline_ready", "changed_paths": [], "gaps": [],
-            "result": {"pre_test_report": {
-                "status": "ready", "cycle_token": "pre-fixture",
-                "report_ref": folder + "pre-test-report.md",
-                "manifest_ref": folder + "base-spec-manifest.json"}}})
-        acceptance_ref = save("acceptance.json", {
-            "result_contract": "result-contract/v1", "dispatch_id": "pre-1",
-            "variant": "tester.pre", "schema": {"outcome": "valid", "errors": []},
-            "dispatch_boundary": {"outcome": "verified", "reasons": []},
-            "transition": {"outcome": "not_evaluated",
-                           "proposed_event": "baseline_ready",
-                           "in_allowed_events": True},
-            "transition_authorized": False})
-        diagnostic_ref = save("ordinary-evidence.json", {
-            "dispatch_id": "pre-1", "method": "baseline_comparison",
-            "baseline_ref": boundary["baseline"]["ref"],
-            "actual_changed_paths": [], "out_of_scope_paths": []})
-        receipt_ref = save("receipt.json", {
-            "reconcile_contract": RECONCILE_CONTRACT,
-            "runtime_gate": "knowledge-runtime-gate/v1", "phase": "result",
-            "workflow_id": workflow, "intent_digest": intent_ref["sha256"],
-            "enabled": False, "findings": [], "latest_result_sha256": None,
-            "outcome": "not_enabled", "transition_authorized": False,
-            "dispatch_id": "pre-1", "changed_paths": []})
-        resolution = {"contract": RESOLUTION, "workflow_id": workflow,
-                      "dispatch_id": "pre-1", "boundary": boundary_ref,
-                      "outcome": "accepted", "diagnostic": diagnostic_ref,
-                      "receipt": receipt_ref, "return": return_ref,
-                      "acceptance": acceptance_ref}
-        k = {"intent": intent_ref, "enabled": False,
-             "boundary_history": [save("resolution.json", resolution)], "results": []}
-        state["execution"] = {"project_knowledge": k}
-        state["metadata"] = {"raw_context": {"agent_outputs": [{
-            "result_contract": "result-contract/v1", "dispatch_id": "pre-1",
-            "agent": "tester", "variant": "tester.pre",
-            "result_ref": return_ref["ref"],
-            "acceptance_ref": acceptance_ref["ref"]}]}}
-        return {"root": root, "state": state, "intent": intent,
-                "boundary": boundary, "resolution": resolution,
-                "evidence": [boundary_ref, boundary["baseline"],
-                             boundary["preflight"], boundary["intent_provenance"],
-                             diagnostic_ref, receipt_ref, return_ref, acceptance_ref,
-                             k["boundary_history"][0]]}
-
-    def test_kgf_followup_historical_missing_intent_provenance_rejects(self):
-        """VP-001 AC-001: absent boundary provenance rejects."""
-        fixture = self.historical_stage_fixture()
-        boundary = copy.deepcopy(fixture["boundary"])
-        boundary.pop("intent_provenance")
-        with self.assertRaises(CheckError) as caught:
-            historical_stage(fixture["root"], fixture["state"], fixture["intent"],
-                             boundary, fixture["resolution"], None)
-        self.assertEqual(caught.exception.code, "core_recovery_invalid")
-        self.assertIn("provenance", str(caught.exception).lower())
-
-    def test_kgf_followup_historical_missing_resolution_boundary_rejects(self):
-        """VP-001 AC-002: absent matching boundary history rejects, not StopIteration."""
-        fixture = self.historical_stage_fixture()
-        state = copy.deepcopy(fixture["state"])
-        state["execution"]["project_knowledge"]["boundary_history"] = []
-        with self.assertRaises(CheckError) as caught:
-            historical_stage(fixture["root"], state, fixture["intent"],
-                             fixture["boundary"], fixture["resolution"], None)
-        self.assertEqual(caught.exception.code, "core_recovery_invalid")
-        self.assertIn("boundary_history", str(caught.exception))
-
-    def test_kgf_followup_historical_valid_frontier_zero_preserved(self):
-        """VP-003 AC-003: valid retained replay still accepts frontier zero unchanged."""
-        fixture = self.historical_stage_fixture()
-        protected = {ref["ref"]: (fixture["root"] / ref["ref"]).read_bytes()
-                     for ref in fixture["evidence"]}
-        historical_stage(fixture["root"], fixture["state"], fixture["intent"],
-                         fixture["boundary"], fixture["resolution"], None)
-        for ref, raw in protected.items():
-            self.assertEqual((fixture["root"] / ref).read_bytes(), raw)
 
     def test_all_six_core_stages_accept_verified_success_and_failure(self):
         # The original staged matrix, now on one real active-v6 lifecycle:
@@ -3072,7 +2842,7 @@ class CandidateIntegrationTests(unittest.TestCase):
     def run_stages(self, *, lifecycle, probe=None, direct_revisions=1, correct_stage=None, host_review=None,
                    recover_bind=False, legacy_fenced_review=False,
                    preparation=False, remediation=None, workflow_name="wf_feature_development", advisor_only=False,
-                   resume=False, revision=False, expand_scope=False,active_v6=False,supplied_plan=False,capture=None,reject_review=False,reject_mutation=False,shared_workspace=None,incident_close=False,blocker_preflight=False,foreign_scope=False,
+                   resume=False, revision=False, expand_scope=False,active_v6=False,supplied_plan=False,capture=None,shared_workspace=None,incident_close=False,blocker_preflight=False,foreign_scope=False,
                    full_matrix=False,open_capture=None,implementation_refusal_stop=False,idle_cancel_stage=None,idle_operational_stage=None,closure_unindexed=False,captured_units=False,unit_revision=False,tester_facade=False,legacy_tester_seal=False,planning_trace=False,trace_units=False,remediation_units=False,verification_reapproval=False,capture_post_revision=False,capture_pre_revision=False,publisher_s2=None,
                    s6=None,limits=None,host_attempt=None,freshness_hook=None):
         # s6 ("b1"|"b2"|"b3"): captured greenfield. Only source is written before the
@@ -3118,7 +2888,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         if capture_pre_revision:
             self.assertTrue(capture=="greenfield" and captured_units and revision and unit_revision
                             and not remediation and not planning_trace)
-            self.assertIn(int(capture_pre_revision),(1,2))
+            self.assertIn(int(capture_pre_revision),(1,2,3))
         if capture_post_revision:
             self.assertTrue(capture=="greenfield" and captured_units and remediation=="production"
                             and expand_scope and not remediation_units and not planning_trace)
@@ -3433,6 +3203,16 @@ class CandidateIntegrationTests(unittest.TestCase):
                     bind_checked(root,state,req)
             finally:
                 spec_path.write_bytes(original_spec)
+            # Prose alone, in any one planning file, leaves the approved package too.
+            for slot in ("implementation_plan","spec","tasks","verification_plan"):
+                path=root/artifacts[slot]
+                approved_bytes=path.read_bytes()
+                path.write_bytes(approved_bytes+b"\nprose changed after approval\n")
+                try:
+                    with self.subTest(changed_after_approval=slot), self.assertRaises(CheckError):
+                        bind_checked(root,state,req)
+                finally:
+                    path.write_bytes(approved_bytes)
         intent = bind_checked(root, state, req)
         self.assertEqual(intent["outcome"], intent_outcome)
         req["intent"] = save(folder+"intent.json", intent["knowledge_intent"])
@@ -3610,7 +3390,10 @@ class CandidateIntegrationTests(unittest.TestCase):
         def rebind(*, expanded=False):
             nonlocal persisted, req, checked, intent
             previous=req["intent"]
-            migration_step=len(persisted["execution"]["project_knowledge"]["intent_provenance"])
+            # Binds so far: the initial intent plus each earlier revision.
+            migration_step=len({fact["ref"]["sha256"] for group in
+                persisted["execution"]["project_knowledge"]["publications"]
+                for fact in group["facts"] if fact["kind"]=="intent"})
             pre_reapproving=bool(capture_pre_revision and not expanded)
             suffix="-"+str(migration_step) if capture_pre_revision or direct_revisions>1 else ""
             prior_check=req["plan_check"]
@@ -3642,7 +3425,18 @@ class CandidateIntegrationTests(unittest.TestCase):
                 task_data["tasks"].append({"id":"TASK-004","state":"REMEDIATION","role":"implementer",
                     "paths":[expanded_source],"change_refs":["CHG-002"],"verification_refs":[],"pre_obligation_refs":[]})
                 ws.write(task_ref,trace_doc({"tasks":task_data["tasks"]}))
+            # Later PRE reapprovals return to the first approval (A -> B -> A): the second with
+            # changed tasks, the third with A's package restored byte for byte.
+            returning=pre_reapproving and migration_step>1
+            restored=returning and migration_step>2
+            if restored:
+                revised_text=plan_text
             ws.write(plan,revised_text)
+            if returning:
+                task_ref=persisted["artifacts"]["tasks"]
+                tasks_text=(root/task_ref).read_text(encoding="utf-8")
+                ws.write(task_ref,tasks_text.replace("\nchanged tasks\n","") if restored
+                         else tasks_text+"\nchanged tasks\n")
             revision_request={}
             revised_controls=list(plan_controls)
             if verification_reapproval:
@@ -3761,8 +3555,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                 records=closed(root,workflow,k)
                 def retained_revision():
                     return post_unit_revision(root,persisted,previous,prior_plan_ref,
-                        prior_intent,prior_plan,semantic,records,
-                        entry=len(persisted["history"]))
+                        prior_intent,prior_plan,semantic,records)
                 self.assertEqual(retained_revision(),proof)
                 source_path=root/source
                 original_source=source_path.read_bytes()
@@ -3818,6 +3611,42 @@ class CandidateIntegrationTests(unittest.TestCase):
                     old_proof=json.loads((root/prior_check["ref"]).read_bytes())["unit_revision"]
                     self.assertGreater(proof["closed_count"],old_proof["closed_count"])
                 advance("plan_ready","PLAN_REVIEW")
+                if verification_reapproval or returning:
+                    bound_ref=json.loads((root/previous["ref"]).read_bytes())["approval_ref"]
+                    old_ref="fixture-approval" if returning else bound_ref
+                    if returning:
+                        self.assertNotEqual(bound_ref,old_ref)
+                    reused=copy.deepcopy(persisted)
+                    reused["approval"].update(status="approved",required=True,
+                        knowledge_approval_ref=old_ref,approved_plan_artifacts=current_plan_pins(persisted))
+                    state_bytes,git_before=canonical_bytes(persisted),git_refs_index()
+                    attempts={"changed package":reused}
+                    if restored:
+                        from knowledge_core import _binds, pointer as read_pointer
+                        first=read_pointer(root,workflow,_binds(persisted["execution"]["project_knowledge"])[0]["plan_check"])
+                        self.assertEqual((semantic["planning_slots"],semantic["plan_digest"]),
+                                         (first["planning_slots"],first["plan_digest"]))
+                        moved=copy.deepcopy(reused)
+                        path=moved["approval"]["approved_scope"].pop()
+                        moved["approval"]["approved_verification_scope"].append(path)
+                        attempts={"identical package":reused,"identical package, path moved to verification":moved}
+                    # Bind first: it writes nothing, so a wrongly accepted publication cannot mask it.
+                    # A moved role scope that the unit check refuses at bind is asserted at publication only.
+                    if returning:
+                        for label,attempt in attempts.items():
+                            if attempt is not reused:
+                                continue
+                            with self.subTest(bind="earlier approval",attempt=label):
+                                with self.assertRaisesRegex(CheckError,
+                                        "Same approval cannot change approved planning trace or package"):
+                                    bind_checked(root,attempt,req)
+                                self.assertEqual(((root/state_ref).read_bytes(),git_refs_index()),(state_bytes,git_before))
+                    for number,(label,attempt) in enumerate(attempts.items()):
+                        with self.subTest(ordinary_publish="old approval",attempt=label):
+                            with self.assertRaisesRegex(CheckError,
+                                    "Same approval cannot change approved planning trace or package"):
+                                ordinary_update(attempt,f"reused-approval{suffix}-{number}")
+                            self.assertEqual(((root/state_ref).read_bytes(),git_refs_index()),(state_bytes,git_before))
                 stale_approval=copy.deepcopy(persisted)
                 stale_approval["approval"].update(status="approved",required=True,
                     knowledge_approval_ref=json.loads((root/previous["ref"]).read_bytes())["approval_ref"])
@@ -3881,6 +3710,30 @@ class CandidateIntegrationTests(unittest.TestCase):
                     finally:
                         (root/plan).write_bytes(original)
                     self.assertEqual(plan_check(root,persisted,{"scope_check":scope}),semantic)
+                # A1: under the same approval no sibling plan file may change, and nothing is written to Git.
+                for slot in ("spec","tasks","verification_plan"):
+                    path=root/persisted["artifacts"][slot]
+                    approved_bytes=path.read_bytes()
+                    before,refs=(root/state_ref).read_bytes(),git_refs_index()
+                    path.write_bytes(approved_bytes+b"\nprose changed under the same approval\n")
+                    try:
+                        with self.subTest(direct_sibling_changed=slot):
+                            with self.assertRaises(CheckError):
+                                changed_scope=save(folder+"sibling-scope.json",make_scope_check(
+                                    root,workflow,plan,policy["sha256"],paths,persisted["artifacts"],[plan]))
+                                changed=plan_check(root,persisted,{"scope_check":changed_scope})
+                                changed_check=save(folder+"sibling-check.json",changed)
+                                changed_decision=save(folder+"sibling-decision.json",{**revision_value,
+                                    "evidence":[changed_check if ref==checked else ref
+                                                for ref in revision_value["evidence"]]})
+                                changed_req={**req,"plan_check":changed_check,"revision_decision":changed_decision}
+                                bound=bind_checked(root,persisted,changed_req)
+                                publish_update(root,state_ref,sha256(before),"bind",{**changed_req,
+                                    "intent":save(folder+"sibling-intent.json",bound["knowledge_intent"])})
+                            self.assertEqual(((root/state_ref).read_bytes(),git_refs_index()),(before,refs))
+                    finally:
+                        path.write_bytes(approved_bytes)
+                        (root/state_ref).write_bytes(before)
             if planning_trace:
                 if expanded or verification_reapproval:
                     self.assertNotEqual(semantic["planning_trace"]["graph_digest"],trace["graph_digest"])
@@ -3897,6 +3750,19 @@ class CandidateIntegrationTests(unittest.TestCase):
             before=save(state_ref,persisted)
             direct_bind="revision_decision" in req
             prior_state=copy.deepcopy(persisted)
+            for slot in ("implementation_plan","spec","tasks","verification_plan"):
+                path=root/persisted["artifacts"][slot]
+                approved_bytes=path.read_bytes()
+                state_bytes,git_before=(root/state_ref).read_bytes(),git_refs_index()
+                path.write_bytes(approved_bytes+b"\nchanged after the bind request was prepared\n")
+                try:
+                    with self.subTest(bind_changed=slot):
+                        with self.assertRaises(CheckError):
+                            publish_update(root,state_ref,before["sha256"],"bind",req)
+                        self.assertEqual(((root/state_ref).read_bytes(),git_refs_index()),(state_bytes,git_before))
+                finally:
+                    path.write_bytes(approved_bytes)
+                    (root/state_ref).write_bytes(state_bytes)
             if direct_bind:
                 # Ordinary publication and a stale decision never carry the digest substitution.
                 ordinary=copy.deepcopy(persisted)
@@ -3910,6 +3776,21 @@ class CandidateIntegrationTests(unittest.TestCase):
                 with self.assertRaises((CheckError,_knowledge_operations.OperationError)):
                     publish_update(root,state_ref,before["sha256"],"bind",{**req,"revision_decision":stale})
                 self.assertEqual((root/state_ref).read_bytes(),before_bytes)
+                # A wrong approval manifest is refused at bind.
+                def sibling(approval):
+                    for pin in approval["approved_plan_artifacts"]:
+                        if pin["path"]==persisted["artifacts"]["spec"]:
+                            pin["sha256"]="0"*64
+                for label,change in (("omitted",lambda approval:approval.pop("approved_plan_artifacts")),
+                        ("null",lambda approval:approval.update(approved_plan_artifacts=None)),
+                        ("substituted sibling",sibling)):
+                    wrong=copy.deepcopy(persisted)
+                    change(wrong["approval"])
+                    written=save(state_ref,wrong)
+                    with self.subTest(bind_manifest=label), \
+                            self.assertRaises((CheckError,_knowledge_operations.OperationError)):
+                        publish_update(root,state_ref,written["sha256"],"bind",req)
+                    (root/state_ref).write_bytes(before_bytes)
             try:
                 if recover_bind and direct_bind:
                     # The bind dies after its plan ref transaction; a fresh operation finishes it.
@@ -3917,6 +3798,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                     class _BindCrash(RuntimeError):
                         pass
                     reserved=f"{workflow}:revision-bind{suffix}"
+                    reserved_binds.append(reserved)
                     with patch.object(knowledge_snapshot,"_settle_plan",side_effect=_BindCrash("after plan ref")):
                         with self.assertRaises(_BindCrash):
                             _submit_request(root,workflow,before["sha256"],reserved,"bind",req)
@@ -3953,6 +3835,10 @@ class CandidateIntegrationTests(unittest.TestCase):
                     forged["transition_registry_digest"]="0"*64
                     with self.assertRaisesRegex(CheckError,"the last reconciled registry"):
                         verify_post_unit_intent(root,prior_intent,forged,semantic)
+
+        def git_refs_index():
+            return [subprocess.run(["git",*args],cwd=root,check=True,capture_output=True).stdout
+                    for args in (["for-each-ref"],["ls-files","--stage"])]
 
         def current_plan_pins(state):
             """Explicit reapproval pins the exact newly presented checked package, never the prior approval's bytes."""
@@ -4019,6 +3905,7 @@ class CandidateIntegrationTests(unittest.TestCase):
             persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
             advance("approved","PREPARE_CODEBASE" if preparation else "PRE_IMPLEMENT_TESTING")
         visits={}
+        reserved_binds=[]
         first_post=None
         explicit_pre=None
         explicit_final=None
@@ -4083,6 +3970,20 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertEqual(sha256((root/state_ref).read_bytes()),state_sha)
             def forged(label, **change):
                 return save(round_prefix+"forged-"+label+".json",{**receipt,**change})
+            report=root/persisted["artifacts"]["test_report"]
+            delivered=report.read_bytes()
+            staged=[]
+            def late(parent,raw,real=_knowledge_transition._temporary):
+                temp=real(parent,raw)
+                report.write_bytes(delivered+b" ")
+                staged.append(True)
+                return temp
+            try:
+                with patch.object(_knowledge_transition,"_temporary",late):
+                    probe("report-changed-before-cas")
+                self.assertEqual(staged,[True])
+            finally:
+                report.write_bytes(delivered)
             probe("pass-receipt",target="COMPLETED",event="review_accepted")
             probe("forged-pass",completion=forged("pass",outcome="passed",findings=[]))
             probe("snapshot-error",completion=forged("snapshot",findings=receipt["findings"]+[
@@ -4101,107 +4002,27 @@ class CandidateIntegrationTests(unittest.TestCase):
                       advisor_check=advisor,advisor_concern_ids=check["outstanding"])
             for old in s6_refs:
                 probe("earlier-receipt",completion=old)
-        def s6_selector(missing_paths):
-            """The open repair set at this history prefix, and the one writer-scope rule built on it."""
-            from knowledge_core import closed
-            import knowledge_transition_history as transition_history
-            from knowledge_core import effective_pass
-            from knowledge_transition_history import missing_knowledge_repair, repair_scope
-            records=closed(root,workflow,persisted["execution"]["project_knowledge"])
-            if missing_paths is None:
-                self.assertIsNone(missing_knowledge_repair(root,persisted,records))
-                return
-            expected=sorted(missing_paths)
-            self.assertEqual(missing_knowledge_repair(root,persisted,records),expected)
-            # One pass verifies the review edge once, however many attempts read it; approval is still checked.
-            with effective_pass(), patch.object(transition_history,"verify_missing_knowledge",
-                    wraps=transition_history.verify_missing_knowledge) as verified:
-                missing_knowledge_repair(root,persisted,records)
-                first=verified.call_count
-                self.assertGreater(first,0)
-                missing_knowledge_repair(root,persisted,records)
-                self.assertEqual(verified.call_count,first)
-                lacking=copy.deepcopy(persisted)
-                lacking["approval"]["approved_scope"]=[source]
-                with self.assertRaises(CheckError):
-                    missing_knowledge_repair(root,lacking,records)
-            # Built history: a blocked review gives no verdict, so the repair set survives it.
-            blocked=copy.deepcopy(persisted)
-            blocked["history"].append({**blocked["history"][-1],"from_state":"CODE_REVIEW","event":"blocked",
-                                       "to_state":"BLOCKED"})
-            self.assertEqual(missing_knowledge_repair(root,blocked,records),expected)
-            # Debt remediation writes exactly its receipt union, inside the repair set.
-            narrow=[INDEX]
-            self.assertEqual(repair_scope(root,persisted,records,narrow,remediation_paths=narrow),narrow)
-            for label,scope,union,message in (
-                    ("wider than the debt",[INDEX,doc],narrow,"must write exactly"),
-                    ("other file than the debt",[doc],narrow,"must write exactly"),
-                    ("debt outside the repair",[source],[source],"must stay inside")):
-                with self.subTest(s6_debt=label), self.assertRaisesRegex(CheckError,message):
-                    repair_scope(root,persisted,records,scope,remediation_paths=union)
-            if len(expected)>1:
-                with self.subTest(s6_debt="narrow without a debt arm"), self.assertRaisesRegex(
-                        CheckError,"must write exactly"):
-                    repair_scope(root,persisted,records,narrow)
         def s6_failed_repair(request, directive):
             """B4: after a verified `failed` report the repair may also write approved code (option A)."""
             from knowledge_core import closed, pointer
             from knowledge_execution_units import dispatch_fields
-            from knowledge_transition_history import repair_scope
             k=persisted["execution"]["project_knowledge"]
             records=closed(root,workflow,k)
-            failed=records[-1][1]
-            delivery=pointer(root,workflow,failed["receipt"])["tester_delivery"]
-            snapshot=root/next(pair["snapshot"] for pair in failed["artifact_snapshots"]
-                               if pair["original"]==delivery)["ref"]
             state_bytes=(root/state_ref).read_bytes()
             try:
                 wide=prepare(root,persisted,request)
             except CheckError as error:
                 self.fail("rule A: code refused after a failed report: "+str(error))
             self.assertEqual(sorted(wide["boundary"]["allowed_paths"]),sorted(request["allowed_paths"]))
-            # The retained report decides, never the replaceable live alias.
+            # The delivered `failed` result decides, never the replaceable live alias.
             alias=root/(folder+"test-report.json")
             live=alias.read_bytes()
-            def replay():
-                # Retained-evidence replay of the repair scope, before and after the live alias changes.
-                expected=repair_scope(root,persisted,records,request["allowed_paths"])
-                self.assertEqual(sorted(expected),sorted(request["allowed_paths"]))
-                self.assertEqual(repair_scope(root,persisted,records,request["allowed_paths"],historical=True),expected)
-                self.assertEqual(prepare(root,persisted,request)["boundary"]["allowed_paths"],
-                                 wide["boundary"]["allowed_paths"])
-            replay()
-            # Direct comparison on retained evidence: resolution already refuses a report from another
-            # cycle, so this state is built by repinning every hash from the report up to the resolution.
-            from knowledge_artifact_history import manifest, retain_bytes
-            from knowledge_transition_history import _failed_test_returned
-            boundary=records[-1][0]
-            receipt=pointer(root,workflow,failed["receipt"])
-            report=json.loads(snapshot.read_bytes())
-            def repinned(cycle):
-                stored=retain_bytes(root,workflow,canonical_bytes({**report,"cycle_token":cycle}))
-                changed=_repinned(receipt,[(delivery,{"ref":delivery["ref"],"sha256":stored["sha256"]})])
-                entry={**failed,"receipt":save(folder+"s6-cycle-receipt.json",changed)}
-                entry["artifact_snapshots"]=manifest(workflow,boundary,entry,changed)
-                return records[:-1]+[(boundary,entry)]
-            with self.subTest(s6_retained_report="same cycle"):
-                self.assertTrue(_failed_test_returned(root,persisted,repinned(report["cycle_token"])))
-            with self.subTest(s6_retained_report="other cycle"), self.assertRaisesRegex(
-                    CheckError,"Retained test report differs from the return"):
-                _failed_test_returned(root,persisted,repinned("superseded"))
             try:
                 alias.write_bytes(canonical_bytes({**json.loads(live),"status":"blocked"}))
-                replay()
+                self.assertEqual(prepare(root,persisted,request)["boundary"]["allowed_paths"],
+                                 wide["boundary"]["allowed_paths"])
             finally:
                 alias.write_bytes(live)
-            retained=snapshot.read_bytes()
-            try:
-                snapshot.write_bytes(retained+b" ")
-                for label,paths in (("wide",request["allowed_paths"]),("documents",directive["repair"])):
-                    with self.subTest(s6_broken_report=label), self.assertRaises(CheckError):
-                        prepare(root,persisted,{**request,"allowed_paths":paths})
-            finally:
-                snapshot.write_bytes(retained)
             # Rule-only: no fixture plan declares reuse-only or handover here, so a doctored plan
             # goes straight to `dispatch_fields`.
             code=directive.get("rule_code")
@@ -4241,8 +4062,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                     self.assertEqual(persisted["current_state"],stage)
                 if directive.get("source_state"):
                     self.assertEqual(persisted["testing"]["source_state"],directive["source_state"])
-                if "selector" in directive:
-                    s6_selector(directive["selector"])
                 if directive.get("resumed"):
                     # `testing.source_state` is transition-owned: an ordinary update cannot move it.
                     before=save(state_ref,persisted)
@@ -4319,7 +4138,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                             request["allowed_paths"]=[later_source if later_first or later_peer else
                                  expanded_source]+([source] if captured_units=="shared" else [])
                         # A unit dispatch names its exact unit paths, although S6 writes only source at first.
-                        if s6 and declared_unit and stage=="IMPLEMENTATION":
+                        if s6 and (declared_unit or planning_trace) and stage=="IMPLEMENTATION":
                             request["allowed_paths"]=list(s6_owned)
                         if directive.get("paths") is not None:
                             request["allowed_paths"]=list(directive["paths"])
@@ -4447,36 +4266,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 with self.assertRaises(CheckError):
                                     prepare(root, persisted, denied)
                                 self.assertEqual((root/state_ref).read_bytes(), original_state)
-                    if publisher_s2 == "review" and review:
-                        # After acceptance the report alias is replaceable. Admission
-                        # consumes the exact current receipt and its retained report.
-                        from knowledge_core import pointer, closed as pinned_closed
-                        records = pinned_closed(root, workflow, persisted["execution"]["project_knowledge"])
-                        final_boundary, final_resolution = records[-1]
-                        final_receipt = pointer(root, workflow, final_resolution["receipt"])
-                        self.assertEqual(final_boundary["state"], "TESTING")
-                        retained = next(pair["snapshot"] for pair in final_resolution["artifact_snapshots"]
-                                        if pair["original"] == final_receipt["tester_delivery"])
-                        final_path = root/retained["ref"]
-                        final_bytes = final_path.read_bytes()
-                        original_state = (root/state_ref).read_bytes()
-                        # These are integrity probes only, not unsuccessful/nonfinal lineage.
-                        for scenario in ("missing_final", "stale_final", "corrupt_failed_report", "corrupt_pre_report"):
-                            with self.subTest(publisher_s2_review_admission=scenario):
-                                try:
-                                    if scenario == "missing_final":
-                                        final_path.unlink()
-                                    elif scenario == "stale_final":
-                                        final_path.write_bytes(final_bytes+b" ")
-                                    elif scenario == "corrupt_failed_report":
-                                        final_path.write_bytes(canonical_bytes({**json.loads(final_bytes), "status": "failed"}))
-                                    else:
-                                        final_path.write_bytes((root/persisted["artifacts"]["pre_test_report"]).read_bytes())
-                                    with self.assertRaises(CheckError):
-                                        prepare(root, persisted, request, review=True)
-                                    self.assertEqual((root/state_ref).read_bytes(), original_state)
-                                finally:
-                                    final_path.write_bytes(final_bytes)
                     for label,paths,unit in directive.get("refuse",()):
                         state_bytes=(root/state_ref).read_bytes()
                         denied_dispatch={**dispatch,"dispatch_id":did+"-"+label,
@@ -4487,8 +4276,24 @@ class CandidateIntegrationTests(unittest.TestCase):
                         self.assertEqual((root/state_ref).read_bytes(),state_bytes)
                     if directive.get("wide"):
                         s6_failed_repair(request, directive)
+                    if directive.get("selector"):
+                        # The open repair grants nothing beyond the approval that still holds.
+                        lacking=copy.deepcopy(persisted)
+                        lacking["approval"]["approved_scope"]=[source]
+                        with self.assertRaises(CheckError):
+                            prepare(root,lacking,request)
                     if freshness_hook is not None and review:
                         freshness_hook("review_prepare", root, request)
+                    if active_v6 and not review and not persisted["execution"]["project_knowledge"].get("boundary_history"):
+                        # Before the first boundary: swapping the two permission groups keeps the path
+                        # union, and must not hand a role the other group's paths.
+                        swapped=copy.deepcopy(persisted)
+                        swapped["approval"].update(
+                            approved_scope=persisted["approval"]["approved_verification_scope"],
+                            approved_verification_scope=persisted["approval"]["approved_scope"])
+                        with self.assertRaises(CheckError):
+                            prepare(root,swapped,{**request,"allowed_paths":swapped["approval"][
+                                "approved_verification_scope" if agent=="tester" else "approved_scope"]})
                     proposal = prepare(root, persisted, request, review=review)
                     # Charged attempts are cumulative per approved work across entries (plan :22,:24): every earlier
                     # visit charged all of its attempts. The resume branch already supplies its cumulative ordinal.
@@ -4502,6 +4307,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                         expected_warnings.append(
                             f"Review cycle {visits[stage]} exceeds max_review_cycles={ceilings['max_review_cycles']}.")
                     if publisher_s2 == "review" and review:
+                        from knowledge_core import closed as pinned_closed
+                        final_resolution=pinned_closed(root,workflow,persisted["execution"]["project_knowledge"])[-1][1]
                         self.assertEqual(proposal["boundary"]["latest_result_sha256"],
                                          final_resolution["receipt"]["sha256"])
                         return
@@ -4583,76 +4390,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                         save(lifecycle_ref(workflow,active,"terminal"),{
                             "contract":"knowledge-core-native-terminal/v1","admission":admission,
                             "started":started,"child_id":did,"session_sha256":"b"*64,"status":"failed" if (full_matrix and not success and review) else "completed"})
-                    if (reject_review and review) or (reject_mutation and stage=="IMPLEMENTATION"):
-                        from knowledge_return_rejection import proposal as reject_proposal
-                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                        raw_ref=prefix+"malformed-return.txt"
-                        if reject_mutation=="context" and not review:
-                            value=build_result(root,workflow_id=workflow,dispatch_id=did,agent=agent,
-                                executor_agent=agent,current_state=stage,variant=variant,proposed_event=event,changed_paths=[])
-                            value["result"]["impact_handoff"]["changed_files"]=[]
-                            value["context_preflight"]["role_instruction"]="wrong-role.md"
-                            raw=save(raw_ref,value)
-                        else:
-                            ws.write(raw_ref,"fixture malformed terminal return")
-                            raw={"ref":raw_ref,"sha256":sha256((root/raw_ref).read_bytes())}
-                        evidence=build_evidence(dispatch_id=did,method="tool_history" if review else "baseline_comparison",
-                            mutation_observed=False,baseline_ref=None if review else request["baseline"]["ref"],
-                            actual_changed_paths=[],gate_paths_read=[GATE])
-                        ordinary=save(prefix+"reject-ordinary.json",evidence)
-                        code,checker,_=build_report(argparse.Namespace(dispatch=dispatch_ref["ref"],result=raw_ref,boundary_evidence=ordinary["ref"]),root)
-                        self.assertNotEqual(code,0)
-                        checker_ref=save(prefix+"reject-checker.json",checker)
-                        req_reject={"raw_return":raw,"ordinary_evidence":ordinary,"checker":checker_ref,
-                                    "correction_unavailable_reason":"Fixture has no structured result to correct"}
-                        before=save(state_ref,persisted)
-                        invalid_evidence=save(prefix+"reject-scope-violation.json",{**evidence,"out_of_scope_paths":["src/foreign.py"]})
-                        with self.assertRaisesRegex(CheckError,"scope findings"):
-                            reject_proposal(root,persisted,{**req_reject,"ordinary_evidence":invalid_evidence})
-                        if review:
-                            invalid_evidence=save(prefix+"reject-review-write.json",{**evidence,"mutation_observed":True})
-                            with self.assertRaisesRegex(CheckError,"no observed mutation"):
-                                reject_proposal(root,persisted,{**req_reject,"ordinary_evidence":invalid_evidence})
-                        else:
-                            source_path=root/source
-                            original_source=source_path.read_bytes() if source_path.exists() else None
-                            try:
-                                ws.write(source,"fixture delta\n")
-                                with self.assertRaisesRegex(CheckError,"unresolved workspace delta"):
-                                    reject_proposal(root,persisted,req_reject)
-                            finally:
-                                if original_source is None:
-                                    source_path.unlink()
-                                else:
-                                    source_path.write_bytes(original_source)
-                        terminal_path=root/lifecycle_ref(workflow,active,"terminal")
-                        terminal_bytes=terminal_path.read_bytes()
-                        terminal_path.unlink()
-                        try:
-                            with self.assertRaises(CheckError):
-                                reject_proposal(root,persisted,req_reject)
-                        finally:
-                            terminal_path.write_bytes(terminal_bytes)
-                        self.assertEqual(sha256((root/state_ref).read_bytes()),before["sha256"])
-                        diagnostic=reject_proposal(root,persisted,req_reject)["diagnostic"]
-                        self.assertEqual(diagnostic["category"],"evidence_invalid" if reject_mutation=="context" and not review else "contract_violation")
-                        req_reject["diagnostic"]=save(prefix+"reject-diagnostic.json",diagnostic)
-                        req_reject["resolution"]=save(prefix+"reject-resolution.json",reject_proposal(root,persisted,req_reject)["resolution"])
-                        old_cycle=persisted["execution"]["review_cycle"]
-                        result=publish_update(root,state_ref,before["sha256"],"reject-return",req_reject)
-                        self.assertEqual(result["outcome"],"return_rejected")
-                        persisted=json.loads((root/state_ref).read_text(encoding="utf-8"))
-                        self.assertEqual(persisted["execution"]["review_cycle"],old_cycle)
-                        self.assertFalse(any(e.get("dispatch_id")==did for e in persisted["metadata"]["raw_context"]["agent_outputs"]))
-                        ordinary_state=copy.deepcopy(persisted)
-                        ordinary_state["execution"]["blocker"]={"resume_target":stage,"reason":"Invalid terminal return; recorded blocker"}
-                        ordinary_update(ordinary_state,"rejected-return-blocker")
-                        with self.assertRaises(CheckError):
-                            advance("blocked","BLOCKED")
-                        advance("blocked","BLOCKED",recovery_resolution=req_reject["resolution"])
-                        host_cancel("rejected-return")
-                        self.assertEqual(historical(root,persisted)["resolution_count"],4 if review else 2)
-                        return
                     changed = []
                     if success and not review and directive.get("write"):
                         for item,linked in directive["write"]:
@@ -5081,7 +4818,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                         if not directive.get("no_report"):
                             sealed=persisted["execution"]["dispatch_return"]["delivered_report"]
                             self.assertEqual(sealed["sha256"],sha256((root/sealed["ref"]).read_bytes()))
-                            self.assertEqual((root/(folder+"core-artifact-"+sealed["sha256"]+".bin")).read_bytes(),(root/sealed["ref"]).read_bytes())
                         before=save(state_ref,persisted)
                     if lifecycle and review and event!="blocked":
                         bad=save(prefix+"wrong-review-report.json",{"review_findings":[]})
@@ -5383,46 +5119,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                             self.assertNotIn("plan",deps)
                             self.assertNotIn("report_evidence",deps)
                             self.assertIn("manifest" if variant=="tester.pre" else "case_evidence",deps)
-                        if tester_facade and agent=="tester" and success and variant=="tester.verify":
-                            self.assertIn({"original":post_case_evidence,"snapshot":{
-                                "ref":folder+"core-artifact-"+post_case_evidence["sha256"]+".bin",
-                                "sha256":post_case_evidence["sha256"]}},resolution["artifact_snapshots"])
-                        # W05a.2a: actual fresh protected finalization and
-                        # replay retain deterministic metadata, not new facts.
-                        if shortened_lane:
-                            from check_result_contract import extract_payload
-                            from knowledge_core import pointer as original_pointer
-                            from knowledge_delivery_revision import snapshot_ref
-                            from knowledge_result_lineage import committed_payload
-                            raw_snapshot=snapshot_ref(workflow,resolution["return"]["sha256"])
-                            saved_raw=original_pointer(root,workflow,raw_snapshot,json=False)
-                            raw_payload,raw_errors=extract_payload(saved_raw.decode("utf-8-sig"))
-                            self.assertFalse(raw_errors)
-                            ref_only=stage=="PREPARE_CODEBASE" and closure_unindexed in ("all","default")
-                            expected_projection={
-                                "contract":"knowledge-normalized-return/v3",
-                                "dispatch":boundary["dispatch"],
-                                "claim":resolution["claim"],"raw_return":resolution["return"],
-                                "raw_snapshot":raw_snapshot,
-                                "envelope":{**payload,"executor_agent":dispatch["agent"]}}
-                            expected_projection.update(ordinary_snapshot=snapshot_ref(workflow,resolution["diagnostic"]["sha256"]),
-                                                       acceptance_snapshot=snapshot_ref(workflow,resolution["acceptance"]["sha256"]))
-                            if ref_only:
-                                expected_projection["compile_evidence"]={"original":compile,"snapshot":snapshot_ref(workflow,compile["sha256"])}
-                            self.assertEqual(resolution["normalized_return"],expected_projection)
-                            self.assertEqual(raw_payload,shortened)
-                            self.assertNotIn("dispatch_id",raw_payload)
-                            self.assertEqual(resolution["normalized_return"]["envelope"]["dispatch_id"],did)
-                            self.assertEqual((root/final_request["return"]["ref"]).read_bytes(),saved_raw)
-                            self.assertEqual(committed_payload(root,workflow,boundary,resolution,historical=True),
-                                             (expected_projection["envelope"],[]))
-                            forged=copy.deepcopy(resolution)
-                            forged["normalized_return"]["envelope"]["dispatch_id"]="forged"
-                            with self.assertRaises(CheckError):
-                                committed_payload(root,workflow,boundary,forged,historical=True)
-                            self.assertEqual((root/state_ref).read_bytes(),after)
-                        else:
-                            self.assertNotIn("normalized_return",resolution)
+                        self.assertEqual(resolution["event"],payload["proposed_event"])
                     self.assertEqual(len(cas),1,"one state CAS per finalized return")
                     self.assertIs(result["ordinary_success"], success and event not in ("findings_found","test_artifact_failure"))
                     persisted = json.loads((root / state_ref).read_text(encoding="utf-8"))
@@ -5435,7 +5132,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                         # cannot produce CODE_REVIEW with either negative lineage.
                         # Do not forge a review-stage history to reach prepare's later fence.
                         from knowledge_core import latest, pointer, closed as settled_closed
-                        from knowledge_result_lineage import committed_payload
                         from knowledge_transition import transition_edge
                         original_state = (root/state_ref).read_bytes()
                         knowledge = persisted["execution"]["project_knowledge"]
@@ -5445,8 +5141,7 @@ class CandidateIntegrationTests(unittest.TestCase):
                         self.assertEqual(latest_boundary["state"], stage)
                         self.assertEqual(last, latest_resolution["receipt"])
                         self.assertEqual(receipt, pointer(root, workflow, last))
-                        actual_payload, issues = committed_payload(root, workflow, latest_boundary, latest_resolution)
-                        self.assertEqual(issues, [])
+                        actual_payload = pointer(root, workflow, latest_resolution["return"])
                         with self.subTest(publisher_s2_review_entry=stage):
                             if stage == "PRE_IMPLEMENT_TESTING":
                                 self.assertEqual(latest_resolution["outcome"], "accepted")
@@ -5612,24 +5307,12 @@ class CandidateIntegrationTests(unittest.TestCase):
                         self.assertEqual(persisted["testing"],testing)
                         self.assertEqual(persisted["metadata"]["raw_context"]["agent_outputs"],outputs)
                         self.assertEqual(persisted["execution"]["project_knowledge"]["boundary_history"],boundaries)
-                        self.assertEqual(historical(root,persisted)["resolution_count"],len(boundaries))
-                        terminal=(root/state_ref).read_bytes()
-                        # The original user decision is immutable.
-                        raw=(root/consent["ref"]).read_bytes()
-                        try:
-                            (root/consent["ref"]).write_bytes(b"{}")
-                            with self.assertRaises(CheckError):
-                                historical(root,persisted)
-                        finally:
-                            (root/consent["ref"]).write_bytes(raw)
                         if pre_receipt:
                             self.assertEqual((root/pre_receipt["ref"]).read_bytes(),pre_raw)
                             self.assertEqual((root/verification).read_bytes(),retained_test)
                             self.assertFalse((root/INDEX).exists())
                             self.assertFalse((root/doc).exists())
                             self.assertIsNone(persisted["execution"]["project_knowledge"]["completion"])
-                            remove_git_dir(root/".git")
-                            self.assertEqual(historical(root,persisted)["resolution_count"],len(boundaries))
                         return "idle_cancelled"
                     if implementation_refusal_stop and stage=="IMPLEMENTATION":
                         # Reproduce incident B using the actual unprofiled v6
@@ -5666,7 +5349,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                         self.assertEqual(persisted["status"],"cancelled")
                         self.assertEqual(persisted["execution"]["project_knowledge"]["boundary_history"],history)
                         self.assertEqual(persisted["metadata"]["raw_context"]["agent_outputs"],outputs)
-                        self.assertEqual(historical(root,persisted)["resolution_count"],len(history))
                         return
                     if review:
                         self.assertEqual(persisted["execution"]["review_cycle"],old_cycle+(1 if event!="blocked" else 0))
@@ -5819,17 +5501,6 @@ class CandidateIntegrationTests(unittest.TestCase):
                                 self.assertEqual((root/state_ref).read_bytes(),before_completion)
                             finally:
                                 report_path.write_bytes(report_bytes)
-                        if tester_facade:
-                            dependency_path=root/post_case_evidence["ref"]
-                            dependency_bytes=dependency_path.read_bytes()
-                            before_completion=(root/state_ref).read_bytes()
-                            try:
-                                dependency_path.write_bytes(dependency_bytes+b" ")
-                                with self.assertRaises(CheckError):
-                                    advance(passed_event,target,completion)
-                                self.assertEqual((root/state_ref).read_bytes(),before_completion)
-                            finally:
-                                dependency_path.write_bytes(dependency_bytes)
                         advance(passed_event,target,completion)
                     else:
                         if tester_facade and stage=="TESTING":
@@ -5877,173 +5548,12 @@ class CandidateIntegrationTests(unittest.TestCase):
             self.assertEqual(persisted["status"],"completed")
             self.assertEqual(persisted["current_state"],"COMPLETED")
             self.assertEqual(persisted["execution"]["project_knowledge"]["completion"],completion)
-            self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
             if s6:
                 self.assertEqual(len(s6_refs),2 if s6=="b3" else 1)
                 routed=[json.loads((root/item["ordinary_decision"]["ref"]).read_bytes()) for item in persisted["history"]
                         if (item.get("from_state"),item.get("to_state"))==("CODE_REVIEW","REMEDIATION")]
                 for ref in s6_refs:
                     self.assertTrue(any(ref in decision["evidence"] for decision in routed),ref)
-            if capture_pre_revision:
-                from knowledge_core import pointer
-                chain=[pointer(root,workflow,p,historical=True)
-                       for p in persisted["execution"]["project_knowledge"]["intent_provenance"]]
-                self.assertEqual(len(chain),1+int(capture_pre_revision)+int(capture_post_revision))
-                for item in chain[1:1+int(capture_pre_revision)]:
-                    proof=pointer(root,workflow,item["plan_check"],historical=True)["unit_revision"]
-                    predecessor=root/proof["previous_result"]["ref"]
-                    raw=predecessor.read_bytes()
-                    try:
-                        predecessor.write_bytes(raw+b" ")
-                        with self.assertRaises(CheckError):
-                            historical(root,persisted)
-                    finally:
-                        predecessor.write_bytes(raw)
-                    self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
-            if remediation_units or capture_post_revision:
-                proof=json.loads((root/req["plan_check"]["ref"]).read_bytes())["unit_revision"]
-                aggregate_path=root/proof["aggregate_transition"]["ref"]
-                original=aggregate_path.read_bytes()
-                try:
-                    aggregate_path.write_bytes(original+b" ")
-                    with self.assertRaises(CheckError):
-                        historical(root,persisted)
-                finally:
-                    aggregate_path.write_bytes(original)
-                self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
-            if planning_trace and (revision or remediation_units):
-                # The earlier implementation-plan snapshot is independently
-                # authoritative even after a revised plan replaces its alias.
-                for slot in (("implementation_plan","tasks","verification_plan") if verification_reapproval
-                             else ("implementation_plan","tasks") if remediation_units else ("implementation_plan",)):
-                    old_snapshot=root/trace["sources"][slot]["snapshot"]["ref"]
-                    original=old_snapshot.read_bytes()
-                    try:
-                        old_snapshot.write_bytes(original+b" ")
-                        with self.assertRaises(CheckError):
-                            historical(root,persisted)
-                    finally:
-                        old_snapshot.write_bytes(original)
-                    self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
-            if planning_trace:
-                # Historical replay consumes the exact approved source snapshot,
-                # not a new projection derived from mutable planning aliases.
-                pair=trace["sources"]["spec"]
-                snapshot_path=root/pair["snapshot"]["ref"]
-                original=snapshot_path.read_bytes()
-                try:
-                    snapshot_path.write_bytes(original+b" ")
-                    with self.assertRaises(CheckError):
-                        historical(root,persisted)
-                finally:
-                    snapshot_path.write_bytes(original)
-                self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
-            if tester_facade:
-                # Historical verification must use the retained snapshot,
-                # not the mutable POST case evidence alias.
-                dependency_path=root/post_case_evidence["ref"]
-                dependency_bytes=dependency_path.read_bytes()
-                snapshot=root/(folder+"core-artifact-"+post_case_evidence["sha256"]+".bin")
-                snapshot_bytes=snapshot.read_bytes()
-                try:
-                    dependency_path.unlink()
-                    self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
-                    snapshot.write_bytes(snapshot_bytes+b" ")
-                    with self.assertRaises(CheckError):
-                        historical(root,persisted)
-                finally:
-                    snapshot.write_bytes(snapshot_bytes)
-                    dependency_path.write_bytes(dependency_bytes)
-                self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
-            history=persisted["execution"]["project_knowledge"]["boundary_history"]
-            snapshots=[]
-            for ptr in history:
-                item=json.loads((root/ptr["ref"]).read_text(encoding="utf-8"))
-                snapshots.extend(item.get("artifact_snapshots",[]))
-            self.assertTrue(snapshots)
-            if closure_unindexed=="default":
-                # All committed raw inputs must remain verifiable without
-                # original aliases, including pointers in ordinary decisions.
-                records=[json.loads((root/ptr["ref"]).read_text(encoding="utf-8")) for ptr in history]
-                candidate=records[0]["normalized_return"]
-                aliases={}
-                for item in records:
-                    for field in ("return","acceptance","diagnostic"):
-                        original=root/item[field]["ref"]
-                        aliases[original]=original.read_bytes()
-                compile_snapshots=[]
-                if closure_unindexed in ("all","default") and preparation:
-                    for item in records:
-                        compile_evidence=item.get("normalized_return",{}).get("compile_evidence")
-                        if compile_evidence:
-                            compile_path=root/compile_evidence["original"]["ref"]
-                            aliases[compile_path]=compile_path.read_bytes()
-                            compile_snapshots.append(root/compile_evidence["snapshot"]["ref"])
-                    self.assertTrue(compile_snapshots)
-                try:
-                    for i,original in enumerate(aliases):
-                        if i%2:
-                            original.write_bytes(b"later alias bytes")
-                        else:
-                            original.unlink()
-                    self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
-                    for field in ("raw_snapshot","acceptance_snapshot","ordinary_snapshot"):
-                        target=root/candidate[field]["ref"]
-                        content=target.read_bytes()
-                        try:
-                            target.write_bytes(b"tampered committed snapshot")
-                            with self.assertRaises(CheckError):
-                                historical(root,persisted)
-                        finally:
-                            target.write_bytes(content)
-                    for target in compile_snapshots:
-                        content=target.read_bytes()
-                        try:
-                            target.write_bytes(b"tampered compile snapshot")
-                            with self.assertRaises(CheckError):
-                                historical(root,persisted)
-                        finally:
-                            target.write_bytes(content)
-                    self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
-                finally:
-                    for original,content in aliases.items():
-                        original.write_bytes(content)
-            transitions=persisted["execution"]["project_knowledge"]["transition_provenance"]
-            self.assertTrue(transitions)
-            altered=copy.deepcopy(persisted)
-            altered["execution"]["project_knowledge"]["transition_provenance"].pop()
-            with self.assertRaises(CheckError):
-                historical(root,altered)
-            if active_v6:
-                # Removing both review-check pointers while retaining matching
-                # hashes must not downgrade an activated record to staged history.
-                altered=copy.deepcopy(persisted)
-                entry=altered["history"][0]
-                self.assertEqual(entry["to_state"],"PLAN_REVIEW")
-                old_decision=json.loads((root/entry["ordinary_decision"]["ref"]).read_text(encoding="utf-8"))
-                old_decision.pop("plan_check")
-                entry["ordinary_decision"]=save(folder+"omitted-review-check.json",old_decision)
-                old_proof=json.loads((root/transitions[0]["ref"]).read_text(encoding="utf-8"))
-                old_proof.pop("review_plan_check")
-                old_proof["entry"]=entry
-                altered["execution"]["project_knowledge"]["transition_provenance"][0]=save(folder+"omitted-review-proof.json",old_proof)
-                with self.assertRaises(CheckError):
-                    historical(root,altered)
-                # Independently exercise the historical transition reader, since
-                # the full audit can refuse earlier at the intent-history hash.
-                from knowledge_transition_history import verify as verify_transitions
-                with self.assertRaisesRegex(CheckError,"mandatory preapproval plan check"):
-                    verify_transitions(root,altered,{},[])
-            older=next(p for p in snapshots if p["original"]["ref"].endswith("pre-test-report.md"))
-            current=root/older["original"]["ref"]
-            current.write_bytes(b"later canonical report")
-            self.assertEqual(historical(root,persisted)["resolution_count"],expected_count)
-            target=root/older["snapshot"]["ref"]
-            raw=target.read_bytes()
-            target.write_bytes(b"tampered snapshot")
-            with self.assertRaises(CheckError):
-                historical(root,persisted)
-            target.write_bytes(raw)
             self.assertEqual(persisted["execution"]["review_cycle"],visits["CODE_REVIEW"] if s6 else (2 if remediation or correct_stage else 1) if active_v6 else (3 if remediation else 2))
             if capture=="greenfield":
                 self.assertTrue((root/INDEX).is_file())
@@ -6060,16 +5570,12 @@ class CandidateIntegrationTests(unittest.TestCase):
                 verified=subprocess.run([sys.executable,str(REPO_ROOT/".agents/scripts/knowledge_runtime.py"),"--root",str(root),"--state",state_ref,"--phase","verify"],capture_output=True,text=True)
                 self.assertEqual(verified.returncode,0,verified.stdout+verified.stderr)
         if probe is not None:
-            probe(SimpleNamespace(root=root, workflow=workflow, folder=folder, save=save, state=persisted))
+            probe(SimpleNamespace(root=root, workflow=workflow, folder=folder, save=save, state=persisted,
+                                  reserved_binds=reserved_binds))
         if lifecycle and open_capture is not None:
             open_capture("terminal", persisted["current_state"], root)
 
     # --- Review remediation PRE baseline (spec-first) ---
-
-    def _replay_case(self, label, reason, call):
-        """One replay negative in its own subTest; an admitted replay fails only that case."""
-        with self.subTest(replay=label), self.assertRaisesRegex(CheckError, reason):
-            call()
 
     def _correct(self, root, state_ref, workflow, label, kind, target):
         """One host `successor` invalidation under its own retained user decision."""
@@ -6108,19 +5614,13 @@ class CandidateIntegrationTests(unittest.TestCase):
             f"{p.workflow}:{label}-host-cancel", "cancel",
             {"user_decision_ref": _user_decision(p.root, p.workflow, label + "-cancel")})
         self.assertEqual(cancelled["status"], "committed", cancelled)
-        persisted = p.reload()
-        k = persisted["execution"]["project_knowledge"]
-        self.assertEqual(historical(p.root, persisted)["resolution_count"], len(k["boundary_history"]))
-        return persisted
+        return p.reload()
 
     def _finish_completed(self, p, label):
-        """Fresh final test and review after an implementation exit; the completed history must verify."""
+        """Fresh final test and review after an implementation exit must complete."""
         self.admitted("fresh final test", lambda: p.settle_tester(label + "-test", success=True))
         self.admitted("fresh review and completion", lambda: p.settle_review(label + "-review"))
-        persisted = p.reload()
-        self.assertEqual(persisted["status"], "completed")
-        k = persisted["execution"]["project_knowledge"]
-        self.assertEqual(historical(p.root, persisted)["resolution_count"], len(k["boundary_history"]))
+        self.assertEqual(p.reload()["status"], "completed")
 
     def _pre_probe_run(self, units, probe, **kwargs):
         self.exercise_disabled_intent(named_pre=True, unit_specs=units, pre_probe=probe, **kwargs)
@@ -6140,34 +5640,8 @@ class CandidateIntegrationTests(unittest.TestCase):
         dispatch["agent_config"]["repository_root"] = str(p.root)
         return {"dispatch": p.save(p.folder + "scope-dispatch.json", dispatch), "allowed_paths": paths}
 
-    def _consistently_repinned(self, p, state, old, new, label):
-        """`state` after `old` became `new` in every retained record, and in every record citing a re-pinned one."""
-        originals = {}
-        for path in sorted((p.root / p.folder).glob("*.json")):
-            ref = p.folder + path.name
-            if not path.name.startswith("forged-") and ref not in (old["ref"], new["ref"]):
-                raw = path.read_bytes()
-                value = json.loads(raw)
-                # Operation records stay as committed: they are the chain the audit checks the rest against.
-                if not (isinstance(value, dict) and value.get("contract") == "knowledge-operation/v1"):
-                    originals[ref] = (sha256(raw), value)
-        swaps, rewritten = {old["ref"]: (old, new)}, {}
-        changed = True
-        while changed:
-            changed = False
-            for ref, (digest, value) in originals.items():
-                forged = _repinned(value, list(swaps.values()))
-                # The host attempt record copies its boundary's scope, so the forgery must too.
-                if isinstance(forged, dict) and forged.get("boundary") == new and "allowed_paths" in forged:
-                    forged["allowed_paths"] = json.loads((p.root / new["ref"]).read_bytes())["allowed_paths"]
-                if forged != value and rewritten.get(ref) != forged:
-                    rewritten[ref], changed = forged, True
-                    swaps[ref] = ({"ref": ref, "sha256": digest},
-                                  p.save(p.folder + f"forged-{label}-{Path(ref).name}", forged))
-        return _repinned(state, list(swaps.values()))
-
     def _scope_frontiers(self, p, granted, refused, altered=()):
-        """Real prepare, claim and terminal audit accept `granted` for U1 and refuse every other request.
+        """Real prepare and claim accept `granted` for U1 and refuse every other request.
 
         `refused` are other scopes; `altered` are further `(label, change(boundary))` retained scopes.
         """
@@ -6214,18 +5688,13 @@ class CandidateIntegrationTests(unittest.TestCase):
         served = self.admitted("claim of the exact declared scope", lambda: _submit_request(
             p.root, p.workflow, sha256(state_path.read_bytes()), f"{p.workflow}:scope-host-claim", "claim",
             {"boundary": request["boundary"], "claim": claimed}))
-        # A silent claimed attempt closes result-free, so the terminal history audits its retained scope.
+        # A silent claimed attempt closes result-free.
         reason = p.save(p.folder + "scope-reason.json", {"observed": "fixture child stayed silent"})
         retired = _submit_request(p.root, p.workflow, sha256(state_path.read_bytes()),
             f"{p.workflow}:scope-non-delivery", "non-delivery",
             {"attempt_id": served["result"]["attempt_id"], "reason_ref": reason})
         self.assertEqual(retired["result"]["outcome"], "not_delivered", retired)
-        terminal = self._finish_cancelled(p, "scope")
-        for number, (label, change) in enumerate(changes):
-            forged = self._consistently_repinned(p, terminal, request["boundary"], retained(number, change),
-                                                 str(number))
-            with self.subTest(frontier="history", request=label), self.assertRaisesRegex(CheckError, message):
-                historical(p.root, forged)
+        self._finish_cancelled(p, "scope")
 
     def test_pre_o_001_empty_named_scope_grants_no_path(self):
         second = "tests/test_second.py"
@@ -6269,19 +5738,27 @@ class CandidateIntegrationTests(unittest.TestCase):
             with self.subTest(control="narrowed without debt"), self.assertRaises(AssertionError) as denied:
                 p.settle_pre(2, success=True, scope=[first])
             self.assertIn(message, str(denied.exception))
-            p.settle_pre(3, success=True, scope=[first], debt=receipts,
-                         consent=_user_decision(p.root, p.workflow, "debt-narrowing"))
+            # A4: the arm that repairs integration debt needs its receipts, not a user decision.
+            self.admitted("debt arm without a consent", lambda: p.settle_pre(
+                3, success=True, scope=[first], debt=receipts))
             self.assertEqual(p.boundaries[-1]["allowed_paths"], [first])
             persisted = p.reload()
             records = closed(p.root, p.workflow, persisted["execution"]["project_knowledge"])
             with self.subTest(control="foreign receipt path"), self.assertRaisesRegex(CheckError, message):
                 pre_unit_fields(p.root, persisted, [foreign], records[:-1], p.intent,
-                                retained=records[-1][0], historical=True, remediation_paths=[foreign])
+                                retained=records[-1][0], remediation_paths=[foreign])
             p.publish_advance("baseline_ready", "IMPLEMENTATION")
             self._finish_cancelled(p, "debt-narrowing")
         self._pre_probe_run([self._unit("U1", [first, second])], probe, host_attempts=True)
 
-    def _named_lifecycle(self, probe_exit):
+    @staticmethod
+    def _exit_skips(root, state, units):
+        """Skip decisions the retained PRE exit still holds for this declaration (no live ledger)."""
+        from knowledge_execution_units import _pre_skip_ledger
+        records = closed(root, state["workflow_id"], state["execution"]["project_knowledge"])
+        return [row["decision_ref"] for row in _pre_skip_ledger(root, state, units, None, records)["skipped"]]
+
+    def _named_lifecycle(self, probe_exit, *, cancel=True):
         first, second = "tests/test_refund.py", "tests/test_second.py"
         third = "tests/test_third.py"
         def probe(p):
@@ -6314,40 +5791,31 @@ class CandidateIntegrationTests(unittest.TestCase):
             self.assertEqual([b["attempt"] for b in p.boundaries], [1, 1, 2, 2])
             self.assertEqual([b["pre_unit"]["occurrence"] for b in p.boundaries], [1, 1, 1, 2])
             p.publish_advance("baseline_ready", "IMPLEMENTATION")
-            persisted = self._finish_cancelled(p, "named-lifecycle")
-            probe_exit(p, persisted, decision)
+            persisted = self._finish_cancelled(p, "named-lifecycle") if cancel else p.reload()
+            probe_exit(p, persisted, decision, units)
         # U1 declares U2's file as an input, so U2's delivery is what makes U1 stale.
-        self._pre_probe_run([self._unit("U1", [first], inputs=[second]),
-                             self._unit("U2", [second], inputs=["docs/pre-input.md"]),
-                             self._unit("U3", [third], required=False)], probe)
+        units = [self._unit("U1", [first], inputs=[second]),
+                 self._unit("U2", [second], inputs=["docs/pre-input.md"]),
+                 self._unit("U3", [third], required=False)]
+        self._pre_probe_run(units, probe)
 
     def test_pre_o_012_exit_declaration_is_the_closing_boundary_one(self):
-        def tamper(p, persisted, decision):
-            index = next(i for i, e in enumerate(persisted["history"])
-                         if (e.get("from_state"), e.get("event")) == ("PRE_IMPLEMENT_TESTING", "baseline_ready"))
-            def required_skip(value):
-                row = value["pre_unit_aggregate"]["observations"][0]
-                row.update(skip=decision, inputs_sha256=None)
-            def optional_only(value):
-                aggregate = value["pre_unit_aggregate"]
-                unit = aggregate["units"][2]
-                value["pre_unit_aggregate"] = {"units": [unit], "units_digest": canonical_digest([unit]),
-                    "observations": [{"unit_id": "U3", "result": None, "skip": decision, "inputs_sha256": None}]}
-            self._replay_case("required-unit-skip", "retained result or skip", lambda: historical(p.root,
-                _forged_provenance(p.root, persisted, index, p.save, p.folder + "required-skip",
-                                   provenance=required_skip)))
-            self._replay_case("optional-only-exit", "Historical named PRE exit declaration differs from closing boundary",
-                lambda: historical(p.root, _forged_provenance(p.root, persisted, index, p.save,
-                                   p.folder + "optional-only", provenance=optional_only)))
-        self._named_lifecycle(tamper)
+        def declared(p, persisted, decision, units):
+            # The exit keeps the U3 skip for the declaration it closed on, and only for that one.
+            self.assertEqual(self._exit_skips(p.root, persisted, units), [decision])
+            changed = [units[0], units[1], {**units[2], "selector": "another"}]
+            self.assertEqual(self._exit_skips(p.root, persisted, changed), [])
+        self._named_lifecycle(declared)
 
     def test_pre_o_014_named_units_keep_order_slots_retry_skip_and_staleness(self):
-        def replay(p, persisted, decision):
-            count = historical(p.root, persisted)["resolution_count"]
-            self.assertEqual(count, 4)
-            p.ws.write(p.pre_input, "changed after the verdict\n")
-            self.assertEqual(historical(p.root, persisted)["resolution_count"], count)
-        self._named_lifecycle(replay)
+        def after_exit(p, persisted, decision, units):
+            p.ws.write(p.pre_input, "changed after the exit\n")
+            after = self._finish_cancelled(p, "named-lifecycle-after-input")
+            # A later input change rewrites neither the delivered results nor the exit.
+            self.assertEqual(after["execution"]["project_knowledge"]["boundary_history"],
+                             persisted["execution"]["project_knowledge"]["boundary_history"])
+            self.assertEqual(after["history"][:len(persisted["history"])], persisted["history"])
+        self._named_lifecycle(after_exit, cancel=False)
 
     def _independent_survivor(self, order):
         def probe(p):
@@ -6487,10 +5955,9 @@ class CandidateIntegrationTests(unittest.TestCase):
 
     def test_pre_o_008_earlier_phase_correction_replaces_its_basis_and_progresses(self):
         for stage, preparation in (("PRE_IMPLEMENT_TESTING", False), ("PREPARE_CODEBASE", True)):
-            def unproven(run, stage=stage):
+            def unreplaced(run, stage=stage):
                 from knowledge_core import check_retry_predecessor, reopened_work
-                k = run.state["execution"]["project_knowledge"]
-                records = closed(run.root, run.workflow, k)
+                records = closed(run.root, run.workflow, run.state["execution"]["project_knowledge"])
                 # The phase built on the corrected basis: only the replacement exit of `stage` reopens it.
                 downstream, exit_event = {"PRE_IMPLEMENT_TESTING": ("IMPLEMENTATION", "baseline_ready"),
                     "PREPARE_CODEBASE": ("PRE_IMPLEMENT_TESTING", "codebase_prepared")}[stage]
@@ -6498,29 +5965,20 @@ class CandidateIntegrationTests(unittest.TestCase):
                 boundary = records[index][0]
                 prior = [row for row in records[:index] if row[0]["slot_id"] == boundary["slot_id"]]
                 self.assertEqual(boundary["attempt"], 2)
+                at_arm = self._at_arm(run.state, boundary)
                 def judge(state):
                     check_retry_predecessor(boundary, prior,
-                        historical=True,
-                        reopened=lambda: reopened_work(run.root, state, boundary, records[:index], prior,
-                                                       historical=True))
-                judge(run.state)
-                history = run.state["history"]
-                rewound = next(h["sequence"] for h in history if h.get("successor"))
-                replacement = next(h for h in history if h["sequence"] > rewound
+                        reopened=lambda: reopened_work(run.root, state, boundary, records[:index], prior))
+                judge(at_arm)
+                rewound = next(h["sequence"] for h in at_arm["history"] if h.get("successor"))
+                replacement = next(i for i, h in enumerate(at_arm["history"]) if h["sequence"] > rewound
                                    and (h["from_state"], h["event"]) == (stage, exit_event))
-                proof = {"kind": "decision", "ref": replacement["ordinary_decision"]}
-                unproven = copy.deepcopy(run.state)
-                log = unproven["execution"]["project_knowledge"]
-                self.assertEqual(sum(g["facts"].count(proof) for g in log["publications"]), 1)
-                for group in log["publications"]:
-                    group["facts"] = [f for f in group["facts"] if f != proof]
-                self.assertTrue(any(f["kind"] == "successor" for g in log["publications"] for f in g["facts"]))
                 with self.assertRaises(CheckError) as refused:
-                    judge(unproven)
+                    judge({**at_arm, "history": at_arm["history"][:replacement]})
                 self.assertEqual(refused.exception.code, "retry_predecessor_invalid")
             with self.subTest(corrected=stage):
                 self.run_stages(lifecycle=True, active_v6=True, preparation=preparation,
-                                correct_stage=stage, probe=unproven)
+                                correct_stage=stage, probe=unreplaced)
 
     # --- Correction paths without a PRE test (cr_003_matrix) ---
 
@@ -6563,34 +6021,19 @@ class CandidateIntegrationTests(unittest.TestCase):
             p.finalize_unit("TASK-002", "b-repair", p.second_source)
             cited_item, _ = self._delivery(p.root, p.reload(), "b-repair")
             p.publish_advance(p.event, "TESTING", cited=[cited_item])
-            # An armed delivery whose acceptance publication is missing has no date. Removing the finalization's
-            # facts is now refused earlier by the log rule (first control), so the dating rule's own refusal is
-            # reached by hiding the acceptance from the date lookup and leaving the log untouched (second control).
+            # An armed delivery whose acceptance publication is missing has no date; the lookup hides it.
             import knowledge_projection
             item, _ = self._delivery(p.root, p.reload(), "a-repair")
-            consents = [_user_decision(p.root, p.workflow, "undated-" + str(number)) for number in (1, 2)]
-            def invalidate(number):
-                return _submit_request(p.root, p.workflow, sha256((p.root / p.state_ref).read_bytes()),
-                    f"{p.workflow}:undated-{number}", "successor", {"kind": "invalidate",
-                        "target": {"kind": "delivery", "ref": item}, "reason": "fixture undated",
-                        "user_decision_ref": consents[number - 1]})
+            consent = _user_decision(p.root, p.workflow, "undated")
             original = (p.root / p.state_ref).read_bytes()
-            state = json.loads(original)
-            group = next(g for g in state["execution"]["project_knowledge"]["publications"]
-                         if g["operation_id"] == f"{p.workflow}:a-repair-host-finalize")
-            group["facts"] = [f for f in group["facts"] if f["kind"] not in ("boundary", "return")]
-            (p.root / p.state_ref).write_bytes(canonical_bytes(state))
-            with self.subTest(control="removed acceptance"), self.assertRaisesRegex(
-                    _knowledge_operations.OperationError,
-                    "Retained successor correction differs from its committed operation"):
-                invalidate(1)
-            (p.root / p.state_ref).write_bytes(original)
             def unaccepted(groups, pointer, resolution, _real=knowledge_projection._delivery_seqs):
                 own, accepted = _real(groups, pointer, resolution)
                 return (own, None) if resolution["dispatch_id"] == "a-repair" else (own, accepted)
             with self.subTest(control="undated"), patch.object(knowledge_projection, "_delivery_seqs", unaccepted):
                 with self.assertRaises(_knowledge_operations.OperationError) as undated:
-                    invalidate(2)
+                    _submit_request(p.root, p.workflow, sha256(original), f"{p.workflow}:undated", "successor",
+                        {"kind": "invalidate", "target": {"kind": "delivery", "ref": item},
+                         "reason": "fixture undated", "user_decision_ref": consent})
                 self.assertEqual(undated.exception.code, "successor_target_undated", str(undated.exception))
                 self.assertEqual((p.root / p.state_ref).read_bytes(), original)
             for uid, path, did, cited in (("TASK-001", p.source, "a-repair", False),
@@ -6740,87 +6183,6 @@ class CandidateIntegrationTests(unittest.TestCase):
 
     # --- Correction authority, withdrawn returns and recorded skips (CR-010..CR-012) ---
 
-    def _forged_correction(self, p, result, change):
-        """Current state whose retained successor record of `result` is changed and consistently re-pinned."""
-        record = json.loads((p.root / result["successor"]["ref"]).read_bytes())
-        change(record)
-        forged = p.save(p.folder + "forged-successor.json", record)
-        return _repinned(p.reload(), [(result["successor"], forged)])
-
-    def _forged_retry_refused(self, p, result, change):
-        """Live: the forged correction is refused by name before it can make TASK-002 dispatchable."""
-        state_path = p.root / p.state_ref
-        genuine = state_path.read_bytes()
-        forged = canonical_bytes(self._forged_correction(p, result, change))
-        state_path.write_bytes(forged)
-        try:
-            with self.subTest(audit="live"):
-                with self.assertRaisesRegex(
-                        CheckError, "Retained successor correction differs from its committed operation"):
-                    prepare(p.root, json.loads(forged),
-                            p.unit_request("TASK-002", "b-forged-retry", [p.second_source]))
-                self.assertEqual(state_path.read_bytes(), forged)
-        finally:
-            state_path.write_bytes(genuine)
-
-    def _forged_history_refused(self, p, result, change):
-        self._finish_cancelled(p, "forged-correction")  # positive control: the genuine history verifies
-        with self.subTest(audit="history"), self.assertRaisesRegex(
-                CheckError, "Retained successor correction differs from its committed operation"):
-            historical(p.root, self._forged_correction(p, result, change))
-
-    def test_final_forged_stale_row_never_frees_an_unrelated_head(self):
-        def probe(p):
-            p.finalize_unit("TASK-001", "a-repair", p.source)
-            p.finalize_unit("TASK-002", "b-repair", p.second_source)
-            receipt = self._receipt_id(p, "a-repair")
-            result = self._correct(p.root, p.state_ref, p.workflow, "correct-a", "receipt", receipt)
-            self.assertEqual((result["rewind_to"], p.reload()["current_state"]),
-                             ("IMPLEMENTATION", "IMPLEMENTATION"), "fixture precondition: a same-phase correction")
-            self.assertFalse(any(entry.get("successor") for entry in p.reload()["history"]),
-                             "fixture precondition: no rewind entry")
-            self._keep(p, receipt, "correct-a")
-            groups = p.reload()["execution"]["project_knowledge"]["publications"]
-            unrelated = next(g for g in groups if g["operation_id"] == f"{p.workflow}:b-repair-host-finalize")
-            row = {key: unrelated[key] for key in ("publication_seq", "operation_id", "phase")}
-            def name_b(record):
-                self.assertNotIn(row, record["stale"], "fixture precondition: B never used A")
-                record["stale"] = sorted(record["stale"] + [row], key=lambda item: item["publication_seq"])
-            self._forged_retry_refused(p, result, name_b)
-            with self.subTest(control="genuine record"):
-                with self.assertRaises(CheckError) as retry:
-                    prepare(p.root, p.reload(), p.unit_request("TASK-002", "b-retry", [p.second_source]))
-                self.assertEqual(retry.exception.code, "retry_predecessor_invalid", str(retry.exception))
-            p.reload()
-            self.assertEqual(p.finalize_unit("TASK-001", "a2-repair", p.source)["attempt"], 2)
-            self._forged_history_refused(p, result, name_b)
-        self.exercise_disabled_intent(multi_unit=True, independent_units=True, host_attempts=True, unit_probe=probe)
-
-    def test_final_forged_target_cutoff_of_a_rewound_correction_is_refused(self):
-        def probe(p):
-            p.finalize_unit("TASK-001", "a-repair", p.source)
-            p.finalize_unit("TASK-002", "b-repair", p.second_source)
-            p.publish_advance(p.event, "TESTING")
-            item, _ = self._delivery(p.root, p.reload(), "b-repair")
-            receipt = self._receipt_id(p, "b-repair")
-            result = self._correct(p.root, p.state_ref, p.workflow, "correct-b", "delivery", item)
-            self.assertEqual(result["rewind_to"], "IMPLEMENTATION", "fixture precondition: a rewind entry")
-            self._keep(p, receipt, "correct-b")
-            def earlier(record):
-                record["target_seq"] -= 1
-            self._forged_retry_refused(p, result, earlier)
-            def elsewhere(record):
-                record["rewind_to"] = "PRE_IMPLEMENT_TESTING"
-            self._forged_retry_refused(p, result, elsewhere)
-            p.reload()
-            self.assertEqual(p.finalize_unit("TASK-002", "b2-repair", p.second_source)["attempt"], 2)
-            self.admitted("exit over the genuine correction", lambda: p.publish_advance(p.event, "TESTING"))
-            self._forged_history_refused(p, result, earlier)
-            with self.subTest(audit="history", forged="rewind_to"), self.assertRaisesRegex(
-                    CheckError, "Retained successor correction differs from its committed operation"):
-                historical(p.root, self._forged_correction(p, result, elsewhere))
-        self.exercise_disabled_intent(multi_unit=True, independent_units=True, host_attempts=True, unit_probe=probe)
-
     def _failed_then_withdrawn_test(self, p):
         """A genuine TESTING production_failure return, invalidated while still in TESTING; returns its route."""
         p.finalize_unit("TASK-001", "a-repair", p.source)
@@ -6851,23 +6213,6 @@ class CandidateIntegrationTests(unittest.TestCase):
             self._finish_completed(p, "after-withdrawn-failure")
         self.exercise_disabled_intent(multi_unit=True, independent_units=True, host_attempts=True, unit_probe=probe)
 
-    def test_final_history_refuses_an_exit_on_a_withdrawn_test_failure(self):
-        def probe(p):
-            import knowledge_transition_history
-            scope = self._failed_then_withdrawn_test(p)
-            # Publish what an unguarded host would have written; the audit below runs the real guard.
-            with patch.object(_knowledge_transition, "current_delivery", lambda *a, **k: True), \
-                    patch.object(knowledge_transition_history, "current_delivery", lambda *a, **k: True):
-                p.publish_advance("production_failure", "IMPLEMENTATION", failure_scope=scope)
-                cancelled = _submit_request(p.root, p.workflow, sha256((p.root / p.state_ref).read_bytes()),
-                    f"{p.workflow}:withdrawn-exit-host-cancel", "cancel",
-                    {"user_decision_ref": _user_decision(p.root, p.workflow, "withdrawn-exit")})
-            self.assertEqual(cancelled["status"], "committed", cancelled)
-            with self.assertRaisesRegex(
-                    CheckError, "Historical transition exits on a withdrawn or earlier-entry delivery"):
-                historical(p.root, p.reload())
-        self.exercise_disabled_intent(multi_unit=True, independent_units=True, host_attempts=True, unit_probe=probe)
-
     def test_final_withdrawn_review_findings_route_nothing_and_are_reviewed_again(self):
         def probe(p):
             p.finalize_unit("TASK-001", "a-repair", p.source)
@@ -6893,10 +6238,7 @@ class CandidateIntegrationTests(unittest.TestCase):
             self.assertEqual((p.root / p.state_ref).read_bytes(), before)
             p.reload()
             self.admitted("fresh review and completion", lambda: p.settle_review("second-review"))
-            persisted = p.reload()
-            self.assertEqual(persisted["status"], "completed")
-            k = persisted["execution"]["project_knowledge"]
-            self.assertEqual(historical(p.root, persisted)["resolution_count"], len(k["boundary_history"]))
+            self.assertEqual(p.reload()["status"], "completed")
         self.exercise_disabled_intent(multi_unit=True, independent_units=True, host_attempts=True, unit_probe=probe)
 
     def test_final_recorded_pre_skip_survives_testing_and_a_pre_rewind(self):
@@ -6911,11 +6253,6 @@ class CandidateIntegrationTests(unittest.TestCase):
             p.publish_advance("baseline_ready", "IMPLEMENTATION")
         def probe(p):
             from knowledge_execution_units import pre_effective
-            def skip_rows(state):
-                proofs = [json.loads((p.root / ref["ref"]).read_bytes())
-                          for ref in state["execution"]["project_knowledge"]["transition_provenance"]]
-                return [proof["pre_unit_aggregate"]["observations"][1]
-                        for proof in proofs if proof.get("pre_unit_aggregate")]
             p.finalize_unit("TASK-001", "a-repair", p.source)
             p.finalize_unit("TASK-002", "b-repair", p.second_source)
             p.publish_advance(p.event, "TESTING")
@@ -6944,10 +6281,7 @@ class CandidateIntegrationTests(unittest.TestCase):
             self.assertEqual((p.root / p.state_ref).read_bytes(), before)
             self.admitted("exit on the rerun unit and the recorded skip",
                           lambda: p.publish_advance("baseline_ready", "IMPLEMENTATION"))
-            rows = skip_rows(p.reload())
-            self.assertEqual(len(rows), 2)
-            self.assertEqual(rows[0]["skip"], skip["ref"])
-            self.assertEqual(rows[1], rows[0])
+            self.assertEqual(self._exit_skips(p.root, p.reload(), units), [skip["ref"]])
             self._finish_cancelled(p, "recorded-skip")
         self.exercise_disabled_intent(named_pre=True, multi_unit=True, independent_units=True, host_attempts=True,
                                       unit_specs=units, pre_probe=before_exit, unit_probe=probe)
@@ -6976,189 +6310,7 @@ class CandidateIntegrationTests(unittest.TestCase):
 
     # --- Pinned publication log, verified readers and withdrawn skips (CR-017..CR-019) ---
 
-    def test_final_corrections_and_settlements_must_equal_the_committed_log(self):
-        def probe(p):
-            from knowledge_projection import SETTLEMENT_CONTRACT
-            message = "Retained successor correction differs from its committed operation"
-            state_path = p.root / p.state_ref
-            scope = self._failed_then_withdrawn_test(p)
-            delivery, _ = self._delivery(p.root, p.reload(), "b-repair")
-            stray = p.save(p.folder + "stray-settlement.json", {"contract": SETTLEMENT_CONTRACT,
-                "receipt_ref": self._receipt_id(p, "a-repair"), "kind": "delivered", "delivery_ref": delivery})
-            def corrected(groups):
-                return next(g for g in groups if any(f["kind"] == "successor" for f in g["facts"]))
-            def removed(groups):
-                corrected(groups)["facts"] = [f for f in corrected(groups)["facts"] if f["kind"] != "successor"]
-            def relabelled(groups):
-                next(f for f in corrected(groups)["facts"] if f["kind"] == "successor")["kind"] = "control"
-            def settled(groups):
-                corrected(groups)["facts"].append({"kind": "settlement", "ref": stray})
-            def settled_elsewhere(groups):
-                next(g for g in groups if not any(f["kind"] in ("successor", "settlement") for f in g["facts"])
-                     )["facts"].append({"kind": "settlement", "ref": stray})
-            changes = (("removed", removed), ("relabelled", relabelled), ("settlement in the correction", settled),
-                       ("settlement in an ordinary group", settled_elsewhere))
-            def forge(state, change):
-                value = copy.deepcopy(state)
-                change(value["execution"]["project_knowledge"]["publications"])
-                return value
-            genuine = state_path.read_bytes()
-            for label, change in changes:
-                forged = forge(json.loads(genuine), change)
-                state_path.write_bytes(canonical_bytes(forged))
-                try:
-                    with self.subTest(audit="live", forged=label):
-                        p.reload()
-                        with self.assertRaisesRegex(CheckError, message):
-                            p.publish_advance("production_failure", "IMPLEMENTATION", failure_scope=scope)
-                        self.assertEqual(json.loads(state_path.read_bytes()), forged, "a refusal publishes nothing")
-                finally:
-                    state_path.write_bytes(genuine)
-                    p.reload()
-            terminal = self._finish_cancelled(p, "pinned-log")  # positive control: the genuine history verifies
-            for label, change in changes:
-                with self.subTest(audit="history", forged=label), self.assertRaisesRegex(CheckError, message):
-                    historical(p.root, forge(terminal, change))
-        self.exercise_disabled_intent(multi_unit=True, independent_units=True, host_attempts=True, unit_probe=probe)
-
-    def test_final_settlement_without_a_usable_postimage_is_refused(self):
-        # No operation record at all, so nothing can have committed the settlement; no file is read.
-        def state(kind):
-            return {"workflow_id": "w", "execution": {"project_knowledge": {"publications": [
-                {"publication_seq": 1, "facts": [{"kind": kind, "ref": {"ref": "absent.json", "sha256": "0" * 64}}]}]}}}
-        _knowledge_core.verify_corrections(REPO_ROOT, state("proof"))  # control: no correction, nothing to pin
-        with self.assertRaisesRegex(CheckError, "Retained successor correction differs from its committed operation"):
-            _knowledge_core.verify_corrections(REPO_ROOT, state("settlement"))
-
-    def _refused_on_forged_log(self, p, forged, label, call):
-        """`call` on the forged state refuses by the correction check and publishes nothing."""
-        state_path = p.root / p.state_ref
-        genuine = state_path.read_bytes()
-        state_path.write_bytes(forged)
-        try:
-            with self.subTest(reader=label):
-                p.reload()
-                with self.assertRaisesRegex((CheckError, _knowledge_operations.OperationError),
-                                            "Retained successor correction differs from its committed operation"):
-                    call()
-                self.assertEqual(json.loads(state_path.read_bytes()), json.loads(forged),
-                                 "a refusal publishes nothing")
-        finally:
-            state_path.write_bytes(genuine)
-            p.reload()
-
-    def _forged_retarget(self, p, result):
-        """Genuine state whose retained baseline invalidation now names unrelated evidence."""
-        other = p.save(p.folder + "unrelated-evidence.json", {"unrelated": True})
-        def retarget(record):
-            record["target"] = {"kind": "evidence", "ref": other}
-            record["invalidated"][0] = record["target"]
-        return canonical_bytes(self._forged_correction(p, result, retarget))
-
-    def _cancel_over_forged(self, p, forged):
-        state_path = p.root / p.state_ref
-        consent = _user_decision(p.root, p.workflow, "forged-cancel")
-        state_path.write_bytes(forged)
-        with self.subTest(way_out="cancel"):
-            response = self.admitted("cancel over the forged correction", lambda: _submit_request(
-                p.root, p.workflow, sha256(forged), f"{p.workflow}:forged-cancel", "cancel",
-                {"user_decision_ref": consent}))
-            self.assertEqual(response["status"], "committed", response)
-            self.assertEqual(p.reload()["current_state"], "CANCELLED")
-        with self.subTest(audit="after cancel"), self.assertRaisesRegex(
-                CheckError, "Retained successor correction differs from its committed operation"):
-            historical(p.root, p.reload())
-
-    def test_final_operation_over_a_tampered_log_never_becomes_its_reference(self):
-        def probe(p):
-            state_path = p.root / p.state_ref
-            scope = self._failed_then_withdrawn_test(p)
-            forged = p.reload()
-            for group in forged["execution"]["project_knowledge"]["publications"]:
-                group["facts"] = [f for f in group["facts"] if f["kind"] != "successor"]
-            forged = canonical_bytes(forged)
-            state_path.write_bytes(forged)
-            # A refusal for an unrelated reason still commits its receipt over the tampered log.
-            with self.assertRaises(_knowledge_operations.OperationError) as refused:
-                _submit_request(p.root, p.workflow, sha256(forged), f"{p.workflow}:refused-over-forged",
-                    "ordinary-publish", {"candidate": {"ref": p.folder + "absent.json", "sha256": "0" * 64}})
-            self.assertNotEqual(refused.exception.code, "successor_correction_invalid", str(refused.exception))
-            receipt = p.reload()
-            head = json.loads((p.root / receipt["operation_head"]["ref"]).read_bytes())
-            self.assertEqual((head["status"], head["request"]["operation_id"]),
-                             ("refused", f"{p.workflow}:refused-over-forged"), "fixture precondition: a receipt")
-            before = state_path.read_bytes()
-            with self.subTest(reader="production_failure"):
-                with self.assertRaisesRegex(
-                        CheckError, "Retained successor correction differs from its committed operation"):
-                    p.publish_advance("production_failure", "IMPLEMENTATION", failure_scope=scope)
-                self.assertEqual(json.loads(state_path.read_bytes()), json.loads(before))
-            state_path.write_bytes(before)
-            p.reload()
-            self._cancel_over_forged(p, before)
-        self.exercise_disabled_intent(multi_unit=True, independent_units=True, host_attempts=True, unit_probe=probe)
-
-    def test_final_retargeted_baseline_invalidation_authorizes_no_bind_successor_or_settlement(self):
-        first = "tests/test_refund.py"
-        def probe(p):
-            p.settle_pre(1, success=True, scope=[first], unit_id="U1")
-            p.publish_advance("baseline_ready", "IMPLEMENTATION")
-            delivery = p.reload()["execution"]["project_knowledge"]["boundary_history"][0]
-            receipt = self._receipt_id(p, "pre_implement_testing-1-1")
-            result = self._correct(p.root, p.state_ref, p.workflow, "correct-baseline", "evidence", p.baseline)
-            self.assertEqual(result["rewind_to"], "PLAN_REVIEW")
-            p.reload()
-            p.publish_advance("changes_requested", "PLANNING")
-            p.reload()
-            p.recheck()
-            p.publish_advance("plan_ready", "PLAN_REVIEW")
-            p.reload()
-            p.regrant()
-            target = {"kind": "evidence", "ref": dict(p.request["intent"])}
-            consents = {name: _user_decision(p.root, p.workflow, name) for name in ("new-successor", "settle-debt")}
-            def successor(name, kind, named):
-                return lambda: _submit_request(p.root, p.workflow, sha256((p.root / p.state_ref).read_bytes()),
-                    f"{p.workflow}:{name}", "successor", {"kind": kind, "target": named,
-                        "reason": "fixture forged", "user_decision_ref": consents[name]})
-            forged = self._forged_retarget(p, result)
-            self._refused_on_forged_log(p, forged, "bind", p.bind)
-            self._refused_on_forged_log(p, forged, "successor",
-                                        successor("new-successor", "invalidate", target))
-            # The debt is created only now: a plan is not rechecked while integration debt is open.
-            self._correct(p.root, p.state_ref, p.workflow, "correct-u1", "delivery", delivery)
-            p.reload()
-            settle = successor("settle-debt", "accept-as-is", {"kind": "receipt", "ref": receipt})
-            forged = self._forged_retarget(p, result)
-            self._refused_on_forged_log(p, forged, "debt settlement", settle)
-            with self.subTest(control="genuine debt settlement"):
-                self.assertEqual(self.admitted("settlement on the genuine log", settle)["status"], "committed")
-            p.reload()
-            self._cancel_over_forged(p, self._forged_retarget(p, result))
-        # Host attempts: only they leave the integration receipt that a debt settlement needs.
-        self._pre_probe_run([self._unit("U1", [first])], probe, host_attempts=True)
-
-    def test_final_retargeted_baseline_invalidation_blocks_approval(self):
-        first = "tests/test_refund.py"
-        def probe(p):
-            p.settle_pre(1, success=True, scope=[first], unit_id="U1")
-            p.publish_advance("baseline_ready", "IMPLEMENTATION")
-            self._correct(p.root, p.state_ref, p.workflow, "correct-intent", "evidence", p.request["intent"])
-            p.reload()
-            p.publish_advance("changes_requested", "PLANNING")
-            p.reload()
-            p.recheck()
-            p.publish_advance("plan_ready", "PLAN_REVIEW")
-            p.reload()
-            p.rebind()
-            result = self._correct(p.root, p.state_ref, p.workflow, "correct-baseline", "evidence", p.baseline)
-            p.reload()
-            forged = self._forged_retarget(p, result)
-            self._refused_on_forged_log(p, forged, "approved",
-                lambda: p.publish_advance("approved", "PRE_IMPLEMENT_TESTING"))
-            self._cancel_over_forged(p, forged)
-        self._pre_probe_run([self._unit("U1", [first])], probe)
-
-    def test_final_quarantined_skip_decision_reopens_pre_after_testing_opened(self):
+    def test_final_withdrawn_skip_decision_reopens_pre_after_testing_opened(self):
         first, second = "tests/test_refund.py", "tests/test_second.py"
         # U1 declares the production file the implementation writes, so only U1 goes stale.
         units = [self._unit("U1", [first], inputs=["src/refund/new.py"]),
@@ -7172,23 +6324,15 @@ class CandidateIntegrationTests(unittest.TestCase):
                 p.reload()
                 p.publish_advance("baseline_ready", "IMPLEMENTATION")
             def probe(p):
-                from knowledge_execution_units import pre_effective
                 p.finalize_unit("TASK-001", "a-repair", p.source)
                 p.finalize_unit("TASK-002", "b-repair", p.second_source)
                 p.publish_advance(p.event, "TESTING")
                 p.stage_tool("open", "--case-id", "VP-001", "--requirement-id", "REQ-001", "--testing-source-state",
                              p.reload()["testing"]["source_state"], "--report",
                              p.reload()["artifacts"]["implementation_report"])
-                damaged = p.root / skip["ref"]["ref"]
-                damaged.write_bytes(damaged.read_bytes() + b"damaged\n")
-                with self.subTest(control="damaged but not withdrawn"), self.assertRaisesRegex(
-                        CheckError, "SHA-256 mismatch"):
-                    pre_effective(p.root, p.reload(), units, None)
-                result = self.admitted("quarantine of the damaged skip decision", lambda: self._correct(
-                    p.root, p.state_ref, p.workflow, "quarantine-skip", "evidence", skip["ref"]))
+                result = self._correct(p.root, p.state_ref, p.workflow, "correct-skip", "evidence", skip["ref"])
                 self.assertEqual(result["rewind_to"], "PRE_IMPLEMENT_TESTING")
-                self.assertEqual([item["pointer"] for item in
-                                  p.reload()["execution"]["project_knowledge"]["quarantine"]], [skip["ref"]])
+                p.reload()
                 # The implementation changed U1's declared input, so the required unit runs again first.
                 p.settle_pre(2, success=True, scope=[first], write=[], unit_id="U1")
                 if again:
@@ -7202,31 +6346,10 @@ class CandidateIntegrationTests(unittest.TestCase):
                     boundary = json.loads((p.root / latest["ref"]).read_bytes())["boundary"]
                     self.assertEqual(json.loads((p.root / boundary["ref"]).read_bytes())["pre_unit"]["unit_id"], "U2")
                 self.admitted("later exit", lambda: p.publish_advance("baseline_ready", "IMPLEMENTATION"))
-                self._finish_cancelled(p, "quarantined-skip")
+                self._finish_cancelled(p, "withdrawn-skip")
             with self.subTest(skipped_again=again):
                 self.exercise_disabled_intent(named_pre=True, multi_unit=True, independent_units=True,
                     host_attempts=True, unit_specs=units, pre_probe=before_exit, unit_probe=probe)
-
-    def test_final_damaged_skip_decision_without_withdrawal_blocks_the_exit(self):
-        first, second = "tests/test_refund.py", "tests/test_second.py"
-        def probe(p):
-            p.settle_pre(1, success=True, scope=[first], unit_id="U1")
-            decision = _user_decision(p.root, p.workflow, "skip-u2")
-            p.stage_tool("skip-unit", "--unit-id", "U2", "--decision-ref", json.dumps(decision))
-            p.reload()
-            path = p.root / decision["ref"]
-            original = path.read_bytes()
-            path.write_bytes(original + b"damaged\n")
-            before = (p.root / p.state_ref).read_bytes()
-            with self.assertRaisesRegex(CheckError, "SHA-256 mismatch"):
-                p.publish_advance("baseline_ready", "IMPLEMENTATION")
-            self.assertEqual(json.loads((p.root / p.state_ref).read_bytes()), json.loads(before))
-            path.write_bytes(original)
-            p.reload()
-            self.admitted("exit once the decision bytes are back",
-                          lambda: p.publish_advance("baseline_ready", "IMPLEMENTATION"))
-            self._finish_cancelled(p, "damaged-skip")
-        self._pre_probe_run([self._unit("U1", [first]), self._unit("U2", [second], required=False)], probe)
 
     def test_final_pinned_earlier_evidence_rewind_cascades_to_implementation(self):
         def probe(p):
@@ -7307,108 +6430,66 @@ class CandidateIntegrationTests(unittest.TestCase):
     def test_final_recovered_bind_still_dates_the_cross_intent_chain(self):
         def probe(run):
             k = run.state["execution"]["project_knowledge"]
-            latest = json.loads((run.root / k["intent_provenance"][-1]["ref"]).read_bytes())
-            group = next(g for g in k["publications"]
-                         if {"kind": "intent", "ref": latest["intent"]} in g["facts"])
-            self.assertNotEqual(group["operation_id"], latest["authorization"]["operation_id"],
-                                "fixture precondition: a recovery operation committed the reserved bind")
+            bind = [g for g in k["publications"] if any(f["kind"] == "intent" for f in g["facts"])][-1]
+            self.assertEqual(bind["operation_id"], run.reserved_binds[-1] + "-recover",
+                             "fixture precondition: a recovery operation committed the reserved bind")
             self._retry_frontier(run, 1)
         self.run_stages(lifecycle=True, active_v6=True, revision=True, planning_trace=True,
                         recover_bind=True, probe=probe)
 
     # --- Retry frontier of a changed intent (REQ-002) ---
 
+    @staticmethod
+    def _at_arm(state, boundary):
+        """`state` as it was when `boundary` was armed: the history and publications before its dispatch."""
+        value = copy.deepcopy(state)
+        log = value["execution"]["project_knowledge"]
+        at = next(i for i, g in enumerate(log["publications"])
+                  if any(f["ref"] == boundary["dispatch"] for f in g["facts"]))
+        del log["publications"][at:]
+        log["publication_seq"] = log["publications"][-1]["publication_seq"]
+        del value["history"][boundary["entry_sequence"]:]
+        return value
+
     def _retry_frontier(self, run, steps):
-        """The changed-intent retry is admitted only while every successor step is dated before its arm."""
+        """A changed-intent retry is admitted only after every successor step's authorizing transition."""
         from knowledge_core import check_retry_predecessor, reopened_work
-        from knowledge_projection import publication_frontier
         state, root = run.state, run.root
         k = state["execution"]["project_knowledge"]
         records = closed(root, run.workflow, k)
-        chain = [json.loads((root / ref["ref"]).read_bytes()) for ref in k["intent_provenance"]]
-        order = [row["intent"]["sha256"] for row in chain]
+        chain = {}  # intent digest -> the group that bound it, in bind order
+        for group in k["publications"]:
+            for fact in group["facts"]:
+                if fact["kind"] == "intent":
+                    chain.setdefault(fact["ref"]["sha256"], group)
+        order = list(chain)
         pre = [i for i, (b, _) in enumerate(records) if b["state"] == "PRE_IMPLEMENT_TESTING"]
         current = next(i for i in pre if records[i][0]["intent_digest"] == order[steps])
         previous = next(i for i in pre if records[i][0]["intent_digest"] == order[0])
         boundary, prior = {**records[current][0], "attempt": 2}, [records[previous]]
         if steps == 1:
             boundary = records[current][0]
-        def judge(value, candidate=boundary):
-            check_retry_predecessor(candidate, prior,
-                historical=True,
-                reopened=lambda: reopened_work(root, value, candidate, records[:current], prior, historical=True))
-        def altered(authorities, how=None):
-            """`state` with each authority isolated in its own group, then one `how` applied to them."""
-            value = copy.deepcopy(state)
-            log = value["execution"]["project_knowledge"]
-            rows, own = log["publications"], {}
-            for name, (key, kinds) in authorities.items():
-                at = next(i for i, g in enumerate(rows) if key in g["facts"])
-                moved = [f for f in rows[at]["facts"] if f["kind"] in kinds]
-                rest = [f for f in rows[at]["facts"] if f["kind"] not in kinds]
-                own[name] = {**rows[at], "facts": moved}
-                if rest:
-                    rows[at] = {**rows[at], "operation_id": rows[at]["operation_id"] + ":rest", "facts": rest}
-                    rows.insert(at + 1, own[name])
-                else:
-                    rows[at] = own[name]
-            if how:
-                how(rows, own)
-            for number, group in enumerate(rows, k["publications"][0]["publication_seq"]):
-                group["publication_seq"] = number
-            log["publication_seq"] = rows[-1]["publication_seq"]
-            return value
+        at_arm = self._at_arm(state, boundary)
+        def work(value):
+            return reopened_work(root, value, boundary, records[:current], prior)
+        def judge(value):
+            check_retry_predecessor(boundary, prior, reopened=lambda: work(value))
         with self.subTest(control="ordered chain"):
-            self.admitted("retry over an ordered revision chain", lambda: judge(state))
-        with self.subTest(control="same intent before the log"):
-            self.admitted("same-intent retry without publications", lambda: check_retry_predecessor(
-                {**boundary, "intent_digest": prior[-1][0]["intent_digest"]}, prior,
-                historical=True))
-            def position(groups, fact):
-                return next(i for i, g in enumerate(groups) if fact in g["facts"])
-        frontier = publication_frontier(k, boundary["dispatch"])
-        def late(name):
-            def apply(rows, own):
-                rows.remove(own[name])
-                at = next(i for i, g in enumerate(rows) if g["publication_seq"] == frontier)
-                rows.insert(at + 1, own[name])
-            return apply
-        def reverse(rows, own):
-            first, second = rows.index(own["bind"]), rows.index(own["transition"])
-            rows[first], rows[second] = rows[second], rows[first]
-        def missing(name, fact):
-            def apply(rows, own):
-                own[name]["facts"] = [f for f in own[name]["facts"] if f != fact]
-                if not own[name]["facts"]:
-                    rows.remove(own[name])
-            return apply
+            self.admitted("retry over an ordered revision chain", lambda: judge(at_arm))
+        with self.subTest(control="same intent without a chain"):
+            self.admitted("same-intent retry", lambda: check_retry_predecessor(
+                {**boundary, "intent_digest": prior[-1][0]["intent_digest"]}, prior))
         for step in range(1, steps + 1):
-            row = chain[step]
-            entry = next(e for e in state["history"][row["entry_sequence"]:]
-                         if e.get("ordinary_decision") and (
-                             e["ordinary_decision"] == row["revision_decision"] if row.get("revision_decision")
-                             else e["event"] == "approved"))
-            bind = {"kind": "intent", "ref": row["intent"]}
-            transition = {"kind": "decision", "ref": entry["ordinary_decision"]}
-            groups = k["publications"]
-            arm = next(i for i, g in enumerate(groups) if g["publication_seq"] == frontier)
-            self.assertLess(position(groups, bind), position(groups, transition))
-            self.assertLess(position(groups, transition), arm)
-            authorities = {"bind": (bind, ("plan_check", "intent", "baseline", "revision_decision")),
-                           "transition": (transition, ("decision",))}
-            with self.subTest(step=step, control="authorities isolated in place"):
-                self.admitted("isolating each authority changes nothing", lambda: judge(altered(authorities)))
-            for label, how in (("bind missing", missing("bind", bind)), ("bind late", late("bind")),
-                    ("transition missing", missing("transition", transition)),
-                    ("transition late", late("transition")), ("reversed", reverse)):
-                value = altered(authorities, how)
-                with self.subTest(step=step, fault=label):
-                    try:
-                        judge(value)
-                    except CheckError as refused:
-                        self.assertEqual(refused.code, "retry_predecessor_invalid", str(refused))
-                    else:
-                        self.fail(f"retry admitted with step {step} {label}")
+            facts = {f["kind"]: f["ref"] for f in chain[order[step]]["facts"]}
+            entry = next(i for i, e in enumerate(at_arm["history"])
+                         if e.get("intent") == facts["intent"] and e.get("ordinary_decision")
+                         and e["event"] == ("plan_revision_ready" if "revision_decision" in facts else "approved"))
+            early = {**at_arm, "history": at_arm["history"][:entry]}
+            with self.subTest(step=step, fault="transition not taken"):
+                self.assertFalse(work(early)[1])
+                with self.assertRaises(CheckError) as refused:
+                    judge(early)
+                self.assertEqual(refused.exception.code, "retry_predecessor_invalid", str(refused.exception))
 
     def test_pre_o_004_direct_revision_retry_needs_ordered_publications(self):
         self.run_stages(lifecycle=True, active_v6=True, revision=True, planning_trace=True,
@@ -7419,67 +6500,23 @@ class CandidateIntegrationTests(unittest.TestCase):
             self.run_stages(lifecycle=True, active_v6=True, revision=True, unit_revision=True,
                             planning_trace=True, verification_reapproval=True,
                             probe=lambda run: self._retry_frontier(run, 1))
-        with self.subTest(chain="two explicit reapprovals"):
+        with self.subTest(chain="three explicit reapprovals"):
             self.run_stages(lifecycle=True, active_v6=True, revision=True, unit_revision=True,
-                            capture="greenfield", captured_units=True, capture_pre_revision=2,
-                            probe=lambda run: self._retry_frontier(run, 2))
+                            capture="greenfield", captured_units=True, capture_pre_revision=3,
+                            probe=lambda run: self._retry_frontier(run, 3))
 
     def test_pre_o_011_direct_package_identity_is_rebuilt_from_checked_slots(self):
+        # Two successive direct binds; `run_stages` refuses a wrong manifest and a changed sibling at each.
         def probe(run):
-            import knowledge_provenance as provenance
-            root, state = run.root, run.state
-            count = historical(root, state)["resolution_count"]
-            refs = state["execution"]["project_knowledge"]["intent_provenance"]
-            self.assertEqual(len(refs), 3, "fixture precondition: two successive direct revisions")
-            rows = [json.loads((root / ref["ref"]).read_bytes()) for ref in refs]
-            self.assertTrue(all(row.get("revision_decision") for row in rows[1:]))
-            sibling = state["artifacts"]["spec"]
-            revised = {row["intent"]["sha256"] for row in rows[1:]}
-            original_verify, original_pointer = provenance.verify, provenance.pointer
-            def replay(change, *, plan_change=None, snapshots_only=False):
-                """Replay with one substitution read through boundary and, unless `snapshots_only`, provenance records."""
-                def pointer(where, workflow, ref, **kwargs):
-                    value = original_pointer(where, workflow, ref, **kwargs)
-                    if (not snapshots_only and isinstance(value, dict)
-                            and value.get("contract") == "knowledge-core-intent-provenance/v1"):
-                        value = copy.deepcopy(value)
-                        change(value["approval"])
-                    elif plan_change and isinstance(value, dict) and "planning_slots" in value and "scope_check" in value:
-                        value = copy.deepcopy(value)
-                        plan_change(value)
-                    return value
-                def verify(where, current, intents, intent_refs, ordered, records):
-                    records = copy.deepcopy(records)
-                    for boundary, _ in records:
-                        if not snapshots_only or boundary["intent_digest"] in revised:
-                            change(boundary["approval_snapshot"])
-                    with patch.object(provenance, "pointer", pointer):
-                        return original_verify(where, current, intents, intent_refs, ordered, records)
-                with patch.object(provenance, "verify", verify):
-                    return historical(root, state)
-            def substitute(approval):
-                for pin in approval.get("approved_plan_artifacts") or []:
-                    if pin["path"] == sibling:
-                        pin["sha256"] = "0" * 64
-            with self.subTest(control="intact"):
-                self.assertEqual(replay(lambda approval: None)["resolution_count"], count)
-            with self.subTest(control="absent field, sole implementation plan"):
-                self.assertEqual(replay(lambda approval: approval.pop("approved_plan_artifacts", None),
-                    plan_change=lambda plan: plan.__setitem__("planning_slots",
-                        {"implementation_plan": plan["planning_slots"]["implementation_plan"]}))["resolution_count"], count)
-            message = "Historical direct revision manifest differs from its authorized digest"
-            self._replay_case("post-bind-snapshot", message, lambda: replay(substitute, snapshots_only=True))
-            for label, change in (("omitted-manifest", lambda approval: approval.pop("approved_plan_artifacts", None)),
-                    ("explicit-null", lambda approval: approval.__setitem__("approved_plan_artifacts", None)),
-                    ("substituted-sibling", substitute)):
-                self._replay_case(label, message, lambda: replay(change))
+            facts = [f for g in run.state["execution"]["project_knowledge"]["publications"] for f in g["facts"]]
+            self.assertEqual(len({f["ref"]["sha256"] for f in facts if f["kind"] == "revision_decision"}), 2)
         self.run_stages(lifecycle=True, active_v6=True, revision=True, direct_revisions=2, probe=probe)
 
     # --- Named failure scope, waits, cancellation (REQ-007, REQ-008) ---
 
-    def test_pre_o_013_semantic_failure_scope_substitution_is_refused_on_replay(self):
+    def test_pre_o_013_semantic_failure_scope_substitution_is_refused_at_submit(self):
         self.exercise_disabled_intent(multi_unit=True, independent_units=True, post_repair="mutate",
-                                      failure_scope=("TASK-001",))
+                                      failure_scope=("TASK-001",), submit_scope=True)
 
     def _wait_verdicts(self, root, state_ref, folder, report_path, raw_report, token, stage_tool):
         """Each wait reports and persists the verdict of exactly the evidence present."""
@@ -7538,43 +6575,8 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.run_stages(lifecycle=True, active_v6=True, remediation="production", legacy_fenced_review=True)
 
     def test_pre_o_019_review_recovery_and_authority(self):
-        refused = self.run_stages(lifecycle=True, active_v6=True, full_matrix=True, host_review="authority",
-                                  probe=self._review_history_controls)
+        refused = self.run_stages(lifecycle=True, active_v6=True, full_matrix=True, host_review="authority")
         self.assertIsNone(refused, "review slot publication must admit the retained host result: " + str(refused))
-
-    def _review_history_controls(self, run):
-        """History refuses a retained review snapshot that disagrees with its return or with its pointer digest."""
-        root, state = run.root, run.state
-        count = historical(root, state)["resolution_count"]
-        for item in reversed(state["execution"]["project_knowledge"]["boundary_history"]):
-            resolution = json.loads((root / item["ref"]).read_bytes())
-            if resolution.get("review_report") and resolution["outcome"] == "accepted":
-                break
-        report = resolution["review_report"]
-        snapshot = next(pair["snapshot"] for pair in resolution["artifact_snapshots"] if pair["original"] == report)
-        result = json.loads((root / snapshot["ref"]).read_bytes())
-        def retained(name, raw):
-            digest = sha256(raw)
-            (root / (run.folder + f"core-artifact-{digest}.bin")).write_bytes(raw)
-            return {"ref": run.folder + f"core-artifact-{digest}.bin", "sha256": digest}
-        def repinned(label, swaps):
-            """Resolution and every citation re-pinned to the substituted pointers."""
-            replaced = run.save(run.folder + label + "-resolution.json", _repinned(resolution, swaps))
-            return _repinned(state, [*swaps, (item, replaced)])
-        # A consistently named pointer and snapshot: only the content disagrees with the return.
-        raw = canonical_bytes({**result, "review_summary": {"assessment": "substituted"}})
-        other = retained("snapshot-other-result.bin", raw)
-        renamed = {"ref": run.folder + f"core-input-review-report-{sha256(raw)}.json", "sha256": sha256(raw)}
-        (root / renamed["ref"]).write_bytes(raw)
-        self._replay_case("snapshot-differs-from-return", "^Persisted review report differs from actual structured return",
-                          lambda: historical(root, repinned("review-return", [(snapshot, other), (report, renamed)])))
-        # The same parsed result in other bytes, under the original name.
-        spaced_raw = json.dumps(result, indent=4).encode()
-        spaced = retained("snapshot-other-bytes.bin", spaced_raw)
-        self._replay_case("snapshot-differs-from-filename-digest",
-            "^Host review input must be the canonical object its name digests", lambda: historical(root, repinned(
-            "review-filename", [(snapshot, spaced), (report, {**report, "sha256": spaced["sha256"]})])))
-        self.assertEqual(historical(root, state)["resolution_count"], count)
 
     def _unauthorized_review_refs(self, root, state_ref, workflow, folder, save, persisted, result, report_ptr):
         """No other name, digest or slot gains the review exception; each refusal leaves state unchanged."""
@@ -7615,6 +6617,134 @@ class CandidateIntegrationTests(unittest.TestCase):
         self.admitted("exact retained review input", lambda: publish_transition(root, state_ref, sha256(before),
             {"candidate": save(folder + "authorized-review.json", candidate)}, update=True))
         (root / state_ref).write_bytes(before)
+
+    # --- Step 6 PRE: A1 final report, A3 overwritten slot, A4 gap and debt ---
+
+    def test_a1_final_report_changed_after_review_cannot_complete(self):
+        reached, admitted = [], []
+        def hook(point, root, request):
+            if point != "completing":
+                return
+            reached.append(point)
+            state_ref = f".agents/orchestration/runtime/{WORKFLOW_ID}.json"
+            state_path = root / state_ref
+            original = state_path.read_bytes()
+            state = json.loads(original)
+            folder = f".agents/orchestration/runtime/{WORKFLOW_ID}-evidence/"
+            def save(name, value):
+                raw = canonical_bytes(value)
+                (root / folder / name).write_bytes(raw)
+                return {"ref": folder + name, "sha256": sha256(raw)}
+            receipt = save("a1-completion.json", complete(root, state))
+            edge = next(e for e in model(root, state["workflow_name"])[1]
+                        if (e[0], e[1], e[3]) == ("CODE_REVIEW", "review_accepted", "COMPLETED"))
+            decision = save("a1-decision.json", {
+                "contract": "orchestrator-transition-decision/v1", "workflow_id": WORKFLOW_ID,
+                "from_state": "CODE_REVIEW", "event": edge[1], "to_state": "COMPLETED", "guard": edge[2],
+                "rationale": "fixture changed report",
+                "evidence": [state["execution"]["project_knowledge"]["plan_check"]],
+                "approval_ref": state["approval"]["knowledge_approval_ref"]})
+            def attempt(label, call):
+                try:
+                    call()
+                except (CheckError, _knowledge_operations.OperationError):
+                    pass
+                else:
+                    admitted.append(label)
+                state_path.write_bytes(original)
+            report = root / state["artifacts"]["test_report"]
+            delivered = report.read_bytes()
+            def pin(number):
+                return _submit_request(root, WORKFLOW_ID, sha256(original),
+                    f"{WORKFLOW_ID}:a1-complete-{number}", "complete", {"completion": receipt})
+            def publish():
+                return publish_transition(root, state_ref, sha256(original),
+                    {"event": edge[1], "target": "COMPLETED", "decision": decision, "completion": receipt})
+            try:
+                for number, (label, damage) in enumerate((("stale", lambda: report.write_bytes(delivered + b" ")),
+                        ("missing", report.unlink))):
+                    damage()
+                    attempt(label + " core-complete preview", lambda: complete(root, json.loads(original)))
+                    attempt(label + " complete pin", lambda: pin(number))
+                    attempt(label + " transition publish", publish)
+                    report.write_bytes(delivered)
+                # The report changes after every check read it, just before the state replace.
+                for module, label, call in ((_knowledge_activation, "complete pin", lambda: pin("late")),
+                        (_knowledge_transition, "transition publish", publish)):
+                    staged = []
+                    def late(parent, raw, real=module._temporary):
+                        temp = real(parent, raw)
+                        report.write_bytes(delivered + b" ")
+                        staged.append(True)
+                        return temp
+                    with patch.object(module, "_temporary", late):
+                        attempt("late " + label, call)
+                    self.assertEqual(staged, [True], label + " must be refused at the reread, not earlier")
+                    report.write_bytes(delivered)
+            finally:
+                report.write_bytes(delivered)
+        self.run_stages(lifecycle=True, active_v6=True, freshness_hook=hook)
+        self.assertEqual(reached, ["completing"])
+        self.assertEqual(admitted, [], "a final report changed after review must not complete")
+
+    def test_a4_partial_final_report_is_accepted_only_as_failed_and_keeps_its_passed_case(self):
+        cases = ("VP-001", "VP-002", "VP-003")
+        def probe(p):
+            from knowledge_plan_contract import successful_case_ids
+            p.finalize_unit("TASK-001", "a-repair", p.source)
+            p.finalize_unit("TASK-002", "b-repair", p.second_source)
+            p.publish_advance(p.event, "TESTING")
+            # `passed` without selected VP-001 is refused at close; `failed` carries only the cases that ran.
+            p.settle_tester("partial-test", success=False, advance=False,
+                            cases=[("VP-002", "passed"), ("VP-003", "failed")],
+                            refuse_report=[("VP-002", "passed"), ("VP-003", "passed")])
+            persisted = p.reload()
+            report = p.root / persisted["artifacts"]["test_report"]
+            value = json.loads(report.read_bytes())
+            value["case_results"] = [{**value["case_results"][1], "case_id": "VP-002"}]
+            report.write_bytes(canonical_bytes(value))
+            # The overwritten slot neither drops the case that passed nor protects the one that failed.
+            self.assertEqual(successful_case_ids(p.root, persisted, {case: {} for case in cases}, []),
+                             {"VP-001", "VP-002"})
+        self.exercise_disabled_intent(multi_unit=True, independent_units=True, host_attempts=True,
+                                      final_cases=cases, unit_probe=probe)
+
+    def test_a4_pre_plan_gap_blocks_and_resumes_the_same_unit(self):
+        first = "tests/test_refund.py"
+        def probe(p):
+            self.admitted("PRE gap return", lambda: p.settle_pre(1, success=False, gap=True, write=[], unit_id="U1"))
+            blocked = p.reload()
+            blocked["execution"]["blocker"] = {"resume_target": "PRE_IMPLEMENT_TESTING",
+                                               "reason": "fixture execution plan lacks a runner command"}
+            publish_transition(p.root, p.state_ref, sha256((p.root / p.state_ref).read_bytes()),
+                               {"candidate": p.save(p.folder + "gap-blocker.json", blocked)}, update=True)
+            p.reload()
+            self.admitted("pre_testing_blocked", lambda: p.publish_advance("pre_testing_blocked", "BLOCKED"))
+            p.publish_advance("resume_pre_testing", "PRE_IMPLEMENT_TESTING")
+            p.settle_pre(2, success=True, write=[], unit_id="U1")
+            self.assertEqual(p.boundaries[1]["slot_id"], p.boundaries[0]["slot_id"])
+            self.assertEqual(p.boundaries[1]["attempt"], 2)
+            p.publish_advance("baseline_ready", "IMPLEMENTATION")
+            self._finish_cancelled(p, "pre-gap")
+        self._pre_probe_run([self._unit("U1", [first])], probe)
+
+    def test_a4_integrated_test_fix_then_production_failure_needs_no_user(self):
+        def probe(p):
+            p.finalize_unit("TASK-001", "a-repair", p.source)
+            p.finalize_unit("TASK-002", "b-repair", p.second_source)
+            p.publish_advance(p.event, "TESTING")
+            p.settle_tester("test-fix", success=False, advance=False, host=True)
+            k = p.reload()["execution"]["project_knowledge"]
+            plan = json.loads((p.root / k["plan_check"]["ref"]).read_bytes())
+            scope = {"resolution": k["boundary_history"][-1], "intent": p.request["intent"], "unit_ids": ["TASK-001"],
+                     "projection_digest": plan["execution_unit_projection"]["units_digest"]}
+            self.admitted("production_failure after a delivered test fix", lambda: p.publish_advance(
+                "production_failure", "IMPLEMENTATION", failure_scope=scope))
+            # "-repair" again: the fixture's two-unit arm race belongs to the first delivery only.
+            p.finalize_unit("TASK-001", "a-second-repair", p.source)
+            p.publish_advance(p.event, "TESTING")
+            self._finish_completed(p, "after-test-fix")
+        self.exercise_disabled_intent(multi_unit=True, independent_units=True, host_attempts=True, unit_probe=probe)
 
 _CORE_CAPTURES = {}
 

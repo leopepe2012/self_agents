@@ -1,4 +1,4 @@
-"""Profile-specific plan identity; replay uses retained receipts, not today's plan."""
+"""Plan-check receipts, verification plan identity and checked verification revisions."""
 import re
 
 from check_knowledge_targets import CheckError, canonical_digest, digest_bytes, evidence_bytes
@@ -91,7 +91,7 @@ def revision_identity(root,state):
             "mode":baseline_entry(root,value["original"]["ref"])["mode"]}
 
 
-def retained_revision_identity(root,workflow,plan,*,historical=False):
+def retained_revision_identity(root,workflow,plan):
     from knowledge_core import pointer
     from knowledge_delivery_revision import snapshot_ref
     value=plan.get("verification_revision_identity")
@@ -107,15 +107,15 @@ def retained_revision_identity(root,workflow,plan,*,historical=False):
         reject("Invalid verification revision identity")
     from knowledge_plan_controls import validate_path_name
     validate_path_name(value["original"]["ref"])
-    pointer(root,workflow,value["snapshot"],json=False,historical=historical)
+    pointer(root,workflow,value["snapshot"],json=False)
     return value
 
 
-def revision_projection(root,workflow,ref,raw,path,*,historical=False):
+def revision_projection(root,workflow,ref,raw,path):
     """Producer owns semantic faithfulness; the guard binds exact source bytes."""
     from knowledge_core import pointer
     from build_test_execution_plan import load_projection,BuilderError
-    pointer(root,workflow,ref,json=False,historical=historical)
+    pointer(root,workflow,ref,json=False)
     try:
         source,cases,mapping,digest,_=load_projection(root,root/ref["ref"],source_bytes=raw)
     except BuilderError as exc:
@@ -123,7 +123,7 @@ def revision_projection(root,workflow,ref,raw,path,*,historical=False):
     if source!=path or digest!=ref["sha256"]:
         reject("Verification revision projection source or digest differs")
     from check_knowledge_targets import strict_json
-    value=strict_json(pointer(root,workflow,ref,json=False,historical=historical),ref["ref"],"plan_check_contract_invalid")
+    value=strict_json(pointer(root,workflow,ref,json=False),ref["ref"],"plan_check_contract_invalid")
     if not isinstance(value["verification_plan"].get("verification_mapping"),list):
         reject("Verification revision projection requires complete verification_mapping")
     ids={case["id"]:case for case in cases}
@@ -162,85 +162,44 @@ def revision_projection(root,workflow,ref,raw,path,*,historical=False):
     return ids,mapping
 
 
-def successful_case_ids(root,state,before_cases,before_mapping,*,entry_limit=None):
-    """Only indexed, resolved successful case observations protect a VP case."""
+def successful_case_ids(root,state,before_cases,before_mapping):
+    """Cases that any received tester report, a failed one included, once showed passing; never a current pass."""
     from knowledge_core import closed,pointer
-    from knowledge_artifact_history import verify as retained, rejected_return
-    from knowledge_stage_evidence import pre_projection,yaml_scalar,yaml_ids
-    from check_knowledge_targets import strict_json
     workflow=state["workflow_id"]
-    k=state["execution"]["project_knowledge"]
     protected=set()
-    records=closed(root,workflow,k,historical=True)
-    from knowledge_result_lineage import committed_evidence_map,retained_evidence_pointer
-    retained_inputs=committed_evidence_map(root,workflow,records,historical=True)
-    for boundary,resolution in records:
-        if entry_limit is not None and boundary.get("entry_sequence",0)>=entry_limit:
-            continue
-        if (boundary.get("role")!="tester" or resolution.get("outcome") not in ("accepted","failed")
-                or rejected_return(resolution) or not resolution.get("receipt")):
-            continue
-        indexed=state.get("metadata",{}).get("raw_context",{}).get("agent_outputs",[])
-        if not any(isinstance(row,dict) and row.get("dispatch_id")==boundary["dispatch_id"]
-                   and row.get("result_ref")==resolution["return"]["ref"]
-                   and row.get("acceptance_ref")==resolution["acceptance"]["ref"] for row in indexed):
-            continue
-        acceptance=pointer(root,workflow,retained_evidence_pointer(resolution["acceptance"],retained_inputs),historical=True)
-        if (acceptance.get("schema",{}).get("outcome")!="valid"
-                or acceptance.get("dispatch_boundary",{}).get("outcome")!="verified"):
+    for boundary,resolution in closed(root,workflow,state["execution"]["project_knowledge"]):
+        if boundary["role"]!="tester" or not resolution.get("receipt"):
             continue
         receipt=pointer(root,workflow,resolution["receipt"],historical=True)
-        report=receipt.get("tester_delivery")
-        if not report:
-            continue
-        snapshots=retained(root,workflow,boundary,resolution,receipt,historical=True)
-        def dependency(original,*,json=False):
-            if not isinstance(original,dict) or original["ref"] not in snapshots:
-                reject("Accepted-success mapping lacks retained dependency")
-            return pointer(root,workflow,snapshots[original["ref"]],json=json,historical=True)
-        raw=dependency(report)
-        if boundary["state"]=="PRE_IMPLEMENT_TESTING":
-            data=pre_projection(raw)
-            manifest=dependency(receipt.get("stage_dependencies",{}).get("manifest"),json=True)
-            entries=manifest.get("entries",[])
-            for observation in data["observations"]:
-                if yaml_scalar(observation.get("observation",""))!="passed":
-                    continue
-                aid=yaml_scalar(observation.get("artifact_id",""))
-                matches=[row for row in entries if row.get("artifact_id")==aid]
-                if len(matches)!=1:
-                    reject("Unresolvable accepted-success mapping: "+aid)
-                refs=matches[0].get("requirement_or_case_ids",[])
-                if any(isinstance(cid,str) and cid.startswith("VP-") and cid not in before_cases for cid in refs):
-                    reject("Unresolvable accepted-success VP mapping: "+aid)
-                if set(yaml_ids(observation.get("requirement_or_case_ids","")))!=set(refs):
-                    reject("Unresolvable accepted-success mapping: "+aid)
-                mapped={cid for cid in refs if cid in before_cases}
-                if not mapped:
-                    for row in before_mapping:
-                        if row.get("pre_obligation_id")==aid or set(refs).intersection(row["requirement_or_case_ids"]):
-                            mapped.update(cid for cid in row["requirement_or_case_ids"] if cid in before_cases)
-                if not mapped:
-                    reject("Unresolvable accepted-success VP mapping: "+aid)
-                protected.update(mapped)
-        elif boundary["state"]=="TESTING":
-            data=strict_json(raw,report["ref"],"plan_check_contract_invalid")
-            for row in data.get("case_results",[]):
-                # "reused" exists only in history: it still protects the approved case, never a new pass.
-                if row.get("result")!="passed" or row.get("evidence_mode") not in ("executed","reused"):
-                    continue
-                cid=row.get("case_id")
-                if cid not in before_cases or not row.get("evidence_refs"):
-                    reject("Unresolvable accepted-success VP mapping: "+str(cid))
-                protected.add(cid)
+        for cid in receipt.get("passed_cases",[]):
+            if cid not in before_cases:
+                reject("Unresolvable accepted-success VP mapping: "+cid)
+            protected.add(cid)
+        for row in receipt.get("passed_observations",[]):
+            aid=row["artifact_id"]
+            if len(row["manifest_refs"])!=1:
+                reject("Unresolvable accepted-success mapping: "+aid)
+            refs=row["manifest_refs"][0]
+            if any(cid.startswith("VP-") and cid not in before_cases for cid in refs):
+                reject("Unresolvable accepted-success VP mapping: "+aid)
+            if set(row["observed_refs"])!=set(refs):
+                reject("Unresolvable accepted-success mapping: "+aid)
+            mapped={cid for cid in refs if cid in before_cases}
+            if not mapped:
+                for item in before_mapping:
+                    if item.get("pre_obligation_id")==aid or set(refs).intersection(item["requirement_or_case_ids"]):
+                        mapped.update(cid for cid in item["requirement_or_case_ids"] if cid in before_cases)
+            if not mapped:
+                reject("Unresolvable accepted-success VP mapping: "+aid)
+            protected.update(mapped)
     return protected
 
 
-def protected_case_violations(root,state,before,after,*,entry_limit=None):
+def protected_case_violations(root,state,before,after):
     """Compare full authoritative projections, never an expectation-field blacklist."""
     old_cases,old_mapping=before
     new_cases,new_mapping=after
-    protected=successful_case_ids(root,state,old_cases,old_mapping,entry_limit=entry_limit)
+    protected=successful_case_ids(root,state,old_cases,old_mapping)
     def mappings(rows,cid):
         return sorted(canonical_digest(row) for row in rows if cid in row["requirement_or_case_ids"])
     return sorted(cid for cid in protected if cid not in new_cases
@@ -252,17 +211,17 @@ REVISION_FIELDS={"contract","workflow_id","prior_intent","prior_plan_check","pat
                  "proposed","mode","diff_digest","approval","before_projection","after_projection"}
 
 
-def read_verification_revision(root,workflow,ref,*,approved=True,historical=False):
+def read_verification_revision(root,workflow,ref,*,approved=True):
     from knowledge_core import pointer
-    value=pointer(root,workflow,ref,historical=historical)
+    value=pointer(root,workflow,ref)
     if (not isinstance(value,dict) or set(value)!=REVISION_FIELDS
             or value["contract"]!="knowledge-verification-revision/v1" or value["workflow_id"]!=workflow
             or type(value["mode"]) is not int or not 0<=value["mode"]<=0o7777):
         reject("Invalid verification revision evidence shape")
     from knowledge_plan_controls import validate_path_name
     validate_path_name(value["path"])
-    before=pointer(root,workflow,value["original"],json=False,historical=historical)
-    after=pointer(root,workflow,value["proposed"],json=False,historical=historical)
+    before=pointer(root,workflow,value["original"],json=False)
+    after=pointer(root,workflow,value["proposed"],json=False)
     import difflib
     diff="".join(difflib.unified_diff(before.decode("utf-8-sig").splitlines(keepends=True),
                                    after.decode("utf-8-sig").splitlines(keepends=True),
@@ -270,7 +229,7 @@ def read_verification_revision(root,workflow,ref,*,approved=True,historical=Fals
     if value["diff_digest"]!=digest_bytes(diff.encode("utf-8")):
         reject("Verification revision diff digest differs")
     if approved:
-        approval=pointer(root,workflow,value["approval"],historical=historical)
+        approval=pointer(root,workflow,value["approval"])
         proposal={key:item for key,item in value.items() if key!="approval"}
         if (not isinstance(approval,dict) or set(approval)!={"contract","confirmed","approval_ref","proposal"}
                 or approval["contract"]!="knowledge-verification-revision-approval/v1"
@@ -278,35 +237,6 @@ def read_verification_revision(root,workflow,ref,*,approved=True,historical=Fals
                 or not approval["approval_ref"].startswith("user-approval:") or approval["proposal"]!=proposal):
             reject("Separate exact verification revision approval required")
     return value
-def original_verification_identity(root,state,plan,intent_ref,path,*,historical=False):
-    """Legacy revision admission needs retained approval bytes and proven mode."""
-    from knowledge_core import pointer,closed
-    from knowledge_artifact_history import verify as retained
-    workflow=state["workflow_id"]
-    original=retained_revision_identity(root,workflow,plan,historical=historical)
-    if original is not None:
-        return original
-    intent=pointer(root,workflow,intent_ref,historical=historical)
-    baseline=pointer(root,workflow,{"ref":intent["baseline_ref"],"sha256":intent["baseline_digest"]},historical=historical)
-    entry=baseline.get("entries",{}).get(path)
-    value=None
-    k=state["execution"]["project_knowledge"]
-    for boundary,resolution in closed(root,workflow,k,historical=True):
-        if boundary["intent_digest"]!=intent_ref["sha256"] or not resolution.get("receipt"):
-            continue
-        receipt=pointer(root,workflow,resolution["receipt"],historical=True)
-        dependency=receipt.get("stage_dependencies",{}).get("verification_plan")
-        if dependency and dependency.get("ref")==path:
-            snapshots=retained(root,workflow,boundary,resolution,receipt,historical=True)
-            if dependency["ref"] in snapshots:
-                value={"original":dependency,"snapshot":snapshots[dependency["ref"]]}
-                break
-    if value is None or entry is None or entry["sha256"]!=value["original"]["sha256"]:
-        reject("Verification revision missing original approved snapshot/mode identity")
-    pointer(root,workflow,value["snapshot"],json=False,historical=historical)
-    return {**value,"mode":entry["mode"]}
-
-
 
 
 def verification_revision_details(root,state,ref,*,draft=False):
@@ -321,7 +251,9 @@ def verification_revision_details(root,state,ref,*,draft=False):
             or value["path"]!=state["artifacts"].get("verification_plan")):
         reject("Verification revision differs from authoritative artifact or prior approval")
     prior=pointer(root,workflow,k["plan_check"])
-    original=original_verification_identity(root,state,prior,k["intent"],value["path"])
+    original=retained_revision_identity(root,workflow,prior)
+    if original is None:
+        reject("Verification revision missing original approved snapshot/mode identity")
     if value["original"]!=original["snapshot"] or original["original"]["ref"]!=value["path"]:
         reject("Verification revision original differs from retained approved bytes")
     before=pointer(root,workflow,value["original"],json=False)
@@ -349,30 +281,3 @@ def revision_summary(ref,value,original,before,after,before_projection,after_pro
             "added":sorted(set(new_cases)-set(old_cases)),"removed":sorted(set(old_cases)-set(new_cases)),
             "changed":sorted(cid for cid in set(old_cases)&set(new_cases)
                              if canonical_digest(old_cases[cid])!=canonical_digest(new_cases[cid]))}
-
-
-def verify_revision_history(root,state,plan,prior_plan,prior_intent,entry):
-    """Replay the separate approval and protected projections at their old frontier."""
-    from knowledge_core import pointer
-    details=plan.get("verification_revision")
-    if details is None:
-        return
-    workflow=state["workflow_id"]
-    value=read_verification_revision(root,workflow,details["evidence"],historical=True)
-    original=original_verification_identity(root,state,prior_plan,prior_intent,value["path"],historical=True)
-    current=retained_revision_identity(root,workflow,plan,historical=True)
-    if (value["prior_intent"]!=prior_intent or value["original"]!=original["snapshot"]
-            or pointer(root,workflow,value["prior_plan_check"],historical=True)!=prior_plan
-            or original["original"]["ref"]!=value["path"]
-            or current is None or current["original"]["ref"]!=value["path"]
-            or current["original"]["sha256"]!=value["proposed"]["sha256"] or current["mode"]!=value["mode"]):
-        reject("Historical verification revision differs from original or proposed approval identity")
-    before=pointer(root,workflow,value["original"],json=False,historical=True)
-    after=pointer(root,workflow,value["proposed"],json=False,historical=True)
-    old=revision_projection(root,workflow,value["before_projection"],before,value["path"],historical=True)
-    new=revision_projection(root,workflow,value["after_projection"],after,value["path"],historical=True)
-    violations=protected_case_violations(root,state,old,new,entry_limit=entry)
-    if violations:
-        reject("Historical protected verification cases changed: "+", ".join(violations))
-    if details!=revision_summary(details["evidence"],value,original,before,after,old,new):
-        reject("Historical verification revision summary differs from approved evidence")

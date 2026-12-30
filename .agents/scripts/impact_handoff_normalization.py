@@ -40,25 +40,15 @@ def path_identity(root, value, field="impact_handoff.changed_files", index=0):
         raise ImpactError(f"Unsafe impact path {value!r}: {exc}") from exc
 
 
-def committed_delta(root,workflow,boundary,resolution):
-    """Read actual changed paths from the retained ordinary diagnostic.
+def committed_delta(root,workflow,resolution):
+    """Paths this one dispatch changed, a failed return included.
 
-    An accepted delivery disposition records actual mutation even when the
-    proposed event failed. Undelivered and rejected attempts have unknown
-    delta here; never convert these to empty changes.
+    An undelivered attempt has an unknown delta here; never convert it to empty changes.
     """
     from knowledge_core import pointer
-    from knowledge_result_lineage import committed_pointer
-    if (resolution.get("return_disposition","accepted")!="accepted"
-            or resolution.get("outcome") not in ("accepted","failed") or not resolution.get("receipt")):
+    if not resolution.get("receipt"):
         return None
-    ordinary=pointer(root,workflow,committed_pointer(root,workflow,boundary,resolution,"diagnostic"))
-    delta=ordinary.get("actual_changed_paths")
-    if (not isinstance(delta,list) or any(not isinstance(p,str) or not relative_posix(p) for p in delta)
-            or len(set(delta))!=len(delta) or not set(delta).issubset(boundary["allowed_paths"])
-            or ordinary.get("baseline_ref")!=boundary["baseline"]["ref"]):
-        raise ImpactError("Committed source delta evidence is malformed")
-    return sorted(delta)
+    return pointer(root,workflow,resolution["receipt"])["actual_changed_paths"]
 
 
 def authoritative_source(root, state_ref, state_sha256, source_state, source_ref):
@@ -90,7 +80,7 @@ def authoritative_source(root, state_ref, state_sha256, source_state, source_ref
         for ordinal,(old,entry) in enumerate(records):
             if old["contract"]!=MUTATION:
                 continue
-            delta=committed_delta(root,workflow,old,entry)
+            delta=committed_delta(root,workflow,entry)
             item={"dispatch_id":old["dispatch_id"],"state":old["state"],
                   "boundary":entry["boundary"],"resolution":k["boundary_history"][ordinal],
                   "outcome":entry["outcome"],"changed_paths":delta}

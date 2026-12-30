@@ -99,8 +99,8 @@ A targeted revision of an incomplete plan does not prove direct reuse; repeat wi
 
 **C-04b — PRE-driven revision.** Use a small approved behavior change with a plausible uncertainty in test construction (e.g. the existing test helper's suitability for exercising a whitespace/empty boundary). Let the real tester inspect the approved verification plan and source. If it finds a genuine spec/scope or plan gap, require the actual `spec_or_scope_change_required` return and its accepted PRE boundary, then route through the existing planning state. Do not manufacture a gap or edit the tester return.
 
-- For a content-only revision that changes neither approved behavior nor public contract, scope, control identity, policy or knowledge declaration and requires no preparation, observe the narrow direct PRE revision route. Preserve the previous intent, actual PRE return/acceptance and preceding PRE revision decision. The new checked plan and immutable `plan_revision_ready` decision (current history entry sequence, prior approval, guard/rationale and required evidence) must be pinned during bind and used unchanged for the transition back to PRE. The orchestrator's recorded semantic equivalence must be reviewed; the binder does not prove behavior equivalence independently.
-- If the revision changes any approval-relevant dimension or requires preparation, do not use the direct exception. Route through the ordinary plan review and fresh explicit approval as required, retaining the original aggregate baseline, policy, earlier results and obligations.
+- [Direct PRE revision](../../orchestration/contracts/RUNTIME_CONTRACT.md#direct-pre-revision) decides whether the revision needs a new approval. When it does not, observe that bind keeps the approval and advances only the implementation plan digest, that the return to PRE uses the decision pinned by that bind, and that the final report lists the revision with its reason. Retain the prior intent, the actual PRE return and the decision.
+- When it does, observe plan review and a fresh explicit approval before the new bind. The original aggregate baseline, policy, earlier results and obligations stay.
 - Observe fresh PRE against the current plan before implementation. Record the two revision routes separately; if the real tester never returns a revision request, or either branch cannot be safely induced, mark the corresponding subcase NOT RUN rather than fabricating a return.
 
 **C-04c/d — contained vs expanded remediation.** On an actual delivery, ask the normal code reviewer to review the full changed behavior, edge cases, verified callers and verification evidence. A real finding entirely within both approved scopes routes to the existing production/mixed REMEDIATION or test-only TESTING path without duplicate approval. A genuine additional affected caller, artifact or mandatory verification path outside those scopes requires REMEDIATION_APPROVAL. A harmless disposable fixture may include an existing caller/test module before the workflow begins, but its existence alone is not a finding; do not deliberately hide known scope from planning or make a synthetic review result. Record the finding, role ownership, exact prior/requested scope and actual classification.
@@ -146,7 +146,8 @@ prepare fresh evidence with a new dispatch ID and claim it directly, without ano
 Check exact old-marker retirement, retained workspace and integrated Git bytes, no missing-return debt,
 and late callbacks writing nothing. With an unclaimed boundary instead, prepare and repeat `arm` or
 `review-arm` for the same work without an attempt or charge. Different work and stale revisions refuse.
-A remediation re-arm repeats exactly its `debt_refs` and consent, or needs a new user decision.
+A debt remediation re-arm repeats exactly its `debt_refs` and refuses a `consent` field; see the
+[remediation rules](../../orchestration/contracts/RUNTIME_RECOVERY_CORRECTION.md#integration-debt-and-remediation).
 
 **C-05d — host loss and terminal reconciliation.** Only the operator stops the disposable host.
 Main must inspect the old workspace and `git diff`; old children or independent jobs may still write.
@@ -168,14 +169,14 @@ a ceiling. Replay preserves the result without another write. BLOCKED resume nei
 `testing.cycle` nor repeats its warning. Check that main does not repeat warnings when re-reading
 the same attempt or transition, but reports a new over-ceiling attempt of the same work again.
 
-**C-06a — historical audit and version separation.** Inventory a terminal v6 workflow after ordinary
-verification. In a private no-Git copy preserve exact scripts, contracts, templates, referenced paths,
-stage/attempt snapshots and evidence. Compare hashes before and after persisted validation and
-`core-history`. Exclude unrelated sessions and credentials. Validate v5 originals with their pinned
+**C-06a — terminal record check and version separation.** Inventory a terminal v6 workflow after ordinary
+verification. Run the [terminal check](#3-evidence-capture-and-comparison-s4) and compare hashes before and
+after; it must write nothing. V6 has no command that certifies closed evidence again, so claim no such
+certification. Exclude unrelated sessions and credentials. Validate v5 originals with their pinned
 harness. In separate private audit copies with the candidate definitions, compare ordinary v5 terminal
 validation and nonterminal refusal for stale definition 5 versus 6. Require valid schemas/templates
 first; setup failure is not refusal coverage. Do not overwrite conflicts, migrate evidence, run OMP in
-audit roots or use v6 core-history for v5. Missing records stay NOT RUN.
+audit roots or use the v6 checks as v5 certification. Missing records stay NOT RUN.
 
 **C-06b — publication crash and stale CAS.** Observe a controlled publication crash where safe,
 including bootstrap and a lost acknowledgment after target ref CAS. Retain state, policy, operation ID,
@@ -208,15 +209,13 @@ python .agents/scripts/validate_runtime_state.py --root . --state $state
 python "$h/.agents/scripts/knowledge_smoke_setup.py" inventory --root . --workflow-id $id
 ```
 
-Default v6 only (retain live verification and audit terminal history independently):
+Default v6 only, live or terminal and read-only. On a terminal workflow this and `validate_runtime_state.py` above are the terminal check that the cards call terminal audit. It covers schema, state model, policy and identity, not closed evidence:
 
 ```powershell
 python .agents/scripts/knowledge_runtime.py --root . --state $state --phase verify
-# Terminal v6 only; read-only, also usable in the no-Git v6 audit root.
-python .agents/scripts/knowledge_runtime.py --root . --state $state --phase core-history
 ```
 
-For ordinary v5 without v2 pilot enrollment, both v2 verify and core-history are N/A: the F03 adapter's `live` function explicitly refuses "No enrolled v2 pilot; use v1 checkpoints". Retain the ordinary v1 checkpoint evidence where applicable and the normal persisted validator result; do not invoke an incompatible adapter, enroll a pilot, or waive ordinary v1 requirements. For blocked/failed runs, retain actual refusal diagnostics and inventory where present; a nonterminal verification refusal is not terminal acceptance. For C-06 cross-version probes use the special v6 audit root and validator-only procedure above, not live v5 verification on v6.
+For ordinary v5 without v2 pilot enrollment, v2 verify is N/A: the F03 adapter's `live` function explicitly refuses "No enrolled v2 pilot; use v1 checkpoints". Retain the ordinary v1 checkpoint evidence where applicable and the normal persisted validator result; do not invoke an incompatible adapter, enroll a pilot, or waive ordinary v1 requirements. For blocked/failed runs, retain actual refusal diagnostics and inventory where present; a nonterminal verification refusal is not terminal acceptance. For C-06 cross-version probes use the private audit copies and validator-only procedure above, not live v5 verification on v6.
 
 Set `$id` and `$state` from the actual workflow, not invented IDs. Save validator outputs and the helper JSON in a private evidence directory outside both repositories. The inventory hashes only the selected workflow's state and evidence files, without copying raw contents or assessing validity. It refuses unsafe links and detects changes to each file while read; it is not an atomic snapshot or independent attestation. Run only while the workflow is quiescent. Retain the original local evidence, native session/dispatch identities, actual approval decisions, core claim/admitted/started/terminal and resolution refs, ordinary result index and stage artifacts. For recovery retain original failures too; use existing `prune_runtime_artifacts.py` in dry-run mode first. Redact credentials, private prompts and unrelated session content from anything shared; review even path names and hashes before sharing. Never commit raw session logs, runtime evidence or API credentials.
 

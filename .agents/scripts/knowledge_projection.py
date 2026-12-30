@@ -19,10 +19,9 @@ ENVELOPE_FIELDS = ("projection_version", "slot_attempts", "publication_seq", "pu
 PUBLICATION_FIELDS = frozenset({"publication_seq", "operation_id", "request_digest", "phase", "facts"})
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _KIND = re.compile(r"[a-z][a-z0-9_-]*")
-# Integration receipt, its settlement and the replayable equal-tree proof of an `empty` settlement (§4.4).
+# Integration receipt and its settlement (§4.4); an `empty` settlement rests on the equal trees of its receipt.
 RECEIPT_CONTRACT = "knowledge-integration-receipt/v1"
 SETTLEMENT_CONTRACT = "knowledge-integration-settlement/v1"
-EMPTY_PROOF_CONTRACT = "knowledge-empty-delta-proof/v1"
 # Record of one `successor` correction (design §5.1).
 SUCCESSOR_CONTRACT = "knowledge-successor/v1"
 # Fact kinds the fold interprets, and the only record contract that makes such a fact one.
@@ -39,7 +38,7 @@ REQUEST_KIND_PREFIX = "request_"
 # nor turn stale behind a correction. `native_*` lifecycle facts are controls too, and so are
 # the renamed request kinds, exactly as before their rename.
 UNSTALED_KINDS = frozenset({"control", "provenance", "user_decision", "decision", "successor",
-                            "settlement", "attempt", "receipt", "proof", "consent", "claim", "lifecycle",
+                            "settlement", "attempt", "receipt", "claim", "lifecycle",
                             "operation"} | {REQUEST_KIND_PREFIX + kind for kind in HOST_KINDS})
 
 
@@ -70,27 +69,11 @@ def has_envelope(k):
     return any(field in k for field in ENVELOPE_FIELDS)
 
 
-def publication_frontier(k, ref):
-    """Sequence of the first publication carrying the exact evidence pointer `ref`; None without a log.
-
-    0 means no publication carries it, so it predates the log.
-    """
-    if not has_envelope(k):
-        return None
-    issues = envelope_errors(k)
-    if issues:
-        raise ProjectionError("; ".join(issues))
-    for group in k["publications"]:
-        if any(fact["ref"] == ref for fact in group["facts"]):
-            return group["publication_seq"]
-    return 0
-
-
 def spent(records):
     """Charged attempts of one work (design §4.2).
 
     A claimed attempt is charged once unless its exact native chain was vetoed.
-    A proven `not_started` costs nothing and keeps its ordinal in admission and replay.
+    A proven `not_started` costs nothing and keeps its ordinal.
     """
     return sum(1 for _, resolution in records if resolution["outcome"] != "not_started")
 
@@ -141,7 +124,7 @@ def fold(k, read=None):
     if issues:
         raise ProjectionError("; ".join(issues))
     facts, evidence, attempts, receipts, settlements = [], {}, {}, {}, {}
-    receipt_refs, invalidated, stale, claimed = {}, {}, [], {}
+    receipt_refs, invalidated, stale, claimed, corrections = {}, {}, [], {}, []
     for group in k["publications"]:
         seq = group["publication_seq"]
         for position, fact in enumerate(group["facts"]):
@@ -174,6 +157,7 @@ def fold(k, read=None):
                 stale.extend(record.get("stale", []))
                 if record["kind"] not in ("invalidate", "revert"):
                     continue
+                corrections.append(record)
                 # An invalidation withdraws the head from the effective set; physical history stays.
                 target = record["target"]
                 invalidated.setdefault(head_key(target), seq)
@@ -184,6 +168,15 @@ def fold(k, read=None):
                         invalidated.setdefault(head_key({"kind": "delivery", "ref": withdrawn["delivery_ref"]}), seq)
     deliveries = {(item["ref"], item["sha256"]) for item in k.get("boundary_history", [])
                   if head_key({"kind": "delivery", "ref": item}) not in invalidated}
+    if corrections:
+        # A failed return that settled debt is no head: its withdrawal shows only here.
+        works = {aid: record["slot_id"] for aid, record in attempts.items()}
+        for item in k.get("boundary_history", []):
+            resolution = read(item)
+            if resolution.get("settles_debt") and _withdrawn(
+                    k["publications"], item, read(resolution["boundary"]), resolution,
+                    corrections, invalidated, receipts, works, read):
+                deliveries.discard((item["ref"], item["sha256"]))
     outcomes = resolution_outcomes(k, read) if read is not None else {}
     spend, occurrences = _attempt_views(k, attempts.values(), read, claimed, outcomes)
     # Keyed by `receipt_id`: the last settlement of a receipt, only while it is effective.
@@ -305,26 +298,6 @@ def cutoff(k, pointers, target_seq, correction_seq):
     return stale, rewind_to
 
 
-def recompute_correction(k, target, correction_seq, read):
-    """What the publisher derived for one `invalidate`/`revert` of `target`, or None when it could not.
-
-    Reads only the publication prefix and the resolutions that existed before `correction_seq`, through
-    the publisher's own `fold` and `cutoff`. The target's own bytes are never opened: they may be quarantined.
-    """
-    groups = k["publications"]
-    history = [item for item in k.get("boundary_history", [])
-               if min(_delivery_seqs(groups, item, read(item))[0], default=0) < correction_seq]
-    prefix = {**k, "publications": groups[:correction_seq - 1], "publication_seq": correction_seq - 1,
-              "boundary_history": history}
-    head = fold(prefix, read)["heads"].get(head_key(target))
-    if head is None or head["invalidated"] is not None or head["seq"] is None:
-        return None
-    stale, rewind_to = cutoff(prefix, head["pointers"], head["seq"], correction_seq)
-    return {"target": {"kind": head["kind"], "ref": head["ref"]}, "target_seq": head["seq"],
-            "publication_seq": correction_seq, "stale": stale, "rewind_to": rewind_to,
-            "invalidated": [target] + [{"kind": "delivery", "ref": pointer} for pointer in head["pointers"][1:]]}
-
-
 def settled_attempts(k, read):
     """Attempt IDs whose receipt the fold keeps effectively settled; None for a log-less workflow,
     whose attempt links alone decide (they never carry a withdrawal)."""
@@ -393,18 +366,24 @@ def delivery_axis(attempt, outcome=None):
     return _DELIVERY.get(outcome, "pending")
 
 
+def settles_debt(resolution):
+    """Whether a return settles integration debt: an accepted one, or a failed TESTING return the host marked
+    because only production failures remain. The mark is no pass and creates no head."""
+    return resolution.get("outcome") == "accepted" or resolution.get("settles_debt") is True
+
+
 def effective_settlement(settlement, deliveries, read):
     """Whether a settlement still settles its receipt (design §4.4).
 
-    `delivered` and `remediated` hold only while the delivery they name is an accepted
-    resolution in the workflow's boundary history (`deliveries`: its (ref, sha256) keys);
-    a withdrawn delivery takes its settlement with it and the debt reopens.
+    `delivered` and `remediated` hold only while the delivery they name is a settling
+    resolution (`settles_debt`) in the workflow's boundary history (`deliveries`: its (ref, sha256)
+    keys); a withdrawn delivery takes its settlement with it and the debt reopens.
     """
     if settlement["kind"] not in _DELIVERY_SETTLEMENTS:
         return True
     ref = settlement.get("delivery_ref")
     return (isinstance(ref, dict) and (ref.get("ref"), ref.get("sha256")) in deliveries
-            and read(ref).get("outcome") == "accepted")
+            and settles_debt(read(ref)))
 
 
 def settled(attempt, effective=None):
@@ -513,50 +492,59 @@ def transition_seqs(k, history):
     return found
 
 
-def corrected_records(k, records, read, before=None, *, returns=False):
-    """Indexes of `records` whose accepted delivery a correction withdrew at the frontier `before`.
+def corrected_records(k, records, read, *, returns=False):
+    """Indexes of `records` whose accepted delivery a correction withdrew.
 
     That is the target or its linked delivery, a delivery one of whose own publications sealed the
     target or used it stale, one that pins the withdrawn evidence, and a later delivery of the
     corrected receipt's own work. Publication order alone never withdraws an independent delivery.
     `returns` also judges unsuccessful ordinary returns: they are no head, but they authorize exits.
     """
-    groups = [group for group in k.get("publications") or []
-              if before is None or group["publication_seq"] < before]
+    groups = k.get("publications") or []
     corrections = [read(fact["ref"]) for group in groups for fact in group["facts"] if fact["kind"] == "successor"]
     corrections = [record for record in corrections if record["kind"] in ("invalidate", "revert")]
     if not corrections:
         return set()
-    view = fold({**k, "publications": groups, "publication_seq": len(groups)}, read)
+    view = fold(k, read)
     works = {boundary.get("attempt_id"): boundary["slot_id"] for boundary, _ in records}
     result = set()
     for index, (boundary, resolution) in enumerate(records):
         if resolution["outcome"] != "accepted" and not (returns and resolution.get("return")):
             continue
-        pointer = k["boundary_history"][index]
-        own, accepted = _delivery_seqs(groups, pointer, resolution)
-        last = max(own, default=0) if accepted is None else accepted
-
-        def bound(record):
-            """Whether the delivery rests on the corrected target; one accepted afterwards never does."""
-            if last > record["publication_seq"]:
-                return False
-            target, sealed = record["target"], record["target_seq"]
-            if any(row["publication_seq"] in own for row in record["stale"]):
-                return True
-            if target["kind"] == "evidence":
-                return sealed in own or (sealed <= last and _pins(target["ref"], boundary, resolution, read))
-            return (target["kind"] == "receipt" and sealed < last
-                    and works.get(view["receipts"][target["ref"]]["attempt_id"]) == boundary["slot_id"])
-
-        if head_key({"kind": "delivery", "ref": pointer}) in view["invalidated"] or any(map(bound, corrections)):
+        if _withdrawn(groups, k["boundary_history"][index], boundary, resolution,
+                      corrections, view["invalidated"], view["receipts"], works, read):
             result.add(index)
     return result
 
 
+def _withdrawn(groups, pointer, boundary, resolution, corrections, invalidated, receipts, works, read):
+    """Whether one of `corrections` withdrew this closed return; `works` maps an attempt to its work.
+
+    Takes the fold's facts instead of calling `fold`, which itself asks this for settlements.
+    """
+    if head_key({"kind": "delivery", "ref": pointer}) in invalidated:
+        return True
+    own, accepted = _delivery_seqs(groups, pointer, resolution)
+    last = max(own, default=0) if accepted is None else accepted
+
+    def bound(record):
+        """Whether the delivery rests on the corrected target; one accepted afterwards never does."""
+        if last > record["publication_seq"]:
+            return False
+        target, sealed = record["target"], record["target_seq"]
+        if any(row["publication_seq"] in own for row in record["stale"]):
+            return True
+        if target["kind"] == "evidence":
+            return sealed in own or (sealed <= last and _pins(target["ref"], boundary, resolution, read))
+        return (target["kind"] == "receipt" and sealed < last
+                and works.get(receipts[target["ref"]]["attempt_id"]) == boundary["slot_id"])
+
+    return any(map(bound, corrections))
+
+
 def _pins(ref, boundary, resolution, read):
     """Whether one closed dispatch or its result receipt pins `ref`; a pinned receipt is never opened,
-    because a quarantined payload may not be read."""
+    because the withdrawn payload may be damaged."""
     if any(fact["ref"] == ref for fact in request_facts([boundary, resolution])):
         return True
     receipt = resolution.get("receipt")
@@ -566,7 +554,7 @@ def _pins(ref, boundary, resolution, read):
 def effective_works(records, history, seqs, corrected, verify):
     """One ordered fold of closed results and verified routes: the current accepted head per work.
 
-    `records` are the closed `(boundary, resolution)` pairs of the frontier and `history` its entries.
+    `records` are the closed `(boundary, resolution)` pairs and `history` the entries up to now.
     Any newer attempt shadows the older result, and a route withdraws only heads older than the
     result it cites, so success on the new basis is fresh again. `verify(entry)` returns
     `(cited record index or None, declared unit IDs or None)` of one route from retained evidence;
@@ -643,22 +631,11 @@ def effective_works(records, history, seqs, corrected, verify):
     return works
 
 
-def publish(k, operation_id, request_digest, phase, facts):
-    """Return a new knowledge object with one more atomic group, or an unchanged copy on replay.
-
-    Replay is identical only when it repeats the last group exactly; a reused operation with
-    different content, or one already followed by other publications, is refused.
-    """
-    group = _next_group(k, operation_id, request_digest, phase, facts)
-    updated = copy.deepcopy(k)
-    if group is not None:
-        updated["publications"].append(group)
-        updated["publication_seq"] = group["publication_seq"]
-    return updated
-
-
 def append(root, k, operation_id, request_digest, phase, facts):
     """Publish one group into `k` in place, so every alias of it (a result fragment) sees the log.
+
+    An exact repeat of the last group is a replay and changes nothing; a reused operation with other
+    facts, or one already followed by other publications, is refused.
 
     A workflow created through the template/fragment path carries no projection field: its
     first committed publication installs the pristine envelope, so the group is publication 1.

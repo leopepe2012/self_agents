@@ -2,9 +2,8 @@
 
 Expectations come only from the approved verification plan (VP-001..VP-005). Tests drive the public surface
 (`analyze(root, workflow_ids)`, the command, `classify`) over disposable retained evidence and assert only the output
-fields named in the implementation plan. Evidence is written the way the core retains it (content-addressed pointers,
-immutable `core-artifact-<sha>.bin` snapshots built with the real `knowledge_artifact_history.manifest`), without
-running the core, so the class stays within seconds.
+fields named in the implementation plan. Evidence is written the way the core records it (exact ref and digest
+pointers), without running the core, so the class stays within seconds.
 """
 from __future__ import annotations
 
@@ -26,9 +25,7 @@ ANALYZER = SCRIPTS / "test_scope_shadow.py"
 ANALYZER_REF = ".agents/scripts/test_scope_shadow.py"
 sys.path.insert(0, str(SCRIPTS))
 from check_knowledge_targets import digest_bytes  # noqa: E402
-from knowledge_artifact_history import manifest as snapshot_manifest  # noqa: E402
 from knowledge_bootstrap import canonical_bytes  # noqa: E402
-from knowledge_artifact_history import verify as verify_snapshots  # noqa: E402
 from knowledge_core import pointer as read_pointer  # noqa: E402
 from knowledge_plan_trace import declaration  # noqa: E402
 
@@ -133,8 +130,10 @@ def cycle(did, **overrides):
     spec = {"did": did, "phase": "TESTING", "head": "base", "entries": {}, "cases": [case("c1")], "commands": None,
             "results": None, "changes": [], "scoped": None, "delivered": True, "corrupt": False,
             "unversioned": False, "malformed": False,
+            # `slot` writes the report to the one canonical path, which the next such cycle overwrites.
+            "slot": False,
             # kind: tester | mutation | review. `unlisted` keeps the receipt link but drops the boundary history entry.
-            "kind": "tester", "unlisted": False, "receiptless": False, "accepted": True}
+            "kind": "tester", "unlisted": False, "receiptless": False, "accepted": True, "unpinned": False}
     spec.update(overrides)
     ids = [item["id"] for item in spec["cases"]]
     if spec["commands"] is None:
@@ -197,8 +196,12 @@ class Retained:
         body = {"verification_plan": {"cases": rows}}
         if not spec["unversioned"]:
             body = {"planning_trace_version": 1, **body}
-        vplan = self.raw(wid, f"core-input-verification-plan-{did}.md",
-                         ("# Verification\n\n```json\n" + json.dumps(body) + "\n```\n").encode())
+        # The approved plan is a workspace file, outside the workflow's evidence directory.
+        vplan_ref = f".agents/plans/{wid}/verification-plan-{did}.md"
+        vplan_bytes = ("# Verification\n\n```json\n" + json.dumps(body) + "\n```\n").encode()
+        (self.root / vplan_ref).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / vplan_ref).write_bytes(vplan_bytes)
+        vplan = {"ref": vplan_ref, "sha256": digest_bytes(vplan_bytes)}
         source_change = self.raw(wid, f"core-input-source-change-{did}.md", b"implementation report\n")
         baseline = self.put(wid, "baseline", {"contract": "knowledge-baseline/v2",
                                               "head": self.heads.get(spec["head"], spec["head"]),
@@ -280,7 +283,8 @@ class Retained:
             report_name, report_bytes = "pre-test-report.md", b"```yaml\npre_test_report:\n  status: ready\n```\n"
         else:
             report_name, report_bytes = "test-report.json", json.dumps(report).encode()
-        delivery = self.raw(wid, report_name, report_bytes)  # canonical slot: overwritten by every cycle
+        delivery_name = report_name if spec["slot"] else f"dispatch-{did}/{report_name}"
+        delivery = self.raw(wid, delivery_name, report_bytes)
         evidence_ptrs = []
         for row in case_rows:
             for ref in row["evidence_refs"]:
@@ -322,20 +326,15 @@ class Retained:
                          "ordinary_success": status == "passed", "dispatch_claim": claim, "outcome": "passed",
                          "tester_plan": plan}
         if spec["delivered"]:
-            receipt_value.update(tester_delivery=delivery, stage_dependencies=dependencies)
+            pinned = {**delivery, "sha256": None} if spec["unpinned"] else delivery
+            receipt_value.update(tester_delivery=pinned, stage_dependencies=dependencies)
         receipt = self.put(wid, "receipt", receipt_value)
         resolution_value = {"contract": RESOLUTION, "workflow_id": wid, "dispatch_id": did, "boundary": boundary,
                             "outcome": "accepted" if status == "passed" else "failed", "diagnostic": diagnostic,
                             "return": returned, "acceptance": acceptance, "claim": claim, "receipt": receipt}
-        pairs = snapshot_manifest(wid, boundary_value, resolution_value, receipt_value)
-        for pair in pairs:
-            data = (self.root / pair["original"]["ref"]).read_bytes()
-            self.raw(wid, Path(pair["snapshot"]["ref"]).name, data)
-        resolution_value["artifact_snapshots"] = pairs
         resolution_ptr = self.put(wid, "resolution", resolution_value)
         if spec["corrupt"]:
-            name = Path(next(p["snapshot"]["ref"] for p in pairs if p["original"] == delivery)).name
-            self.raw(wid, name, b"tampered after retention")
+            self.raw(wid, delivery_name, b"changed after delivery")
         else:
             self.check(wid, resolution_ptr, versioned=not spec["unversioned"])
         return resolution_ptr, receipt
@@ -354,8 +353,7 @@ class Retained:
             boundary_value.update(baseline=baseline, preflight=self.put(wid, "preflight", {"workflow_id": wid, "dispatch_id": did}))
         boundary = self.put(wid, "boundary", boundary_value)
         resolution_value = {"contract": RESOLUTION, "workflow_id": wid, "dispatch_id": did, "boundary": boundary,
-                            "outcome": "accepted" if spec["accepted"] else "failed", "receipt": None,
-                            "artifact_snapshots": []}
+                            "outcome": "accepted" if spec["accepted"] else "failed", "receipt": None}
         receipt = None
         if not review and not spec["receiptless"]:
             claim = self.put(wid, "claim", {"contract": CLAIM, "workflow_id": wid, "boundary": boundary,
@@ -383,10 +381,8 @@ class Retained:
         boundary = read_pointer(self.root, wid, resolution["boundary"], historical=True)
         receipt = read_pointer(self.root, wid, resolution["receipt"], historical=True)
         read_pointer(self.root, wid, boundary["baseline"], historical=True)
-        snapshots = verify_snapshots(self.root, wid, boundary, resolution, receipt, historical=True)
         if "stage_dependencies" in receipt:
-            raw = read_pointer(self.root, wid, snapshots[receipt["stage_dependencies"]["verification_plan"]["ref"]],
-                               json=False, historical=True)
+            raw = (self.root / receipt["stage_dependencies"]["verification_plan"]["ref"]).read_bytes()
             if (declaration(raw, "verification_plan") is not None) is not versioned:
                 raise AssertionError("fixture verification plan declaration differs from its spec")
 
@@ -559,10 +555,16 @@ class ShadowTests(unittest.TestCase):
                           cycle("t0", delivered=False), cycle("z")],
             **{f"wf-overlay-{label}": [cycle("a"), cycle("b", entries={"src/m.py": entry}), cycle("c"), cycle("d")]
                for label, entry in overlays.items()},
+            "wf-overwritten": [cycle("a", slot=True), cycle("b", slot=True)],
+            "wf-missing": [cycle("a"), cycle("b")],
+            "wf-rewritten": [cycle("a"), cycle("b")],
+            "wf-unpinned": [cycle("a", unpinned=True), cycle("b")],
         }
         replay, retained = self.fresh_root()
         for wid, history in histories.items():
             retained.workflow(wid, history)
+        (replay / ".agents/plans/wf-missing/verification-plan-a.md").unlink()
+        (replay / ".agents/plans/wf-rewritten/verification-plan-a.md").write_bytes(b"rewritten after delivery\n")
         self.attach_git(replay)
 
         def by_dispatch(wid):
@@ -575,6 +577,11 @@ class ShadowTests(unittest.TestCase):
                 self.assertEqual(list(seen), ["a", "c"])
                 self.assertEqual((seen["a"]["status"], self.rows_of(seen["a"])), ("evaluated", []))
                 self.assertEqual((seen["c"]["status"], self.rows_of(seen["c"])), ("evaluated", [("c1", "unknown")]))
+        for wid in ("wf-overwritten", "wf-missing", "wf-rewritten", "wf-unpinned"):
+            with self.subTest(wid):
+                seen = by_dispatch(wid)
+                self.assertEqual((seen["a"]["status"], self.rows_of(seen["a"])), ("not_evaluable", []))
+                self.assertEqual((seen["b"]["status"], self.rows_of(seen["b"])), ("evaluated", [("c1", "unknown")]))
         with self.subTest("explained phases and undelivered attempts"):
             seen = by_dispatch("wf-intact")
             self.assertEqual(list(seen), ["a", "t0", "z"])

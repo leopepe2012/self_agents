@@ -99,7 +99,7 @@ export function workspaceFingerprint(root, runtime) {
 }
 
 /** Lean V3.1: validate the native review obligation without claiming full OMP delivery/settlement. */
-export function checkpointVerdict(root, ledger, runtime, {observations = null, retained = null} = {}) {
+export function checkpointVerdict(root, ledger, runtime, {observations = null} = {}) {
   const problems = [];
   const coverage_warnings = ['native_advisor_delivery_and_settlement_not_certified'];
   if (!isObject(runtime) || runtime.workflow_id !== ledger.workflow_id)
@@ -147,17 +147,16 @@ export function checkpointVerdict(root, ledger, runtime, {observations = null, r
     if ((concern.source_refs || []).some(s => s.delivery !== 'verified'))
       coverage_warnings.push(`advice_delivery_unverified:${concern.id}`);
   }
-  const drift=retained ? retained.transcript_drift : transcriptDriftIssues(ledger);
+  const drift=transcriptDriftIssues(ledger);
   if(observations) observations.transcript_drift=drift;
   problems.push(...(ledger.scan?.issues || []), ...drift);
-  try { problems.push(...reviewCheckpointIssues(root, ledger, runtime, retained?.readEvidence)); }
+  try { problems.push(...reviewCheckpointIssues(root, ledger, runtime)); }
   catch (error) { problems.push(`review_checkpoint_unavailable:${error.message}`); }
   if (!approvedPaths(runtime).length) coverage_warnings.push('file_freshness_not_checked_no_approved_paths');
   if (!checkpoint.workspace_fingerprint) problems.push('workspace_fingerprint_unavailable');
   else {
     try {
-      if(retained?.workspace?.error) throw Error(retained.workspace.error);
-      const fingerprint=retained ? retained.workspace.value : workspaceFingerprint(root,runtime);
+      const fingerprint=workspaceFingerprint(root,runtime);
       if(observations) observations.workspace={value:fingerprint};
       if(fingerprint!==checkpoint.workspace_fingerprint) problems.push('workspace_changed_since_review');
     } catch (error) {
@@ -263,14 +262,14 @@ const obligationTypes = new Set(['unmet_test', 'review_finding', 'documentation'
 
 /** Eligibility is derived from the accepted original report, not a defer request.
  * Actual test success, accepted review and core settlement remain separate gates. */
-function originalObligation(root, ledger, runtime, concern, retained = null, rawVerdict = null, gapReason = null) {
+function originalObligation(root, ledger, runtime, concern, gapReason = null) {
   const cp=ledger.checkpoint||{}, refs=[];
   try {
     if(typeof cp.review_ref!=='string' || !cp.review_ref.startsWith(`.agents/orchestration/runtime/${ledger.workflow_id}-evidence/`) ||
         cp.review_ref.includes('\\') || cp.review_ref.split('/').some(p=>p==='..'||p==='.')) throw Error('report_integrity');
     const reportFile=path.resolve(root,cp.review_ref);
-    if(!retained) regularSafe(fs.realpathSync(root),reportFile);
-    const raw=retained ? Buffer.from(retained.get(cp.review_ref)??'') : fs.readFileSync(reportFile);
+    regularSafe(fs.realpathSync(root),reportFile);
+    const raw=fs.readFileSync(reportFile);
     if(sha(raw)!==cp.review_sha256) throw Error('report_integrity');
     let report;
     try { report=JSON.parse(raw); }
@@ -307,8 +306,8 @@ function originalObligation(root, ledger, runtime, concern, retained = null, raw
     const readProof=p=>{
       if(!p?.ref?.startsWith(`.agents/orchestration/runtime/${ledger.workflow_id}-evidence/`)) throw Error('unsafe_lifecycle_proof');
       const file=path.resolve(root,p.ref);
-      if(!retained) regularSafe(fs.realpathSync(root),file);
-      const bytes=retained ? Buffer.from(retained.get(p.ref)??'') : fs.readFileSync(file);
+      regularSafe(fs.realpathSync(root),file);
+      const bytes=fs.readFileSync(file);
       const pointer={ref:p.ref,sha256:sha(bytes)};
       if(p.sha256 && p.sha256!==pointer.sha256) throw Error('lifecycle_integrity_unproven');
       refs.push(pointer);
@@ -341,13 +340,12 @@ function originalObligation(root, ledger, runtime, concern, retained = null, raw
         !['approved','granted'].includes(runtime.approval?.status))
       throw Error('independent_authority_or_approval_unproven');
     const approvalFile=path.resolve(root,approval);
-    if(!retained) regularSafe(fs.realpathSync(root),approvalFile);
-    const approvalRaw=retained ? Buffer.from(retained.get(approval)??'') : fs.readFileSync(approvalFile);
+    regularSafe(fs.realpathSync(root),approvalFile);
+    const approvalRaw=fs.readFileSync(approvalFile);
     if(!approvalRaw.length) throw Error('empty_approval');
     refs.push({ref:approval,sha256:sha(approvalRaw)});
     if(!concern.source_refs?.length || !concern.fingerprint ||
-        (ledger.scan?.issues||[]).length ||
-        (retained ? (rawVerdict?.problems||[]).some(p=>/transcript|advisor_source|unscanned|dispatch_unmapped/.test(p)) : transcriptDriftIssues(ledger).length))
+        (ledger.scan?.issues||[]).length || transcriptDriftIssues(ledger).length)
       throw Error('original_advice_integrity_unproven');
     return {eligible:true,obligation_type:type,independent_evidence_refs:refs,
       original_obligation:finding,lifecycle:{agent_id:reviewer.agent_id,
@@ -397,7 +395,7 @@ export function completionAssessment(root, workflowId, {decision_pointer=null,re
     if(ledger && !ledger.checkpoint?.reconciliation &&
         /^(post_review_reconciliation_receipt_missing_or_invalid|collection_receipt_unverified|reviewer_receipt_binding_mismatch|reviewer_completion_not_acknowledged:pending)$/.test(reason)) {
       const candidates=ledger.concerns.map(c=>({concern:c,
-        eligibility:originalObligation(root,ledger,runtime,c,null,null,reason)})).filter(c=>c.eligibility.eligible);
+        eligibility:originalObligation(root,ledger,runtime,c,reason)})).filter(c=>c.eligibility.eligible);
       if(candidates.length===1) ({concern,eligibility}=candidates[0]);
     }
     add(reason,'gap',{reason,boundary,concern,diagnostics:diagnosticsFor(reason),
@@ -567,57 +565,4 @@ export function approvedCompletionItems(root,runtime,items,pointer) {
     accepted.push(entry);
   }
   return accepted;
-}
-
-/** Replay original values, never today's Git or mutable canonical ledger.
- * Eligibility is rederived from the retained accepted report and approval bytes. */
-export function validateRetainedAssessment(root, value) {
-  const {assessment:a,source,ledger,evidence_closure:closure}=value;
-  if(a?.contract!=='advisor-completion-assessment/v1' || source?.workflow_id!==a.workflow_id ||
-      ledger?.workflow_id!==a.workflow_id || !Array.isArray(a.items)) throw Error('invalid_retained_assessment');
-  const enrollment=source.execution?.advisor_reconciliation?.completion_policy??null;
-  const boundary={review_cycle:source.execution?.review_cycle??null,
-    review_ref:ledger.checkpoint?.review_ref??null,review_sha256:ledger.checkpoint?.review_sha256??null,
-    invocation_key:ledger.pending_review?.invocation_key??null};
-  if(canonical(a.boundary)!==canonical(boundary) || canonical(a.profile_pin)!==canonical(enrollment))
-    throw Error('retained_boundary_mismatch');
-  const retained=new Map();
-  for(const item of closure) {
-    if(sha(item.text)!==item.original.sha256 || retained.has(item.original.ref)) throw Error('retained_original_mismatch');
-    retained.set(item.original.ref,item.text);
-  }
-  const retainedMode=source.execution?.advisor_reconciliation?.mode;
-  if(retainedMode!==undefined && retainedMode!==null && retainedMode!=='checkpoint')
-    throw Error('retained_advisor_mode_retired_checkpoint_only');
-  if(retainedMode==='checkpoint') {
-    if(!Array.isArray(a.observations?.transcript_drift)) throw Error('retained_observations_missing');
-    const replay=checkpointVerdict(root,ledger,source,{retained:{
-      transcript_drift:a.observations.transcript_drift,workspace:a.observations.workspace,
-      readEvidence:ref=>{if(!retained.has(ref)) throw Error('retained_source_unavailable');return Buffer.from(retained.get(ref));}
-    }});
-    if(canonical(replay)!==canonical(a.raw_verdict)) throw Error('retained_raw_verdict_mismatch');
-  }
-  const expectedIds=new Set([...(a.raw_verdict.problems||[]),...(a.raw_verdict.outstanding||[])]);
-  const seen=new Set();
-  for(const item of a.items) {
-    if(seen.has(item.key)) throw Error('duplicate_retained_item');
-    seen.add(item.key);
-    const evidence_digest=sha(canonical({workflow_id:a.workflow_id,enrollment,boundary,id:item.id,kind:item.kind,evidence:item.evidence}));
-    const key=sha(canonical({namespace:a.workflow_id,enrollment,boundary,id:item.id,evidence_digest}));
-    if(key!==item.key || evidence_digest!==item.evidence_digest) throw Error('retained_item_digest_mismatch');
-    if(item.kind==='concern' || item.eligible) {
-      if(item.kind==='gap' && (ledger.checkpoint?.reconciliation ||
-          !/^(post_review_reconciliation_receipt_missing_or_invalid|collection_receipt_unverified|reviewer_receipt_binding_mismatch|reviewer_completion_not_acknowledged:pending)$/.test(item.id)))
-        throw Error('retained_gap_not_deferrable');
-      const concern=ledger.concerns.find(c=>c.id===(item.evidence.concern?.id??item.id));
-      if(!concern || canonical(item.evidence.concern)!==canonical(concern)) throw Error('retained_concern_mismatch');
-      const eligible=originalObligation(root,ledger,source,concern,retained,a.raw_verdict,item.kind==='gap'?item.id:null);
-      for(const field of Object.keys(eligible)) if(canonical(item[field])!==canonical(eligible[field])) throw Error('retained_eligibility_mismatch');
-    } else if(item.eligible) throw Error('unproven_gap_eligibility');
-    expectedIds.delete(item.id);
-  }
-  if(expectedIds.size) throw Error('retained_items_incomplete');
-  if(a.raw_verdict.status==='pass' && ((a.raw_verdict.problems||[]).length || (a.raw_verdict.outstanding||[]).length))
-    throw Error('synthetic_raw_pass');
-  return {status:'verified'};
 }

@@ -1,4 +1,4 @@
-"""CR-010 legacy-owner evidence and tester-stage reconcile vectors.
+"""CR-010 owner-only evidence and tester-stage reconcile vectors.
 
 Every fixture is an isolated temporary git root; only the new methods are run.
 """
@@ -57,11 +57,10 @@ class _Fixture(unittest.TestCase):
 
 
 class LegacyOwnerHistoricalTests(_Fixture):
-    """CR-010: legacy owner evidence is accepted only for historical audit, not live paths."""
+    """CR-010: evidence identified only by a native owner never satisfies the live lifecycle."""
 
     workflow = "wf-legacy"
     owner = "a" * 64
-    other_owner = "b" * 64
     session = "c" * 64
 
     def lifecycle_fixture(self):
@@ -102,36 +101,13 @@ class LegacyOwnerHistoricalTests(_Fixture):
         target.write_bytes(raw)
         return {"ref": ref, "sha256": digest_bytes(raw)}
 
-    def test_cr010_legacy_owner_lifecycle_historical_audit_only(self):
+    def test_cr010_owner_only_evidence_never_satisfies_live_admission(self):
         root, active, claim, boundary = self.lifecycle_fixture()
-        chain = lifecycle.inspect_lifecycle(root, self.workflow, active, boundary, claim,
-                                            historical=True)
-        self.assertEqual(chain["status"], "completed", chain)
-        self.assertEqual(chain["terminal"]["ref"],
-                         lifecycle.lifecycle_ref(self.workflow, active, "terminal"))
-        # A live inspection refuses owner-only evidence with no attempt record.
         with self.assertRaisesRegex(CheckError, "Native invocation requires the original workflow and attempt"):
-            lifecycle.inspect_lifecycle(root, self.workflow, active, boundary, claim,
-                                       historical=False)
-        with self.assertRaisesRegex(CheckError, "Native invocation requires the original workflow and attempt"):
-            lifecycle.verify_retained(root, self.workflow, active, boundary, claim, chain,
-                                      historical=False)
-        lifecycle.verify_retained(root, self.workflow, active, boundary, claim, chain,
-                                  historical=True)
-
-    def test_cr010_mismatched_owner_rejected(self):
-        root, active, claim, boundary = self.lifecycle_fixture()
-        target = root / lifecycle.lifecycle_ref(self.workflow, active, "admitted")
-        admission = json.loads(target.read_text(encoding="utf-8"))
-        admission["owner"] = self.other_owner
-        target.write_bytes(canonical_bytes(admission))
+            lifecycle.inspect_lifecycle(root, self.workflow, active, boundary, claim)
         with self.assertRaisesRegex(CheckError, "Native admission differs from exact claim or attempt"):
-            lifecycle.inspect_lifecycle(root, self.workflow, active, boundary, claim,
-                                        historical=True)
-        bad = {**boundary, "native_owner": "not-a-digest"}
-        with self.assertRaisesRegex(CheckError, "Invalid historical native owner"):
-            lifecycle.inspect_lifecycle(root, self.workflow, active, bad, claim,
-                                        historical=True)
+            lifecycle.inspect_lifecycle(root, self.workflow, active,
+                                        {**boundary, "attempt_id": "attempt-1"}, claim)
 
 
 class TesterStageReconcileGateTests(unittest.TestCase):

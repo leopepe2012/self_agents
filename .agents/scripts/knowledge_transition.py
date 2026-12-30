@@ -6,12 +6,13 @@ orchestrator's responsibility; a declared decision is not authenticated approval
 """
 import copy
 from datetime import datetime, timezone
+import re
 
-from check_knowledge_targets import CheckError, digest_bytes, evidence_bytes, ignored_runtime_ref, strict_json
+from check_knowledge_targets import (CheckError, canonical_digest, digest_bytes, evidence_bytes, ignored_runtime_ref,
+                                     strict_json, DOC_OBLIGATIONS, INDEX, INDEX_OBLIGATIONS, RECONCILE_CONTRACT)
 from knowledge_bootstrap import canonical_bytes, _temporary, _sync_dir
-from knowledge_candidate_validation import candidate_errors
-from knowledge_core import (context, closed, pointer, logical_slot, ROLES, PASS, complete, same_reconciliation,
-                            require_progress, quarantine_scope, QUARANTINED, current_delivery, ceiling_warnings)
+from knowledge_core import (context, closed, matches, pointer, logical_slot, ROLES, REVIEW, PASS, complete,
+                            same_reconciliation, require_progress, current_delivery, ceiling_warnings)
 from workflow_definition import (requires_default, TERMINAL, default_live_enabled, reject_retired_knowledge,
                                  state_model_name, state_model_states, state_model_edges)
 from runtime_state_publication import (state_lock, replace_locked, read_expected_state,
@@ -35,7 +36,7 @@ def model(root, name):
     return states, edges
 
 
-def validate(root, value, source_path, *, knowledge=True, quarantined=()):
+def validate(root, value, source_path, *, knowledge=True):
     # Reuse the actual structural validator, not the test-only smoke harness.
     import validate_runtime_state as validator
     validator.configure_root(root)
@@ -46,16 +47,12 @@ def validate(root, value, source_path, *, knowledge=True, quarantined=()):
         reject("Workflow schema/model unavailable")
     validator.validate_value(value, schema, schema_path, "$")
     if knowledge:
-        with quarantine_scope(quarantined):
-            validator.validate_semantics(value, name, states, source_path, persisted=True, candidate_v6=True)
+        validator.validate_semantics(value, name, states, source_path, persisted=True, candidate_v6=True)
     else:
-        # Schema, identity and definition policy only; the caller verifies its own knowledge evidence.
+        # Schema, model, identity and definition policy only; no knowledge evidence is read.
         validator._validate_semantics(value, name, states, source_path, persisted=True, model_only=True)
-    # A quarantined payload is never verified: a candidate check that stops at it is not a failure.
-    stopped = {f"$.execution.project_knowledge: {QUARANTINED}: {ref}" for ref in quarantined}
-    errors = [item for item in validator.errors if not any(item.endswith(end) for end in stopped)]
-    if errors:
-        reject("; ".join(errors))
+    if validator.errors:
+        reject("; ".join(validator.errors))
 
 
 def current_return(root, state, event, *, accepted_review=False):
@@ -70,82 +67,31 @@ def current_return(root, state, event, *, accepted_review=False):
     if (boundary["slot_id"] != logical_slot(state, k["intent"]["sha256"], **slot_arguments(boundary))
             or boundary["state"] != state["current_state"]
             or boundary["intent_digest"] != k["intent"]["sha256"]
-            or resolution["outcome"] in ("not_started","not_delivered") or resolution.get("return_disposition")=="rejected"
+            or resolution["outcome"] in ("not_started","not_delivered")
             or not current_delivery(root, state, records)):
         reject("Latest resolution does not belong to current stage slot")
-    from knowledge_result_lineage import committed_pointer, committed_payload
-    payload, issues = committed_payload(root,workflow,boundary,resolution)
-    report = pointer(root, workflow, committed_pointer(root,workflow,boundary,resolution,"acceptance"))
-    matches_event = payload.get("proposed_event") == event or (
-        accepted_review and state["current_state"] == "CODE_REVIEW" and event == "findings_found"
-        and payload.get("proposed_event") == "review_accepted" and resolution["outcome"] == "accepted")
-    if (issues or not matches_event or payload.get("dispatch_id") != boundary["dispatch_id"]
-            or report["schema"]["outcome"] != "valid" or report["dispatch_boundary"]["outcome"] != "verified"
-            or report["transition"]["in_allowed_events"] is not True):
+    if resolution["event"] != event and not (
+            accepted_review and state["current_state"] == "CODE_REVIEW" and event == "findings_found"
+            and resolution["event"] == "review_accepted" and resolution["outcome"] == "accepted"):
         reject("Ordinary accepted return differs from proposed event")
-    return boundary, resolution, payload
+    return boundary, resolution
 
 
-def delivered_report(root, state, payload):
+def delivered_report(root, state, event, *, result=None):
+    """Sealed report of the current tester stage. `result` is the return being accepted; a stage exit has none,
+    because the receipt already pins the report."""
     phase = state["current_state"]
-    result = payload["result"]["pre_test_report" if phase == "PRE_IMPLEMENT_TESTING" else "test_report"]
     block = state["execution"].get("dispatch_return") or {}
     clock = state["execution"].get("stage_clock") or {}
     ref = block.get("delivered_report")
     if (block.get("last_verdict") != "delivered" or not clock.get("returned_at") or clock.get("state") != phase
-            or block.get("cycle_token") != result["cycle_token"] or not ref or ref.get("ref") != result["report_ref"]):
+            or not ref or (result is not None and (block.get("cycle_token") != result["cycle_token"]
+                                                   or ref.get("ref") != result["report_ref"]))):
         reject("Current tester stage has not closed with matching report evidence")
     raw = pointer(root, state["workflow_id"], ref, json=False)
     from knowledge_stage_evidence import validate_tester_delivery
-    validate_tester_delivery(root,state,raw,result=result,event=payload["proposed_event"])
+    validate_tester_delivery(root,state,raw,result=result,event=event)
     return ref
-
-
-def final_test(root, state):
-    k, _, workflow = context(root, state)
-    records = closed(root, workflow, k)
-    mutations = [(b, e) for b,e in records if b["state"] != "CODE_REVIEW"]
-    if not mutations or mutations[-1][0]["state"] != "TESTING":
-        reject("Completion requires current successful final test before reviewer")
-    test = mutations[-1][1]
-    from knowledge_result_lineage import committed_payload
-    payload, issues = committed_payload(root,workflow,mutations[-1][0],test)
-    if test["outcome"] != "accepted" or issues or payload.get("proposed_event") != "tests_passed":
-        reject("Completion requires actual final test pass")
-    raw_event = payload["proposed_event"]
-    report = state["execution"].get("dispatch_return", {}).get("delivered_report")
-    if not report or report["ref"] != state["artifacts"].get("test_report"):
-        reject("Completion requires the current delivered final report")
-    test_receipt = pointer(root, workflow, test["receipt"])
-    if test_receipt.get("tester_delivery") != report:
-        reject("Final report is not the one pinned in accepted testing resolution")
-    data = pointer(root, workflow, report)
-    projected = payload["result"]["test_report"]
-    expected_last = "passed" if raw_event == "tests_passed" else "blocked" if raw_event == "testing_blocked" else "failed"
-    if (data.get("status") != projected["status"] or data.get("status") != "passed"
-            or data.get("cycle_token") != projected["cycle_token"]
-            or report["ref"] != projected["report_ref"] or state["testing"].get("last_result") != expected_last):
-        reject("Final tester evidence does not support completion")
-    # verify_final_report below checks the individual executed cases.
-    # Reject explicit failure contradictions first.
-    conclusion = data.get("conclusion") or {}
-    if conclusion.get("result") != "passed" or conclusion.get("blocking_failures") or data.get("failures"):
-        reject("Final test conclusion does not support completion")
-    from knowledge_stage_evidence import artifact_pointer, verify_final_report
-    plan_ref = artifact_pointer(root,state,"test_execution_plan")
-    if test_receipt.get("tester_plan") != plan_ref:
-        reject("Final execution plan differs from accepted testing resolution")
-    verify_final_report(root,state,pointer(root,workflow,plan_ref),data,require_success=True)
-    from knowledge_stage_evidence import dependent_evidence,validate_tester_delivery
-    if "delivery_dependencies" in state["execution"]["dispatch_return"]:
-        # Validation view only: the workflow is still in CODE_REVIEW.
-        test_state={**state,"current_state":"TESTING"}
-        dependencies=validate_tester_delivery(root,test_state,pointer(root,workflow,report,json=False),
-                                              result=projected,event=raw_event)
-    else:
-        dependencies=dependent_evidence(root,state,payload,phase="TESTING")
-    if test_receipt.get("stage_dependencies")!=dependencies:
-        reject("Final test dependencies differ from accepted resolution")
 
 
 def verify_advisor_after_review(root,state,*,allow_outstanding):
@@ -193,6 +139,164 @@ def advisor_routing(root,state,decision):
     return report
 
 
+def reject_decision(message):
+    raise CheckError("core_transition_history_invalid",message)
+
+
+def validate_decision(d, workflow, entry, *, strict):
+    """Pure decision identity/field checks shared by the draft builder and the publisher."""
+    if (not isinstance(d,dict) or d.get("contract")!="orchestrator-transition-decision/v1"
+            or d.get("workflow_id")!=workflow
+            or any(d.get(key)!=entry.get(key) for key in ("from_state","event","to_state","guard"))
+            or not isinstance(d.get("rationale"),str) or not d["rationale"].strip()
+            or not isinstance(d.get("evidence"),list) or not d["evidence"]):
+        reject_decision("Ordinary decision differs from transition or lacks actual guard evidence")
+    if entry["event"]=="cancelled" or entry["to_state"]=="CANCELLED" or "cancel_confirmation" in d:
+        reject_decision("Only the host cancel action can cancel")
+    if "operational_blocker" in d:
+        if (entry["from_state"] not in ("PREPARE_CODEBASE","PRE_IMPLEMENT_TESTING","IMPLEMENTATION","TESTING")
+                or entry["to_state"]!="BLOCKED"
+                or not d["operational_blocker"] or d["operational_blocker"] not in d["evidence"]
+                or any(d.get(key) is not None for key in ("admission_refusal","recovery_resolution","advisor_check","advisor_concern_ids","cancel_confirmation"))):
+            reject_decision("Operational blocker requires original resumable BLOCKED route and exclusive diagnostic evidence")
+    if "advisor_decision" in d:
+        if (entry["from_state"] != "CODE_REVIEW" or entry["event"] != "review_accepted"
+                or entry["to_state"] != "COMPLETED" or not d["advisor_decision"]
+                or d["advisor_decision"] not in d["evidence"]
+                or any(d.get(k) is not None for k in ("cancel_confirmation", "operational_blocker",
+                    "admission_refusal", "recovery_resolution", "advisor_check", "advisor_concern_ids"))):
+            reject_decision("Advisor completion decision is exclusive to review_accepted completion")
+    if "failure_scope" in d:
+        scope=d["failure_scope"]
+        if (entry["from_state"],entry["event"],entry["to_state"])!=("TESTING","production_failure","IMPLEMENTATION"):
+            reject_decision("Failure scope applies only to a production failure returning to IMPLEMENTATION")
+        if (not isinstance(scope,dict) or set(scope)!={"resolution","intent","projection_digest","unit_ids"}
+                or any(scope[key] not in d["evidence"] for key in ("resolution","intent"))
+                or not isinstance(scope["projection_digest"],str)
+                or not re.fullmatch(r"[0-9a-f]{64}",scope["projection_digest"])
+                or not isinstance(scope["unit_ids"],list) or not scope["unit_ids"]
+                or any(not isinstance(uid,str) for uid in scope["unit_ids"])
+                or scope["unit_ids"]!=sorted(set(scope["unit_ids"]))):
+            reject_decision("Failure scope requires cited resolution and intent, the projection digest and sorted distinct unit IDs")
+    if "completion" in d:
+        reject_decision("completion belongs to the transition request, not the ordinary decision")
+    if entry["to_state"]!="PLAN_REVIEW":
+        if "plan_check" in d:
+            reject_decision("decision.plan_check is permitted only on entry to PLAN_REVIEW")
+    elif strict and (not d.get("plan_check") or d["plan_check"] not in d["evidence"]):
+        reject_decision("Entering PLAN_REVIEW requires the mandatory preapproval plan check")
+
+
+BLOCKED_EVENTS={"PREPARE_CODEBASE":"preparation_blocked",
+                "PRE_IMPLEMENT_TESTING":"pre_testing_blocked",
+                "IMPLEMENTATION":"blocked","REMEDIATION":"blocked",
+                "TESTING":"testing_blocked","CODE_REVIEW":"blocked"}
+
+
+def verify_blocked_route(source,event,target,blocker):
+    """Non-delivery evidence (admission refusal, operational blocker)
+    may take only the source stage's own BLOCKED edge, with a recorded blocker that
+    resumes exactly that stage."""
+    if (target!="BLOCKED" or event!=BLOCKED_EVENTS.get(source) or not isinstance(blocker,dict)
+            or blocker.get("resume_target")!=source or not isinstance(blocker.get("reason"),str)
+            or not blocker["reason"].strip()):
+        raise CheckError("core_return_rejection_invalid",
+                         "Rejected return requires exact original BLOCKED route and recorded blocker")
+
+
+def verify_operational_blocker(root,workflow,decision,history,intent,resolutions,source_sha,blocker):
+    """Bind a recorded operational observation to the exact settled frontier.
+
+    This is cooperating orchestrator evidence, not independent attestation of
+    an external failure or permission to charge/exempt an execution attempt.
+    """
+    verify_blocked_route(decision["from_state"],decision["event"],decision["to_state"],blocker)
+    value=pointer(root,workflow,decision["operational_blocker"])
+    expected={"contract":"knowledge-core-operational-blocker/v1","workflow_id":workflow,
+              "from_state":decision["from_state"],"classification":"environment_or_tooling",
+              "reason":blocker["reason"],"state_sha256":source_sha,
+              "history_digest":canonical_digest(history),"intent":intent,
+              "boundary_history_digest":canonical_digest(resolutions)}
+    if (not isinstance(source_sha,str) or not re.fullmatch(r"[0-9a-f]{64}",source_sha)
+            or not isinstance(value,dict) or set(value)!=set(expected)|{"diagnostic"}
+            or any(value.get(key)!=item for key,item in expected.items())
+            or value.get("diagnostic")==decision["operational_blocker"]
+            or value.get("diagnostic") not in decision["evidence"]
+            or not pointer(root,workflow,value["diagnostic"],json=False).strip()):
+        reject_decision("Operational blocker differs from exact idle frontier or lacks diagnostic")
+    return value
+
+
+MISSING_KNOWLEDGE_EDGE=("CODE_REVIEW","findings_found","REMEDIATION")
+
+
+def verify_missing_knowledge(root,workflow,decision,value):
+    """Sorted documents that an accepted review left missing, proved by its pinned `complete` receipt.
+
+    `value` holds the `completion`, `resolution`, `intent` and `plan_check` pointers of the edge. This is
+    the only edge that applies an accepted review as findings; the reviewer's own return stays unchanged.
+    Paths come from the approved declaration, never from the wording of a finding.
+    """
+    completion,ref=value["completion"],value.get("resolution")
+    if ((decision["from_state"],decision["event"],decision["to_state"])!=MISSING_KNOWLEDGE_EDGE
+            or any(key in decision for key in ("advisor_check","advisor_concern_ids","advisor_decision","recovery_resolution"))
+            or completion not in decision["evidence"] or ref not in decision["evidence"]):
+        reject_decision("Missing knowledge reopens only CODE_REVIEW to REMEDIATION, citing its receipt and the final review resolution")
+    def read(item):
+        return pointer(root,workflow,item)
+    receipt,resolution,intent,plan=read(completion),read(ref),read(value["intent"]),read(value["plan_check"])
+    boundary=read(resolution["boundary"])
+    if (boundary.get("contract")!=REVIEW or resolution.get("outcome")!="accepted"
+            or boundary.get("intent_digest")!=value["intent"]["sha256"]
+            or plan.get("plan_digest")!=intent["plan_digest"]
+            or plan.get("scope_check")!={"ref":intent["scope_check_ref"],"sha256":intent["scope_check_digest"]}):
+        reject_decision("Missing knowledge requires the accepted review of the bound intent and plan")
+    readiness=read(boundary["readiness"])
+    expected={"reconcile_contract":RECONCILE_CONTRACT,"runtime_gate":"knowledge-runtime-gate/v1",
+              "phase":"complete","workflow_id":workflow,"intent_digest":value["intent"]["sha256"],
+              "enabled":True,"outcome":"failed","transition_authorized":False,
+              "review_boundary":resolution["boundary"],"review_cycle":resolution["completed_review_cycle"],
+              "review_report_sha256":resolution["review_report"]["sha256"],
+              "latest_result_sha256":boundary["latest_result_sha256"],
+              **{key:readiness.get(key) for key in ("snapshot_digest","changed_paths","registry_digest","actual_registry")}}
+    findings=receipt.get("findings")
+    if (any(receipt.get(key)!=item for key,item in expected.items())
+            or not isinstance(findings,list) or not findings):
+        reject_decision("Missing-knowledge receipt differs from the final reconciliation of the accepted review")
+    targets,changes=intent["declaration"]["targets"],intent["declaration"]["changes"]
+    paths=set()
+    for item in findings:
+        code,cap=item.get("code"),item.get("capability")
+        owed=(INDEX if code in INDEX_OBLIGATIONS and cap in changes
+              else targets[cap]["doc"] if code in DOC_OBLIGATIONS and cap in targets else None)
+        if owed is None or item.get("path")!=owed or not item.get("detail"):
+            reject_decision("Missing-knowledge finding differs from the approved declaration")
+        paths.add(owed)
+    return sorted(paths)
+
+
+def verify_failure_scope(state,decision,plan):
+    """Direct repair scope of the current production failure (contract effective-work).
+
+    The declared units must be completed units of the aggregate that entered the failed test, under
+    the same intent and projection. The host proves identity and membership; which units the failure
+    affects stays the orchestrator's recorded judgment.
+    """
+    from knowledge_execution_units import implementation_exit
+    scope=decision["failure_scope"]
+    k=state["execution"]["project_knowledge"]
+    digest=plan["execution_unit_projection"]["units_digest"]
+    entry=implementation_exit(state["history"])
+    if entry is None:
+        reject_decision("Failure scope requires explicit units and their implementation exit")
+    aggregate=entry["execution_unit_aggregate"]
+    if (scope["resolution"]!=k["boundary_history"][-1] or scope["intent"]!=k["intent"]
+            or entry["intent"]!=k["intent"] or scope["projection_digest"]!=digest
+            or aggregate["projection_digest"]!=digest
+            or not set(scope["unit_ids"])<=set(aggregate["unit_receipts"])):
+        reject_decision("Failure scope differs from the failed test, its intent or the completed implementation aggregate")
+
+
 def transition_edge(root,state,event,target):
     """Select exactly one edge from the authoritative model, never caller guard text."""
     states,edges=model(root,state["workflow_name"])
@@ -217,9 +321,7 @@ def build_decision(root,state,event,target,fields):
     decision={**copy.deepcopy(fields),"contract":"orchestrator-transition-decision/v1",
               "workflow_id":state["workflow_id"],"from_state":state["current_state"],
               "event":event,"to_state":target,"guard":guard}
-    from knowledge_transition_history import validate_decision
-    validate_decision(decision,state["workflow_id"],decision,
-                      strict=default_live_enabled(),new_write=True)
+    validate_decision(decision,state["workflow_id"],decision,strict=default_live_enabled())
     for ref in decision["evidence"]:
         pointer(root,state["workflow_id"],ref,json=False)
     if "explicit_user" in guard:
@@ -251,7 +353,6 @@ def settled_frontier(root,state):
     if any(k.get(key) for key in ("outstanding_boundary","expected_review","dispatch_claim")):
         reject("Idle stop requires settled core work")
     worktree.require_parent_idle(root,workflow)
-    closed(root,workflow,k)
     return digest_bytes(evidence_bytes(root,f".agents/orchestration/runtime/{workflow}.json"))
 
 
@@ -302,14 +403,16 @@ def proposal(root, state, request, *, audit=None):
     decision = pointer(root, workflow, request["decision"])
     # A decision is the actual orchestrator's recorded ordinary evaluation,
     # never a result-checker pass or a generic guard_satisfied boolean.
-    from knowledge_transition_history import validate_decision
     validate_decision(decision,workflow,
                       {"from_state":source,"event":event,"to_state":target,"guard":guard},
-                      strict=default_live_enabled(),new_write=True)
+                      strict=default_live_enabled())
     if "advisor_decision" in decision and (state["execution"].get("advisor_reconciliation") or {}).get("completion_profile")!="advisor-completion/v1":
         reject("Advisor completion decision cannot grant new legacy authority")
     for ref in decision["evidence"]:
         pointer(root, workflow, ref, json=False)
+    # Kept on the new entry: what later work needs and no boundary, resolution or publication already holds.
+    facts = ({key: k[key] for key in ("intent", "plan_check") if k.get(key)}
+             if source in CORE or event in ("approved", "plan_revision_ready") else {})
     if default_live_enabled() and target=="PLAN_REVIEW":
         # The user must see the exact reviewed declaration/scope, not a
         # prospective check produced after their approval.
@@ -323,7 +426,6 @@ def proposal(root, state, request, *, audit=None):
         if (receipt!=actual or receipt.get("findings")!=[] or receipt.get("outcome") not in PASS
                 or receipt.get("plan_ref")!=state["artifacts"].get("implementation_plan")):
             reject("Preapproval plan check differs from current reviewed plan")
-        audit["review_plan_check"]=reviewed
     if default_live_enabled() and source=="PLAN_REVIEW" and event=="approved":
         last=state.get("history",[])[-1:]
         if not last or last[0].get("to_state")!="PLAN_REVIEW":
@@ -368,9 +470,8 @@ def proposal(root, state, request, *, audit=None):
             # Explicit units: only main's declared direct scope may reopen work (contract effective-work).
             if "failure_scope" not in decision:
                 reject("Declare failure_scope: name the units the verified failure directly affects, or clarify first")
-            from knowledge_transition_history import verify_failure_scope
-            verify_failure_scope(root,state,len(state["history"]),decision,
-                                 (k.get("boundary_history") or [None])[-1],k["intent"],checked)
+            verify_failure_scope(state,decision,checked)
+            facts["failed_units"]=decision["failure_scope"]["unit_ids"]
         elif "failure_scope" in decision:
             reject("Failure scope requires explicit execution units; a default target already names its one work")
     if source=="PLAN_REVIEW" and event=="approved":
@@ -390,8 +491,8 @@ def proposal(root, state, request, *, audit=None):
         reject("Pending direct revision cannot authorize another core entry")
     if source == "REMEDIATION_APPROVAL" and event == "approved":
         if target=="TESTING":
-            from knowledge_transition_history import missing_knowledge_repair
-            if missing_knowledge_repair(root,state,closed(root,workflow,k)) is not None:
+            from knowledge_execution_units import missing_knowledge_repair
+            if missing_knowledge_repair(state) is not None:
                 reject("Test-only remediation cannot replace an open missing-knowledge repair")
         approval=state["approval"]
         if approval.get("remediation_status") not in ("approved", "granted"):
@@ -402,85 +503,68 @@ def proposal(root, state, request, *, audit=None):
             reject("Remediation approval must use the exact presented plan check")
     # CANCELLED is refused by request validation: only the host `cancel` action reaches it.
     if decision.get("operational_blocker") is not None:
-        from knowledge_transition_history import verify_operational_blocker
-        source_sha=settled_frontier(root,state)
         verify_operational_blocker(root,workflow,decision,state["history"],k.get("intent"),
-                                   k.get("boundary_history",[]),source_sha,state["execution"].get("blocker"))
-        audit["operational_blocker"]=decision["operational_blocker"]
-        audit["source_state_sha256"]=source_sha
-        audit["operational_resolution_count"]=len(k.get("boundary_history",[]))
+                                   k.get("boundary_history",[]),settled_frontier(root,state),
+                                   state["execution"].get("blocker"))
     elif source in CORE and decision.get("admission_refusal") is not None:
-        from knowledge_artifact_history import verify_blocked_route
         from knowledge_recovery import verify_admission_refusal
         if decision.get("recovery_resolution") is not None or decision["admission_refusal"] not in decision["evidence"]:
             reject("Admission refusal cannot mix with recovery resolution and must be decision evidence")
         verify_blocked_route(source,event,target,state["execution"].get("blocker"))
-        audit["admission_refusal"] = decision["admission_refusal"]
-        refusal = verify_admission_refusal(root,state,decision["admission_refusal"],decision,
-                                          decision_pointer=request["decision"])
-        audit["source_state_sha256"] = refusal["state_sha256"]
+        verify_admission_refusal(root,state,decision["admission_refusal"],decision,
+                                 decision_pointer=request["decision"])
     elif source in CORE:
         if missing_knowledge:
-            from knowledge_transition_history import verify_missing_knowledge
-            verify_missing_knowledge(root,workflow,decision,{"completion":request["completion"],
-                "resolution":(k.get("boundary_history") or [None])[-1],
-                "intent":k["intent"],"plan_check":k["plan_check"]},historical=False)
+            facts["missing_knowledge"]=verify_missing_knowledge(root,workflow,decision,{
+                "completion":request["completion"],"resolution":(k.get("boundary_history") or [None])[-1],
+                "intent":k["intent"],"plan_check":k["plan_check"]})
         advisor_route=source=="CODE_REVIEW" and event=="findings_found" and "advisor_check" in decision
         if advisor_route:
-            audit["advisor"]=advisor_routing(root,state,decision)
+            advisor_routing(root,state,decision)
         recovery_ref=decision.get("recovery_resolution")
         if recovery_ref is not None:
             # A recovered attempt is not an ordinary agent return. Only the
             # existing stage-specific BLOCKED edge may consume this evidence.
             if target!="BLOCKED" or recovery_ref not in decision["evidence"] or not k.get("boundary_history") or recovery_ref!=k["boundary_history"][-1]:
                 reject("Recovery decision requires latest resolved attempt and original BLOCKED edge")
-            records=closed(root,workflow,k)
-            b,resolution=records[-1]
-            from knowledge_artifact_history import rejected_return,verify_blocked_route
-            rejected=rejected_return(resolution)
-            if rejected:
-                verify_blocked_route(source,event,target,state["execution"].get("blocker"))
+            b,resolution=closed(root,workflow,k)[-1]
             from knowledge_execution_units import slot_arguments
-            if ((not rejected and resolution["outcome"] not in ("not_started","not_delivered")) or b["state"]!=source
+            if (resolution["outcome"] not in ("not_started","not_delivered") or b["state"]!=source
                     or b["intent_digest"]!=k["intent"]["sha256"] or b["slot_id"]!=logical_slot(state,k["intent"]["sha256"],**slot_arguments(b))
                     or state["execution"].get("blocker",{}).get("resume_target")!=source):
                 reject("Recovery BLOCKED decision differs from original logical slot or blocker")
-            payload=None
         else:
-            _, resolution, payload = current_return(root, state, event,
-                                                    accepted_review=advisor_route or missing_knowledge)
-        audit["resolution"]=k["boundary_history"][-1]
+            _, resolution = current_return(root, state, event, accepted_review=advisor_route or missing_knowledge)
+        facts["resolution"]=k["boundary_history"][-1]
         if source=="IMPLEMENTATION" and target=="TESTING":
             proof=implementation_exit_aggregate(root,state)
             if proof is not None:
-                audit["execution_unit_aggregate"]=proof
+                facts["execution_unit_aggregate"]=proof
         if source=="PREPARE_CODEBASE" and event=="codebase_prepared":
             from knowledge_stage_evidence import verify_preparation
-            dependencies=verify_preparation(root,state,payload)
+            dependencies=verify_preparation(root,state)
             receipt=pointer(root,workflow,resolution["receipt"])
             if receipt.get("stage_dependencies")!=dependencies:
                 reject("Preparation dependencies changed since resolution")
         advisor_profile=(state["execution"].get("advisor_reconciliation") or {}).get("completion_profile")
         if source=="CODE_REVIEW" and event in ("review_accepted","findings_found") and not advisor_route:
             if not (advisor_profile=="advisor-completion/v1" and event=="review_accepted" and target=="COMPLETED"):
-                audit["advisor"]=verify_advisor_after_review(root,state,allow_outstanding=event=="findings_found")
+                verify_advisor_after_review(root,state,allow_outstanding=event=="findings_found")
         if source=="CODE_REVIEW" and event=="blocked" and "completed_review_cycle" in resolution:
-            audit["advisor"]=verify_advisor_after_review(root,state,allow_outstanding=True)
-        if payload is not None and source in ("PRE_IMPLEMENT_TESTING","TESTING"):
+            verify_advisor_after_review(root,state,allow_outstanding=True)
+        if source in ("PRE_IMPLEMENT_TESTING","TESTING") and (
+                resolution["outcome"]=="accepted" or "tester_report" in resolution):
             receipt=pointer(root,workflow,resolution["receipt"])
-            if resolution["outcome"]=="accepted" or receipt.get("tester_delivery"):
-                delivered=delivered_report(root,state,payload)
-                from knowledge_stage_evidence import tester_plan,dependent_evidence,validate_tester_delivery
-                if (resolution["outcome"]=="accepted"
-                        and "delivery_dependencies" not in state["execution"]["dispatch_return"]):
-                    dependencies=dependent_evidence(root,state,payload)
-                else:
-                    projection=payload["result"]["pre_test_report" if source=="PRE_IMPLEMENT_TESTING" else "test_report"]
-                    dependencies=validate_tester_delivery(root,state,pointer(root,workflow,delivered,json=False),
-                        result=projection,event=event)
-                if (receipt.get("tester_delivery")!=delivered or receipt.get("tester_plan")!=tester_plan(root,state)
-                        or receipt.get("stage_dependencies")!=dependencies):
-                    reject("Tester evidence differs from accepted resolution")
+            delivered=delivered_report(root,state,event)
+            from knowledge_stage_evidence import tester_plan,dependent_evidence,validate_tester_delivery
+            if (resolution["outcome"]=="accepted"
+                    and "delivery_dependencies" not in state["execution"]["dispatch_return"]):
+                dependencies=dependent_evidence(root,state)
+            else:
+                dependencies=validate_tester_delivery(root,state,pointer(root,workflow,delivered,json=False),event=event)
+            if (receipt.get("tester_delivery")!=delivered or receipt.get("tester_plan")!=tester_plan(root,state)
+                    or receipt.get("stage_dependencies")!=dependencies):
+                reject("Tester evidence differs from accepted resolution")
         if target == "COMPLETED" and resolution["outcome"] != "accepted":
             reject("Failed resolution cannot authorize completion")
     elif decision.get("recovery_resolution") is not None:
@@ -491,7 +575,6 @@ def proposal(root, state, request, *, audit=None):
     if target == "COMPLETED" or missing_knowledge:
         # One final reconciliation decides both ways: only a pass completes, only a failure reopens.
         settled_frontier(root,state)
-        final_test(root,state)
         receipt = complete(root,state)
         if (not same_reconciliation(receipt, pointer(root,workflow,request["completion"]))
                 or (receipt.get("outcome") in PASS) == missing_knowledge):
@@ -502,8 +585,6 @@ def proposal(root, state, request, *, audit=None):
             from advisor_reconciliation_runtime import prepare_completion
             projection, observed = prepare_completion(root,state,decision)
             result["execution"]["advisor_reconciliation"].update(projection)
-            audit["advisor"] = observed["raw_verdict"]
-            audit["advisor_completion"] = projection["terminal_assessment"]
             audit["advisor_assessment"] = observed
     agent, approval_required, terminal = states[target]
     result.update(previous_state=source,current_state=target,active_agent=agent,
@@ -529,9 +610,9 @@ def proposal(root, state, request, *, audit=None):
     if source == "PRE_IMPLEMENT_TESTING" and event == "baseline_ready":
         from knowledge_execution_units import require_pre_aggregate, pre_exit_proof
         require_pre_aggregate(root, state)
-        proof = pre_exit_proof(root, state)
-        if proof is not None:
-            audit["pre_unit_aggregate"] = proof
+        skips = pre_exit_proof(root, state)
+        if skips:
+            facts["pre_skips"] = skips
         result["testing"]["pre_implementation"]["status"] = "baseline_ready"
     if target == "TESTING" and source in ("IMPLEMENTATION","REMEDIATION"):
         result["testing"]["source_state"] = source
@@ -545,21 +626,22 @@ def proposal(root, state, request, *, audit=None):
     stamp = datetime.now(timezone.utc).isoformat()
     result["metadata"]["updated_at"] = stamp
     result["history"].append({"sequence":len(result["history"])+1,"from_state":source,"event":event,
-        "guard":guard,"to_state":target,"at":stamp,"ordinary_decision":request["decision"]})
+        "guard":guard,"to_state":target,"at":stamp,"ordinary_decision":request["decision"],**facts})
     return result
 
 
-def successor_rewind(root, state, target, successor, *, quarantined=()):
+REWIND_EVENT="successor-rewind"
+
+
+def successor_rewind(root, state, target, successor):
     """Host `successor-rewind` (design §5.4): move `state` in place to `target` for one correction.
 
     Only the successor handler calls this, under its state lock and after it proved the frontier
-    closed. The entry cites the successor record instead of an ordinary decision, so history
-    replay verifies it through that record (`knowledge_transition_history.verify_rewind`). An
+    closed. The entry cites the successor record instead of an ordinary decision. An
     approval phase returns to pending because its basis went stale; nothing is redispatched.
-    `quarantined` names the damaged business refs this correction quarantines; candidate checks
-    stop at them instead of reading their bytes, and every other check stays strict.
+    Only schema and model are checked: the withdrawn payload may be unreadable, and the next
+    operation judges the evidence it uses.
     """
-    from knowledge_transition_history import REWIND_EVENT
     states,_=model(root,state["workflow_name"])
     if target not in states or target in TERMINAL or state["current_state"] in TERMINAL:
         reject("Successor rewind needs a live workflow and a non-terminal model phase")
@@ -578,12 +660,12 @@ def successor_rewind(root, state, target, successor, *, quarantined=()):
     state["metadata"]["updated_at"]=stamp
     state["history"].append({"sequence":len(state["history"])+1,"from_state":source,"event":REWIND_EVENT,
                              "guard":"host","to_state":target,"at":stamp,"successor":dict(successor)})
-    validate(root,state,root/f".agents/orchestration/runtime/{state['workflow_id']}.json",quarantined=quarantined)
+    validate(root,state,root/f".agents/orchestration/runtime/{state['workflow_id']}.json",knowledge=False)
 
 
 def host_cancel(root, state, record):
     """Record the user-consented host edge without validating the damaged prefix."""
-    from knowledge_transition_history import HOST_CANCEL_EVENT
+    from knowledge_operations import HOST_CANCEL_EVENT
     if state["current_state"] in TERMINAL:
         reject("Cancellation needs a live workflow")
     states,guard=transition_edge(root,state,HOST_CANCEL_EVENT,"CANCELLED")
@@ -602,12 +684,6 @@ def host_cancel(root, state, record):
     state["history"].append({"sequence":len(state["history"])+1,"from_state":source,"event":HOST_CANCEL_EVENT,
                              "guard":guard,"to_state":"CANCELLED","at":stamp,"cancel":dict(record),
                              "user_decision_ref":dict(pointer(root,state["workflow_id"],record)["user_decision_ref"])})
-
-
-def validate_host_cancel(root, state):
-    """Verify the new host-cancel record, without certifying the damaged prefix."""
-    from knowledge_transition_history import verify_host_cancel
-    verify_host_cancel(root,state,len(state["history"])-1,historical=False)
 
 
 def decision_facts(root, state, request):
@@ -653,7 +729,6 @@ def ordinary_update(root,state,request):
     active=k.get("outstanding_boundary") or k.get("expected_review")
     if active:
         boundary=pointer(root,workflow,active)
-        from knowledge_result_lineage import matches
         if matches(updated,boundary["dispatch_id"])!=matches(state,boundary["dispatch_id"]):
             reject("Core return must be indexed only by finalize-return")
         if state.get("artifacts")!=updated.get("artifacts"):
@@ -781,17 +856,8 @@ def _publish(root, ref, expected, request, *, update=False):
             validate(root,state,target)
             audit={}
             updated = ordinary_update(root,state,request) if update else proposal(root,state,request,audit=audit)
-            if not update:
-                from knowledge_transition_history import capture, verify_appended
-                proof=capture(root,state,updated,request,audit)
-                updated["execution"]["project_knowledge"].setdefault("transition_provenance",[]).append(proof)
-                if default_live_enabled():
-                    verify_appended(root,state,updated,request,audit,proof,strict=True)
             validate(root,updated,target)
             from knowledge_operations import link_result
-            if updated["current_state"] == "COMPLETED":
-                from knowledge_recovery import historical
-                historical(root, updated)
             result = {"outcome": "ordinary_updated" if update else "transition_published",
                       "current_state": updated["current_state"], "transition_authorized": False}
             if not update and updated["current_state"] == "TESTING" and state["current_state"] != "BLOCKED":
@@ -806,14 +872,17 @@ def _publish(root, ref, expected, request, *, update=False):
                 # RT32: state CAS alone cannot detect live unit evidence drift.
                 # Revalidate the original stage against the exact staged proof
                 # under the existing publication lock, before state replacement.
-                aggregate_proof=audit.get("execution_unit_aggregate")
+                aggregate_proof=None if update else updated["history"][-1].get("execution_unit_aggregate")
                 if aggregate_proof is not None:
                     worktree.require_parent_idle(root,workflow)
                     if implementation_exit_aggregate(root,state)!=aggregate_proof:
                         reject("Implementation exit aggregate changed before CAS")
-                if audit.get("advisor_completion"):
+                if audit.get("advisor_assessment"):
                     from advisor_reconciliation_runtime import verify_live_completion
                     verify_live_completion(root,state,updated["execution"]["advisor_reconciliation"],audit["advisor_assessment"])
+                if not update and "completion" in request:
+                    # The final report may have changed since `complete` read it.
+                    pointer(root,workflow,state["execution"]["dispatch_return"]["delivered_report"],json=False)
                 boundary="replace"
                 replace_locked(staged,target,expected)
                 boundary="cleanup"

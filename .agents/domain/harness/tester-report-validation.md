@@ -10,7 +10,7 @@ Validate canonical fenced PRE Markdown and final JSON report evidence before tes
 - Two-space top-level fields, nonblank single-line scalars, flat block-list mappings and empty lists are supported. Requirement/case IDs and evidence_refs use inline scalar lists. Comments and blank lines remain allowed.
 - Reject flow mappings, nested item mappings/lists, block scalars, anchors/aliases/tags, duplicate keys and plain null except top-level manifest_ref. Never reinterpret malformed incident reports as acceptable YAML.
 - A grammar refusal is `PRE report <field_path> at line <N>: <reason>`, for the first offending line in document order. Item indexes are zero-based; document lines are one-based and include prose and fences. BOM removal and CRLF normalization do not shift the line.
-- Preseal validation stays before delivery revision/snapshot/state publication. Current-cycle identity, manifest coverage, failure classification and evidence checks continue through the existing validator, not a parallel acceptance path.
+- Validation stays before the seal and the state publication. Core keeps no copy of a report: a refused close leaves state, claim and cycle unchanged, and a later cycle overwrites the slot. Current-cycle identity, manifest coverage, failure classification and evidence checks continue through the existing validator, not a parallel acceptance path.
 - Every `not_executed` observation needs a stated nonblank readiness-exception reason. This semantic refusal names `pre_test_report.observations[<i>].reason` without a grammar line number.
 - Final failure file/artifact/stack-trace refs are exact paths. C0/DEL identifies the field/index and `U+XXXX`; nonexistent `file:line[:column]` with an existing regular file prefix is refused. Cite locations in probable cause or log excerpt, never trim a ref.
 - `check_dispatch_return.py` compares the decoded PRE `cycle_token`, so plain, single- and double-quoted spellings with an optional separated comment are one token. A missing, conflicting or malformed value in any matching fence never delivers, even beside a valid one. It judges liveness only; close still applies the full grammar. JSON report and sidecar tokens compare as strings.
@@ -39,9 +39,8 @@ The checker reuses the report's own scalar decoder. A second token grammar once 
 
 - `.agents/scripts/knowledge_stage_evidence.py`: pre_projection, yaml_scalar, yaml_ids, verify_pre_report, verify_final_report, tester_report_evidence_paths, validate_tester_delivery.
 - `.agents/scripts/check_knowledge_targets.py`: fenced_parts_with_offsets, fenced_parts, scalar, mapping_field, parse_fields.
-- `.agents/scripts/tester_stage.py`: close preseal consumer and cycle-token check.
+- `.agents/scripts/tester_stage.py`: validation and cycle-token check at close, before the seal.
 - `.agents/scripts/check_dispatch_return.py`: extract_pre_report_token, compute_verdict.
-- `.agents/scripts/knowledge_delivery_revision.py`: sealed delivery revision links.
 - `.agents/tests/test_pre_report_diagnostics.py` and `fixtures/pre_incident_n4/pre-test-report.md`: tester-owned diagnostics and original incident evidence.
 
 ## Not yet surveyed
@@ -52,6 +51,7 @@ Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/c
 
 ## Change history
 
+- [No copies of sealed or refused reports](../../plans/2026-12-26-guard-simplification-s6/).
 - [Final cases accepted only as executed in the current cycle](../../plans/2026-12-26-guard-simplification-s5/).
 - [Decoded cycle-token comparison](../../plans/2026-12-22-review-remediation/).
 

@@ -21,9 +21,9 @@ Initial implementation has two tester-owned phases: `PRE_IMPLEMENT_TESTING`, the
 - After review the workflow guide routes findings by owner and scope; none returns to PRE.
 - Zero obligations never skip PRE. With an approved `zero_obligation_rationale` (compile/build suffices) PRE runs with `obligations: []`; tester returns manifest `entries: []` with that rationale and `status: ready`, then the orchestrator emits `baseline_ready`. `entries: []` without the rationale is `spec_or_scope_change_required`.
 - On PRE entry, before any PRE slot, set `testing.pre_implementation.status: not_started` (clears `legacy_not_run`, invalid with a non-null PRE slot) and `source_state` (`implementation`; `remediation` is historical). Keep `source_state` across spec loops.
-- Map `pre_test_report`: `ready` → `baseline_ready`; `test_artifact` → `test_artifact_failure`; `verification_plan_gap` → `spec_or_scope_change_required`; `environment_or_tooling` or `unknown` → `pre_testing_blocked`. `production_code` is no PRE class: red is an observation. Record status `baseline_ready` or `blocked`.
+- Map `pre_test_report`: `ready` → `baseline_ready`; any failure class → [failure routing](#handoff-pass-bar-and-failure-routing). `production_code` is no PRE class: red is an observation. Record status `baseline_ready` or `blocked`.
 - A PRE blocker records `execution.blocker.resume_target: PRE_IMPLEMENT_TESTING` and resumes only with `resume_pre_testing`, never `resume_testing` or `resume_remediation`.
-- `plan_revision_ready` is the only return to PRE without re-approval. It needs no preparation or reconciliation work and a delta inside approved production and verification scope, with expected results and public contracts unchanged (quick adds `quick_eligibility_holds`). Otherwise use `plan_ready`/`quick_plan_ready` to approval, or `escalate_to_standard` for an ineligible quick update. Feature, bug and quick remediation has no planning state: its spec changes go to `REMEDIATION_APPROVAL`.
+- `plan_revision_ready` is the only return to PRE without re-approval. [Direct PRE revision](./RUNTIME_CONTRACT.md#direct-pre-revision) says when it applies (quick adds `quick_eligibility_holds`). Otherwise use `plan_ready`/`quick_plan_ready` to approval, or `escalate_to_standard` for an ineligible quick update. Feature, bug and quick remediation has no planning state: its spec changes go to `REMEDIATION_APPROVAL`.
 
 ### PRE records
 
@@ -53,14 +53,14 @@ Rejected: flow mappings, nested mappings/lists inside items (including execution
 ### Single canonical report artifact
 
 - Each slot has exactly one file in one format: those above plus `test-execution.json` and `test-report.json`. Never keep a second format twin or variants such as `cycle<N>-test-report.*`, `test-report-initial*.json` or `final-test-report.*`. The newest cycle overwrites in place.
-- `test_report.failures[]` holds only unresolved failures of the current cycle. Prior failures stay in immutable core history and original runner evidence.
+- `test_report.failures[]` holds only unresolved failures of the current cycle. Core keeps no copy of an overwritten report, so prior failures stay in their original runner evidence.
 - The orchestrator creates the evidence directory at the first preparation or testing dispatch and writes plans, baseline and boundary files; the implementer writes the preparation manifest, the tester its own artifacts. Allow only workflow artifacts, runner evidence, dispatch/boundary records and fingerprints, never an environment (`.venv`, `node_modules`, caches); record its versions, fingerprints or paths instead. Assurance bookkeeping stays separate under `SUBAGENT_DISPATCH_ARTIFACT_GUIDE.md`.
 - The tester's sidecar `cycle-state.json` (`{cycle_token, phase: received | scope_mapped | running | writing_report | done, updated_at}`) is a liveness record without report content. Every report carries the dispatched `cycle_token` at top level; delivery means equality with `execution.dispatch_return.cycle_token`. A superseded token never satisfies the current cycle.
 - Partitioned PRE is dormant; [`PRE_TEST_PARTITIONER.md`](./PRE_TEST_PARTITIONER.md) owns its partials and aggregation. Active PRE is sequential [multi-unit PRE](./RUNTIME_RECOVERY_CORRECTION.md#multi-unit-pre). No partial, stale unit or partition result authorizes `baseline_ready` or raises coverage.
 
 ### Core report delivery validation
 
-Core close validates exact report bytes, current token, pinned plan and input evidence before sealing. Ready or passed needs complete existing success evidence and no blockers or failures. Failed or blocked reports keep classified diagnostics and available evidence; never fabricate successful observations or a missing PRE manifest. Before publication recheck report and dependency hashes under the state CAS and retain the exact report bytes in the content-addressed store. Close proves liveness, not success: the result checker and resolution still validate the event. An orphan snapshot after refusal has no authority. There is no redelivery or correction: semantic or execution changes need fresh dispatch or recovery under the same-work rules. A report never proves new execution, a native terminal or no-start.
+Core close validates exact report bytes, current token, pinned plan and input evidence before sealing. Ready or passed needs complete existing success evidence and no blockers or failures. Failed or blocked reports keep classified diagnostics and available evidence; never fabricate successful observations or a missing PRE manifest. Before publication recheck report and dependency hashes under the state CAS and pin them; no copy is kept. Close proves liveness, not success: the result checker and resolution still validate the event. There is no redelivery or correction: semantic or execution changes need fresh dispatch or recovery under the same-work rules. A report never proves new execution, a native terminal or no-start.
 
 A valid new TESTING entry increases `testing.cycle` once, even above `testing.max_cycles`. The [ceiling warning](./RUNTIME_CONTRACT.md#ceiling-warnings) appears only in that `transition-publish` result. Main relays it verbatim with the affected work and continues without waiting. Replay returns the same warning; main does not repeat it. BLOCKED resume keeps the cycle and emits no new warning. `inspect` does not carry this transition warning. Neither cycle field may change through an ordinary update. Real testing and report validation remain required.
 
@@ -124,7 +124,7 @@ A plan carrying `draft: true` or a nonempty `unresolved_cases` list is never dis
 2. A changed file alone never selects its whole module suite. Broad regression needs a concrete expansion signal from [`TEST_SCOPE_SELECTOR.md`](./TEST_SCOPE_SELECTOR.md) or another verified cross-cutting risk.
 3. The first post-implementation cycle runs every direct base obligation; later cycles use the remediation delta, prior failure/review evidence and affected neighbors, not the original scope. The check that detected a defect reruns after its fix.
 4. Selection narrows execution only, never expected results. Verification needed outside approved scope takes the scope-expansion approval path.
-5. Every selected case runs on the final code of the current cycle, static validators included. No earlier pass, PRE result or compile evidence stands in for it. A case that cannot run is `blocked`, never `passed`.
+5. A pass needs every selected case, static validators included, run on the final code of the current cycle. No earlier pass, PRE result or compile evidence stands in for one. A case that cannot run is `blocked`, never `passed`. A [repair round](#failure-isolation-and-repair-rounds) may stop early, but only as `failed`.
 
 `compile_validation` (`mode: executed | reused`) is assessed each cycle, independently of behavioral tests. Reuse only a passed, traceable compile of the same workflow instance:
 
@@ -142,7 +142,25 @@ PRE uses phase `PRE_IMPLEMENT_TESTING` and slot `pre_test_report`. Entries are e
 
 ### Batch-first final test execution (best effort)
 
-`tester` maps the selected cases first and prefers one invocation per compatible module, runner/phase, profile and isolation. If compatibility is uncertain, split and say why in `test_report`; never block on it. Batching never widens scope or relaxes scoped method IDs. Collect all runnable failures before remediation. Preserve real exits, failed cases and logs; never mask failures (`|| true`, default Maven `maven.test.failure.ignore`). Build or harness failures are not deferred assertion failures. After remediation batch only newly selected checks.
+`tester` maps the selected cases first and prefers one invocation per compatible module, runner/phase, profile and isolation. If compatibility is uncertain, split and say why in `test_report`; never block on it. Batching never widens scope or relaxes scoped method IDs. Preserve real exits, failed cases and logs; never mask failures (`|| true`, default Maven `maven.test.failure.ignore`). Build or harness failures are not deferred assertion failures.
+
+### Failure isolation and repair rounds
+
+The first round collects every runnable failure. Before a repair is handed over, `tester` runs each failed case alone, compares the result with the approved expectation and names the faulty line, in production code or in a test file, as `file:line` in `probable_cause` or `log_excerpt`. Without that proof the class is `unknown`: keep looking, and never hand it to `implementer` by default. A diagnostic run is no pass.
+
+A repair round keeps the complete selection and its `execute` decisions, `tier: micro` included:
+
+1. Run the cases that failed before the others, in runner groups of their own. This run also serves as their diagnosis.
+2. If one still fails, stop. Report `failed` with the commands, `case_results`, evidence and classified failures of the cases that ran, and no others. A case not reached is neither blocked, excluded nor passed.
+3. If all are green, run each remaining selected case once on the same code in the same cycle, without repeating a green one.
+4. A new failure starts the next round with that case. Any code or test edit voids the results before it.
+
+### Missing checks and retries
+
+- **Before dispatch,** also when `open` refuses for a missing case: the orchestrator records the gap, adds the command or runner ID to the execution plan under the approved ID, declares the approved write scope and opens again. No report exists yet, so nothing goes to `BLOCKED` without its own legal ground.
+- **After dispatch** `tester` may add a method or variant in its approved files under the same plan ID, mapping and expectation. The pinned execution plan stays. A new scoped runner plan carries the SHA-256 of the edited files in `input_snapshot`.
+- **Ask the user first** when the check needs a new plan ID, a file outside the write authority, another expectation or one case fewer, or when authority or intent is unclear. Never edit `verification-plan.md` or a unit declaration for it.
+- **Retry without waiting for the user** while a cause can still be found or fixed. Ceilings only warn. Do not repeat the same hypothesis, command and conditions without new information, even when the last try left no evidence.
 
 ### Handoff, pass bar and failure routing
 
@@ -151,15 +169,18 @@ PRE uses phase `PRE_IMPLEMENT_TESTING` and slot `pre_test_report`. Entries are e
 - Outside both phases, feasibility is return-only; reproducer or parallel tester work needs approved verification scope, rationale, ownership boundary, frozen interface/expectation and a checked snapshot, and adds no state, approval or PRE evidence.
 - `tests_passed` requires every selected case, mandatory or not, to run and pass in the current cycle. A selected case that cannot run is `blocked`; an inactive conditional case belongs in exclusions. Keep `executed` (runner tests) and `satisfied` (passed plan cases) counts distinct; `commands` lists only this cycle's executions. An excluded case with a concrete rationale is not a skipped failure. Missing evidence blocks review and completion.
 
-| Failure class | Route |
+| Classes in the delivered report | Route, in both phases unless named |
 |---|---|
-| `production_code` | `IMPLEMENTATION` for initial implementation, else `REMEDIATION` |
-| `test_artifact` | `TESTING` with approved test-only correction scope |
-| `environment_or_tooling` | `BLOCKED`, then `resume_testing` |
-| `verification_plan_gap` | `BLOCKED`; clarification/planner; new execution plan; `resume_testing` |
-| `unknown` | `BLOCKED`; more evidence before choosing a mutation owner |
+| Only `production_code` (TESTING) | `production_failure` to `IMPLEMENTATION` for initial implementation, else `REMEDIATION`; compile, then new TESTING |
+| Only `test_artifact` | `test_artifact_failure`: tester again in the same phase, within the approved test scope |
+| Only `verification_plan_gap`, and the execution plan lacks a command or case | Blocked event; [supplement it](#missing-checks-and-retries); resume the same phase |
+| Only `verification_plan_gap`, and the approved package must change | PRE: `spec_or_scope_change_required` under [Direct PRE revision](./RUNTIME_CONTRACT.md#direct-pre-revision). TESTING has no such edge: ask the user |
+| `environment_or_tooling`, `unknown`, or a mix without a common route | Blocked event; isolate each cause, repair test errors in scope first, resume and classify again on the new report |
+| Any, with no lead left, missing data, or unclear authority or intent | Stop. Tell the user what you tried, what still fails and which decision you need |
 
-A mutation or plan-revision route needs all current classifications to support it; mixed or unresolved ones go to `BLOCKED`, in PRE too. Every observed failed case has its own classified diagnostic keyed by case_id; a report-level diagnostic covers only compile/runner failures without a failed case. Do not assume a production defect. Preserve original failing evidence when correcting tester artifacts, and each cycle's impact/exclusion rationale.
+The blocked event is `pre_testing_blocked` or `testing_blocked`. The tester proposes an event; the orchestrator decides from the content. One report carries one event: never split or replace it. After finalization record `execution.blocker` with the reason and the same phase as `resume_target`, and leave report, plan and dependencies unchanged until the transition. Resume once the next diagnostic run can start; the failure need not be cured yet. With open integration debt take none of these routes yet: [repair the debt in its phase](./RUNTIME_RECOVERY_CORRECTION.md#integration-debt-and-remediation) first.
+
+Every observed failed case has its own classified diagnostic keyed by case_id; a report-level diagnostic covers only compile/runner failures without a failed case. Do not assume a production defect. Preserve original failing evidence when correcting tester artifacts, and each cycle's impact/exclusion rationale.
 
 ### Final `TESTING` design budget
 
@@ -175,14 +196,14 @@ A mutation or plan-revision route needs all current classifications to support i
 - **`TESTING` micro** needs all of: at most 2 changed files; at most 4 selected direct obligations; no public contract, schema or API change; no cross-cutting risk tag (the selector's expansion signals); `scope_mode: focused`; no expansion trigger. Otherwise `standard`.
 - **PRE micro** conditions are in the PRE appendix. PRE tier eligibility uses only the approved scope and the approved PRE obligations, never an implementation delta.
 - **Minimal plan:** compact inline `decisions` (at most 4) and `verification_handoff` (expectations plus actual delta), no semantic trace, `scoped_execution` only when used.
-- **Minimal report** ([sample](../models/test-report.micro.sample.yaml)): `status`, `cycle_token`, the three references, `testing_source_state`, `execution` (commands, counts, `runner_seconds`), `design_budget {estimate_minutes, used_minutes}`, one `case_results` entry per selected case, `failures` when present, `conclusion`. Empty or null `test_artifacts`, `artifact_changes`, `scoped_execution`, `gap_report` and `coverage` may be omitted.
+- **Minimal report** ([sample](../models/test-report.micro.sample.yaml)): `status`, `cycle_token`, the three references, `testing_source_state`, `execution` (commands, counts, `runner_seconds`), `design_budget {estimate_minutes, used_minutes}`, one `case_results` entry per case that ran or is blocked (every selected case for a pass), `failures` when present, `conclusion`. Empty or null `test_artifacts`, `artifact_changes`, `scoped_execution`, `gap_report` and `coverage` may be omitted.
 - **One-way escalation:** a mandatory `gap_report`, wider blast radius, `second_batch_required`, an SLO exceedance or any need beyond the minimal scope redispatches under `tier: standard`.
 
 ### Definition-version resume and migration
 
 `workflow_definition_version` pins the definition a record was created under: currently `6`, equal to each Markdown `schema_version`. Runtime schema stays 1.
 
-- Terminal records are read-only history. Verify v1, retired pilot/native and core evidence in its original shape, without live Git replay. Never execute their phases or reconstruct missing receipts.
+- Terminal records are read-only history and are [not certified again](./RUNTIME_CONTRACT.md#evidence-is-judged-once). Never execute their phases or reconstruct missing receipts.
 - A nonterminal record at version 5 or earlier (code review included) or without a version cannot resume and stays read-only history. With separate explicit approval restart under a new workflow ID and pristine v6 template; preserve old state, artifacts, decisions and actual delta, and reconcile that delta in the new plan. Never merely change the version field, append a synthetic migration event, enroll an in-flight record or invent a PRE/knowledge receipt.
 - There is no v5-to-v6 migration helper; the `definition_migrated` event is retired. A separately designed migration needs reviewed approval, exact original evidence and a verified procedure.
 - v6 delivery requires default policy/bootstrap and durable binding even when capture is disabled; standalone code review has no knowledge enrollment. Never roll back to a retired harness or silently downgrade: preserve v6 runtime and domain docs and finish v6 work on v6.

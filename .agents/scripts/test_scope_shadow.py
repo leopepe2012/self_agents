@@ -23,7 +23,6 @@ from pathlib import Path
 
 from check_knowledge_targets import (BASELINE_V2, CheckError, digest_bytes, evidence_bytes, git, relative_posix,
                                      strict_json)
-from knowledge_artifact_history import verify
 from knowledge_core import MUTATION, PREFIX, RESOLUTION, REVIEW, ROLES, pointer
 from knowledge_plan_trace import declaration
 from tester_stage import Refusal, require_safe_id
@@ -80,6 +79,22 @@ def workspace_relative(value: object) -> str | None:
 # --- Retained evidence ---------------------------------------------------------------------------------------
 
 
+def pinned_refs(value: object) -> dict:
+    """ref -> exact pointer for every pointer in a receipt field; one ref at two digests is ambiguous."""
+    found, pending = {}, [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, list):
+            pending += item
+        elif isinstance(item, dict) and set(item) == {"ref", "sha256"}:
+            # No digest, no pin: evidence_bytes would accept whatever bytes sit there now.
+            if isinstance(item["sha256"], str):
+                expect(found.setdefault(item["ref"], item) == item, "receipt_mismatch")
+        elif isinstance(item, dict):
+            pending += item.values()
+    return found
+
+
 def read_cycle(root: Path, workflow_id: str, ref: dict) -> dict:
     """Facts of one history entry. Without a phase the entry may hide a delivery."""
     cycle = {"workflow_id": workflow_id, "dispatch_id": None, "phase": None, "receipt": None, "status": "not_evaluable",
@@ -127,11 +142,14 @@ def read_verified(root: Path, workflow_id: str, ref: dict, cycle: dict) -> None:
            and acceptance["transition"]["in_allowed_events"] is True
            and (acceptance["transition"]["proposed_event"] == "tests_passed") == success, "acceptance_unverified")
 
-    # Canonical slots are overwritten by later cycles, so everything below comes from verified snapshots.
-    snapshots = verify(root, workflow_id, boundary, resolution, receipt, historical=True)
+    # Later cycles reuse slots, so only the digest this receipt pinned counts: a missing or overwritten source
+    # makes the cycle not evaluable instead of being judged from a later cycle's bytes.
+    pinned = pinned_refs([receipt["tester_plan"], receipt["tester_delivery"], receipt["stage_dependencies"]])
 
     def retained(name: str, *, as_json: bool = True):
-        return load(snapshots[name], as_json=as_json)
+        # Receipts also pin workspace files, such as the verification plan, which `pointer` refuses.
+        raw = evidence_bytes(root, name, pinned[name]["sha256"])
+        return strict_json(raw, name, "evidence_unusable") if as_json else raw
 
     report = retained(receipt["tester_delivery"]["ref"])
     plan = retained(boundary["tester_plan"]["ref"])
@@ -168,7 +186,7 @@ def read_verified(root: Path, workflow_id: str, ref: dict, cycle: dict) -> None:
     changes = [item["path"] for item in report.get("artifact_changes") or [] if item.get("action") != "kept"]
     changes += receipt.get("changed_paths") or []
     cycle.update(
-        root=root, retained=snapshots, read=retained, baseline=baseline, selected=selected, results=results,
+        root=root, retained=pinned, read=retained, baseline=baseline, selected=selected, results=results,
         failures=failures, commands=[command_facts(item, selected) for item in commands],
         cases=unique_index(declared["verification_plan"]["cases"], "id"),
         changes={posixpath.normpath(path.replace("\\", "/")) for path in changes}, status="evaluated")
@@ -325,7 +343,7 @@ def located(root: object, cwd: object, path: str) -> str | None:
 
 
 def scoped_run(cycle: dict, entry: dict) -> tuple[dict, dict] | None:
-    """The plan group and runner evidence a scoped command names, both from retained snapshots."""
+    """The plan group and runner evidence a scoped command names, both at the digests the receipt pinned."""
     words = simple_command(entry["command"])
     runner, *arguments = (words and python_arguments(words)) or [""]
     options = dict(zip(arguments[::2], arguments[1::2]))

@@ -553,7 +553,7 @@ def tester_allowed_events(phase,status,classes):
         blocked="pre_testing_blocked"
         routes={"test_artifact_failure":{"test_artifact"},
                 "spec_or_scope_change_required":{"verification_plan_gap"},
-                blocked:{"environment_or_tooling","unknown"}}
+                blocked:{"environment_or_tooling","verification_plan_gap","unknown"}}
     elif phase=="TESTING":
         success="passed"
         success_event="tests_passed"
@@ -595,6 +595,25 @@ def tester_report_evidence_paths(report,*,pre):
             for key in ("file_refs","artifact_refs"):
                 paths.update(row.get(key,[]))
     return paths
+
+
+def demonstrated_passes(root,workflow,phase,raw,dependencies):
+    """Passes a delivered report leaves for a later verification-plan revision to protect; never a current pass.
+
+    PRE keeps every manifest row of its artifact, even none or several: only that revision judges the mapping.
+    """
+    if phase=="TESTING":
+        return {"passed_cases":[row["case_id"] for row in strict_json(raw,"test-report.json","candidate_stage_evidence_invalid")
+                                ["case_results"] if row["result"]=="passed"]}
+    from knowledge_core import pointer
+    rows=[row for row in pre_projection(raw)["observations"] if yaml_scalar(row["observation"])=="passed"]
+    entries=pointer(root,workflow,dependencies["manifest"])["entries"] if rows else []
+    passes=[]
+    for row in rows:
+        aid=yaml_scalar(row["artifact_id"])
+        passes.append({"artifact_id":aid,"observed_refs":yaml_ids(row["requirement_or_case_ids"]),
+                       "manifest_refs":[entry["requirement_or_case_ids"] for entry in entries if entry["artifact_id"]==aid]})
+    return {"passed_observations":passes}
 
 
 def validate_tester_delivery(root,state,raw,*,result=None,event=None):
@@ -854,8 +873,7 @@ def has_preparation_compile_reference(payload):
 def project_preparation_compile(payload, compile_pointer, actual):
     """Resolve the explicitly reported compile fact reference, never invent facts.
 
-    Pure projection shared with the versioned historical journal reader. Caller
-    must first verify the exact manifest/receipt and the pinned compile bytes.
+    The caller must first verify the exact manifest and the pinned compile bytes.
     """
     if (payload.get("variant")!="implementer.prepare" or payload.get("proposed_event")!="codebase_prepared"
             or not has_preparation_compile_reference(payload)):
@@ -881,7 +899,8 @@ def live_preparation_compile(root,state,payload):
     return project_preparation_compile(payload,compile_pointer,actual)
 
 
-def verify_preparation(root,state,payload):
+def verify_preparation(root,state,payload=None):
+    """Live preparation evidence. The stage exit has no `payload`: its receipt pins the compile file already matched."""
     targets=preparation_targets(root,state)
     if not targets:
         reject("Prepared result requires approved preparation targets")
@@ -921,7 +940,7 @@ def verify_preparation(root,state,payload):
         if "blocking" in row and row["blocking"] is not False:
             reject("Prepared success cannot carry a blocking or invalid gap: "+row["surface_id"])
     verify_preparation_accounting(root,targets,manifest,ids)
-    declared=payload["result"]["compile_validation"]
+    declared=actual if payload is None else payload["result"]["compile_validation"]
     if actual!=declared:
         fields=sorted(set(actual)|set(declared)) if isinstance(declared,dict) else []
         differing=[key for key in fields if key not in actual or key not in declared or actual[key]!=declared[key]]
@@ -961,8 +980,8 @@ def dependency_pointer(root,ref):
         raise
 
 
-def tester_inputs(root,state,phase=None):
-    phase=phase or state["current_state"]
+def tester_inputs(root,state):
+    phase=state["current_state"]
     slot="pre_test_execution_plan" if phase=="PRE_IMPLEMENT_TESTING" else "test_execution_plan"
     from knowledge_core import pointer
     plan=pointer(root,state["workflow_id"],artifact_pointer(root,state,slot))
@@ -980,19 +999,10 @@ def tester_inputs(root,state,phase=None):
     return {"verification_plan":verification,key:dependency_pointer(root,plan.get(key))}
 
 
-def dependent_evidence(root,state,payload,phase=None):
-    phase=phase or state["current_state"]
-    slots=state["artifacts"]
+def dependent_evidence(root,state):
+    phase=state["current_state"]
     from knowledge_core import pointer
-    if phase=="PREPARE_CODEBASE":
-        manifest=artifact_pointer(root,state,"codebase_preparation_manifest")
-        data=pointer(root,state["workflow_id"],manifest)
-        refs={"manifest":preparation_artifact_pointer(root,state,manifest["ref"]),
-              "compile":preparation_artifact_pointer(root,state,data["compile_validation_ref"]["path"])}
-        if data.get("reconciliation_report_ref"):
-            refs["reconciliation"]=preparation_artifact_pointer(root,state,data["reconciliation_report_ref"]["path"])
-        return refs
-    refs=tester_inputs(root,state,phase)
+    refs=tester_inputs(root,state)
     if state["execution"].get("dispatch_return",{}).get("inputs")!=refs:
         reject("Tester input evidence changed after open")
     if phase=="PRE_IMPLEMENT_TESTING":
@@ -1004,76 +1014,3 @@ def dependent_evidence(root,state,payload,phase=None):
             paths.update(row["evidence_refs"])
         refs["case_evidence"]=[dependency_pointer(root,ref) for ref in sorted(paths)]
     return refs
-
-
-# --- Gate shortfall projection ------------------------------------------------
-# Raw results stay raw. A shortfall is deferrable only when it is a concrete,
-# nonblocking, actually observed gap; nothing here manufactures a passing result.
-BLOCKING_TEST_CLASSES={"production_code","unknown"}
-BLOCKING_LEVELS={"Critical","High"}
-
-
-def _shortfall(items,obligation_id,category,blocking):
-    prior=items.get(obligation_id)
-    if prior is not None:
-        blocking=blocking or prior["blocking"]
-    items[obligation_id]={"category":category,"allowed":() if blocking else (category,),"blocking":blocking}
-
-
-def shortfalls(root,workflow,boundary,resolution,payload,*,historical=False):
-    """Individual shortfalls of one closed gate result, from retained evidence only.
-
-    Unprovable or unsafe facts become blocking items; a missing receipt alone
-    proves nothing. `actual_execution` is a real final run or completed review.
-    """
-    from knowledge_core import pointer
-    items={}
-    actual=False
-    gate=boundary["state"]
-    raw_event=payload.get("proposed_event")
-    if gate=="TESTING":
-        receipt=pointer(root,workflow,resolution["receipt"],historical=historical) if resolution.get("receipt") else {}
-        if receipt.get("tester_delivery") is None or receipt.get("tester_plan") is None:
-            _shortfall(items,"missing_test_report","unmet_test",True)
-        else:
-            report=pointer(root,workflow,receipt["tester_delivery"],historical=historical)
-            plan=pointer(root,workflow,receipt["tester_plan"],historical=historical)
-            selected=[case for values in (plan.get("selected_cases") or {}).values()
-                      if isinstance(values,list) for case in values]
-            rows={row.get("case_id"):row for row in report.get("case_results",[]) if isinstance(row,dict)}
-            failures=[row for row in report.get("failures",[]) if isinstance(row,dict)]
-            classes={row["case_id"]:row.get("classification") for row in failures if row.get("case_id")}
-            actual=any(row.get("evidence_mode")=="executed" and row.get("result") in ("passed","failed")
-                       for row in rows.values())
-            for case in selected:
-                row=rows.get(case)
-                if row is not None and row.get("result")=="passed":
-                    continue
-                observed=row is not None and row.get("result") in ("failed","blocked")
-                klass=classes.get(case)
-                blocking=klass in BLOCKING_TEST_CLASSES or (observed and klass is None)
-                _shortfall(items,case,"environment_check" if klass=="environment_or_tooling" else "unmet_test",blocking)
-            for index,row in enumerate(failures):
-                if not row.get("case_id"):
-                    _shortfall(items,f"report_failure_{index}","unmet_test",True)
-    elif gate=="CODE_REVIEW":
-        result=payload.get("result") if isinstance(payload.get("result"),dict) else {}
-        summary=result.get("review_summary") if isinstance(result.get("review_summary"),dict) else {}
-        actual=resolution.get("completed_review_cycle") is not None and raw_event in ("review_accepted","findings_found")
-        if summary.get("assessment")=="block":
-            _shortfall(items,"review_blocked","review_finding",True)
-        for field,category in (("review_findings","review_finding"),("documentation_comment_findings","documentation")):
-            for finding in result.get(field) or []:
-                if not isinstance(finding,dict) or not isinstance(finding.get("id"),str) or not finding["id"].strip():
-                    _shortfall(items,f"malformed_{field}","review_finding",True)
-                    continue
-                blocking=finding.get("level") in BLOCKING_LEVELS or finding.get("blocking") is True
-                _shortfall(items,finding["id"],category,blocking)
-                if category=="documentation" and not blocking:
-                    items[finding["id"]]["allowed"]=("documentation","comment")
-    else:
-        _shortfall(items,"gate_never_deferrable","unmet_test",True)
-    if not items:
-        # A non-success raw result with no recognizable shortfall is unexplained.
-        _shortfall(items,"unexplained_result","unmet_test",True)
-    return {"items":items,"actual_execution":actual,"raw_event":raw_event}

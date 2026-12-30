@@ -573,8 +573,7 @@ def _validate_semantics(
         validate_retired_knowledge(state, source_path)
         validate_projection_log(state, source_path)
         if not model_only:
-            # Advisor checkpoint replays its immutable terminal projection; retired
-            # observe/enforce ledgers are refused by the same reader.
+            # Retired observe/enforce ledgers are refused by the same reader.
             for issue in advisor_reconciliation_errors(ROOT, state):
                 fail(source_path, f"$.execution.advisor_reconciliation: {issue}")
             if candidate_v6:

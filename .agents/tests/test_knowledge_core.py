@@ -1,13 +1,16 @@
 """B03 staged core guard fixtures; no installed runtime claims."""
 import contextlib
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import knowledge_core as core
-from check_knowledge_targets import CheckError
+from check_knowledge_targets import CheckError, digest_bytes
+from knowledge_bootstrap import canonical_bytes
 
 
 class NormalizedFinalizationCompatibilityTests(unittest.TestCase):
@@ -169,10 +172,6 @@ class CoreBoundaryTests(unittest.TestCase):
                     core.prepare(Path("."), state, request, review=review)
                 self.assertEqual(busy.exception.code, "slot_busy")
 
-    def test_history_cannot_drop_accepted_result(self):
-        with self.assertRaises(CheckError):
-            core.closed(Path("."), "w", {"results": [{"dispatch_id": "d", "evidence": {}}]})
-
     def test_no_dispatch_cannot_complete(self):
         with patch.object(core, "context", return_value=({"results": []}, {}, "w")):
             with self.assertRaises(CheckError):
@@ -226,18 +225,16 @@ class CoreBoundaryTests(unittest.TestCase):
                  "intent_digest": intent, "slot_id": "slot"}
         second = {**first, "dispatch_id": "t-02", "attempt": 2}
         failed = [(first, {"outcome": "failed"})]
-        for historical in (False, True):
-            with self.subTest(historical=historical):
-                core.check_retry_predecessor(second, failed, historical=historical)
-                for name, boundary, prior in (
-                        ("boolean ordinal", {**second, "attempt": True}, failed),
-                        ("ordinal without a predecessor", second, []),
-                        ("skipped ordinal", {**second, "attempt": 3}, failed),
-                        ("predecessor under another role", {**second, "role": "implementer"}, failed),
-                        ("predecessor in another state", {**second, "state": "REMEDIATION"}, failed)):
-                    with self.assertRaises(CheckError, msg=name) as caught:
-                        core.check_retry_predecessor(boundary, prior, historical=historical)
-                    self.assertEqual(caught.exception.code, "retry_predecessor_invalid", name)
+        core.check_retry_predecessor(second, failed)
+        for name, boundary, prior in (
+                ("boolean ordinal", {**second, "attempt": True}, failed),
+                ("ordinal without a predecessor", second, []),
+                ("skipped ordinal", {**second, "attempt": 3}, failed),
+                ("predecessor under another role", {**second, "role": "implementer"}, failed),
+                ("predecessor in another state", {**second, "state": "REMEDIATION"}, failed)):
+            with self.assertRaises(CheckError, msg=name) as caught:
+                core.check_retry_predecessor(boundary, prior)
+            self.assertEqual(caught.exception.code, "retry_predecessor_invalid", name)
 
     def test_vp002_case_evidence_refs_must_be_existing_regular_workspace_files(self):
         """VP-002 (strict pinned evidence retained from the retired correction suite): a final report
@@ -435,26 +432,26 @@ class Incident20261208CharacterizationTests(unittest.TestCase):
         state = {"current_state": "IMPLEMENTATION", "history": [], "execution": {"project_knowledge": k}}
         boundary = {"slot_id": "slot", "state": "IMPLEMENTATION",
                     "intent_digest": "a" * 64, "dispatch_id": "impl-01"}
-        resolution = {"outcome": "accepted"}
         payload = {"dispatch_id": "impl-01", "proposed_event": "implementation_ready"}
         acceptance = {"schema": {"outcome": "valid"},
                       "dispatch_boundary": {"outcome": "verified"},
                       "transition": {"in_allowed_events": True}}
-        with patch.object(transition, "context", return_value=(k, {}, "synthetic-w00")), \
-                patch.object(transition, "closed", return_value=[(boundary, resolution)]), \
-                patch.object(transition, "logical_slot", return_value="slot"), \
-                patch("knowledge_result_lineage.committed_pointer", return_value="acceptance") as committed_pointer, \
-                patch.object(transition, "pointer", return_value=acceptance) as read_acceptance, \
-                patch("knowledge_result_lineage.committed_payload", return_value=(payload, [])) as committed_payload:
-            self.assertEqual(transition.current_return(Path("."), state, "implementation_ready")[1], resolution)
-            with self.assertRaisesRegex(CheckError, "Ordinary accepted return differs from proposed event"):
-                transition.current_return(Path("."), state, "blocked")
-            self.assertEqual(committed_payload.call_count, 2)
-            committed_payload.assert_called_with(Path("."), "synthetic-w00", boundary, resolution)
-            self.assertEqual(committed_pointer.call_count, 2)
-            committed_pointer.assert_called_with(Path("."), "synthetic-w00", boundary, resolution, "acceptance")
-            self.assertEqual(read_acceptance.call_count, 2)
-            read_acceptance.assert_called_with(Path("."), "synthetic-w00", "acceptance")
+        with runtime_repo() as root:
+            def put(name, raw):
+                ref = f".agents/orchestration/runtime/synthetic-w00-evidence/{name}"
+                (root / ref).parent.mkdir(parents=True, exist_ok=True)
+                (root / ref).write_bytes(raw)
+                return {"ref": ref, "sha256": digest_bytes(raw)}
+            resolution = {"outcome": "accepted", "event": "implementation_ready",
+                          "return": put("return.md", b"RESULT_CONTRACT_BEGIN\n" + canonical_bytes(payload)
+                                        + b"\nRESULT_CONTRACT_END\n"),
+                          "acceptance": put("acceptance.json", canonical_bytes(acceptance))}
+            with patch.object(transition, "context", return_value=(k, {}, "synthetic-w00")), \
+                    patch.object(transition, "closed", return_value=[(boundary, resolution)]), \
+                    patch.object(transition, "logical_slot", return_value="slot"):
+                self.assertEqual(transition.current_return(root, state, "implementation_ready")[1], resolution)
+                with self.assertRaisesRegex(CheckError, "Ordinary accepted return differs from proposed event"):
+                    transition.current_return(root, state, "blocked")
 
     def test_w01a_core_cancellation_edges_are_user_only(self):
         from knowledge_transition import transition_edge, CORE
@@ -560,6 +557,16 @@ class Incident20261208CharacterizationTests(unittest.TestCase):
             self.assertNotIn(ignored,changed)
 
 
+@contextlib.contextmanager
+def runtime_repo():
+    """Disposable Git root with the ignored runtime folder that evidence writers require."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        (root / ".gitignore").write_text(".agents/orchestration/runtime/\n", encoding="utf-8")
+        yield root
+
+
 class W04ExecutionUnitProjectionTests(unittest.TestCase):
     def declaration(self):
         return """```yaml
@@ -647,11 +654,10 @@ execution_units:
         for stage,role in (("PREPARE_CODEBASE","implementer"),("PRE_IMPLEMENT_TESTING","tester"),
                            ("IMPLEMENTATION","implementer"),("TESTING","tester"),
                            ("REMEDIATION","implementer")):
-            for historical in (False, True):
-                with self.subTest(stage=stage,historical=historical), self.assertRaises(CheckError) as error:
-                    dispatch_fields(Path("."), {"current_state":stage}, plan, {"agent":role},
-                                    ["test/Existing.java"], [], "a"*64, historical=historical)
-                self.assertEqual(error.exception.code,"reuse_only_mutation_forbidden")
+            with self.subTest(stage=stage), self.assertRaises(CheckError) as error:
+                dispatch_fields(Path("."), {"current_state":stage}, plan, {"agent":role},
+                                ["test/Existing.java"], [], "a"*64)
+            self.assertEqual(error.exception.code,"reuse_only_mutation_forbidden")
         verify_writable_paths(plan, ["src/A.java", "src/B.java"])
         with self.assertRaises(CheckError):
             verify_writable_paths(plan, ["TEST/Existing.java"])
@@ -771,7 +777,7 @@ execution_units:
         def read(root, workflow, ref, **kwargs):
             return evidence[ref["ref"]]
         with patch("knowledge_core.pointer",side_effect=read):
-            proof=dependency_revalidation(Path("."),state,plan,records,new,snapshot,historical=True)
+            proof=dependency_revalidation(Path("."),state,plan,records,new,snapshot)
             receipt={**prior,"outcome":"not_enabled","execution_unit_completion":
                      {**completion,"actual_paths":[],"revalidation":proof}}
             payload={"result":{"compile_validation":{"result":"passed"}},"gaps":[]}
@@ -786,14 +792,14 @@ execution_units:
                 (state,plan,records,new,{paths[0]:{"sha256":"c"*64,"mode":420}})):
                 with self.assertRaises(CheckError):
                     dependency_revalidation(Path("."),invalid_state,invalid_plan,invalid_records,
-                                            invalid_boundary,invalid_snapshot,historical=True)
+                                            invalid_boundary,invalid_snapshot)
             with self.assertRaises(CheckError):
                 verify_completion(Path("."),new,{**receipt,"execution_unit_completion":
                     {**receipt["execution_unit_completion"],"revalidation":{}}},payload,[],
                     historical=True,state=state,plan=plan,records=records)
             evidence["baseline"]={"entries":{}}
             with self.assertRaises(CheckError):
-                dependency_revalidation(Path("."),state,plan,records,new,snapshot,historical=True)
+                dependency_revalidation(Path("."),state,plan,records,new,snapshot)
 
     def test_w06_rt17_accepted_unit_requires_compile_and_no_blocking_gap(self):
         """RT17: an accepted receipt alone cannot satisfy the unit gate."""
@@ -812,16 +818,12 @@ execution_units:
                    "findings": [], "execution_unit_completion": completion}
         payload = {"result": {"compile_validation": {"result": "passed"}},
                    "gaps": [{"blocking": False}]}
-        for historical in (False, True):
-            with self.subTest(historical=historical), \
-                    patch("knowledge_execution_units.unit_snapshot", return_value=snapshot):
-                self.assertEqual(verify_completion(Path("."), boundary, receipt, payload,
-                                                   paths, historical=historical), completion)
-                for invalid in ({**payload, "gaps": [{"blocking": True}]},
-                                {**payload, "result": {"compile_validation": {"result": "failed"}}}):
-                    with self.assertRaisesRegex(CheckError, "Unit completion lacks substantive"):
-                        verify_completion(Path("."), boundary, receipt, invalid, paths,
-                                          historical=historical)
+        with patch("knowledge_execution_units.unit_snapshot", return_value=snapshot):
+            self.assertEqual(verify_completion(Path("."), boundary, receipt, payload, paths), completion)
+            for invalid in ({**payload, "gaps": [{"blocking": True}]},
+                            {**payload, "result": {"compile_validation": {"result": "failed"}}}):
+                with self.assertRaisesRegex(CheckError, "Unit completion lacks substantive"):
+                    verify_completion(Path("."), boundary, receipt, invalid, paths)
 
     def test_w04_unsupported_revalidation_and_allocated_revision_admission(self):
         from knowledge_execution_units import (projection, require_supported_execution,
@@ -840,7 +842,7 @@ execution_units:
         # Explicit revisions after allocation cannot create retry credit or
         # silently migrate a previously accepted completion.
         with self.assertRaises(CheckError) as failure:
-            pre_unit_revision(Path("."),"w",prior,{"ref":"old-plan"},
+            pre_unit_revision("w",prior,{"ref":"old-plan"},
                 {"plan_digest":plan["plan_digest"]},plan,revised,
                 [({"state":"IMPLEMENTATION","execution_unit_id":"TASK-001"},{"outcome":"accepted"})])
         self.assertEqual(failure.exception.code,"execution_unit_revision_unsupported")
@@ -902,16 +904,16 @@ execution_units:
         altered["execution_unit_projection"]["source_snapshot"]["sha256"] = "f" * 64
         with self.assertRaises(CheckError):
             verify_identity(altered, scope)
-        with patch("check_knowledge_targets.evidence_bytes", return_value=raw), \
-                patch("knowledge_artifact_history.retain_bytes", return_value=value["source_snapshot"]) as store:
-            retain_source(Path("."), plan, approval)
-            store.assert_called_once_with(Path("."), "w", raw)
-        with patch.object(core, "pointer", return_value=raw) as read:
-            self.assertEqual(verify_retained(Path("."), plan, approval, historical=True), value)
-            read.assert_called_once_with(Path("."), "w", value["source_snapshot"], json=False, historical=True)
-        with patch.object(core, "pointer", return_value=raw + b"\n"):
+        with runtime_repo() as root:
+            (root / "plan.md").write_bytes(raw)
+            (root / ".agents/orchestration/runtime/w-evidence").mkdir(parents=True)
+            retain_source(root, plan, approval)
+            retained = root / value["source_snapshot"]["ref"]
+            self.assertEqual(retained.read_bytes(), raw)
+            self.assertEqual(verify_retained(root, plan, approval), value)
+            retained.write_bytes(raw + b"\n")
             with self.assertRaises(CheckError):
-                verify_retained(Path("."), plan, approval, historical=True)
+                verify_retained(root, plan, approval)
 
     def test_w04b_slot_v2_independent_attempts_and_intent_stability(self):
         state = {"workflow_id": "w", "current_state": "IMPLEMENTATION",
@@ -948,20 +950,17 @@ execution_units:
         records = [(first, {"outcome": "accepted"})]
         core.check_retry_predecessor(second, [(x,y) for x,y in records if x["slot_id"]==b])
         retry = {**first, "dispatch_id": "impl-03", "attempt": 2}
-        for historical in (False, True):
-            with self.assertRaises(CheckError):
-                core.check_retry_predecessor(retry, records, historical=historical)
-            failed = [(first, {"outcome": "failed"})]
-            core.check_retry_predecessor(retry, failed, historical=historical)
-            with self.assertRaises(CheckError):
-                core.check_retry_predecessor({**retry, "execution_unit_id": "TASK-002"},
-                                             failed, historical=historical)
-            with self.assertRaises(CheckError):
-                core.check_retry_predecessor({**retry, "intent_digest": "b" * 64},
-                                             failed, historical=historical)
-        def refusal(boundary, prior, historical):
+        with self.assertRaises(CheckError):
+            core.check_retry_predecessor(retry, records)
+        failed = [(first, {"outcome": "failed"})]
+        core.check_retry_predecessor(retry, failed)
+        with self.assertRaises(CheckError):
+            core.check_retry_predecessor({**retry, "execution_unit_id": "TASK-002"}, failed)
+        with self.assertRaises(CheckError):
+            core.check_retry_predecessor({**retry, "intent_digest": "b" * 64}, failed)
+        def refusal(boundary, prior):
             try:
-                core.check_retry_predecessor(boundary, prior, historical=historical)
+                core.check_retry_predecessor(boundary, prior)
             except CheckError as caught:
                 return caught.code
             return None
@@ -969,10 +968,9 @@ execution_units:
         reopened = core.logical_slot(reentered, intent, execution_unit_id="TASK-001", role="implementer")
         prior = [(x, y) for x, y in [(first, {"outcome": "failed"})] if x["slot_id"] == reopened]
         reopen = {**first, "dispatch_id": "impl-b-reopen", "slot_id": reopened, "attempt": 2}
-        for historical in (False, True):
-            self.assertIsNone(refusal(reopen, prior, historical),
-                              "the failed work must reopen with an ordinal continuing from its prior spend")
-            self.assertEqual(refusal({**reopen, "attempt": 1}, prior, historical), "retry_predecessor_invalid")
+        self.assertIsNone(refusal(reopen, prior),
+                          "the failed work must reopen with an ordinal continuing from its prior spend")
+        self.assertEqual(refusal({**reopen, "attempt": 1}, prior), "retry_predecessor_invalid")
         state["history"] += [{"sequence": 2, "from_state": "IMPLEMENTATION", "to_state": "BLOCKED"},
                              {"sequence": 3, "from_state": "BLOCKED", "to_state": "IMPLEMENTATION"}]
         self.assertEqual(a, slot("TASK-001"))
@@ -984,7 +982,7 @@ execution_units:
 # Generic default-v6 admission (no contract profile). Transferred from the
 # retired Harness admission suite. Real prepare/arm/claim, slot derivation, Git
 # evidence, refusal observation, topology and CAS publication run; only the
-# approved intent, closed history, preflight receipt and provenance are stubbed.
+# approved intent, closed history and preflight receipt are stubbed.
 # ---------------------------------------------------------------------------
 import copy  # noqa: E402
 import shutil  # noqa: E402
@@ -999,7 +997,6 @@ from tester_stage import ENVELOPE_NAME, PLAN_SLOT, TOKEN_PREFIX  # noqa: E402
 # (context/closed/reconcile) in that module for the rest of the process.
 import knowledge_activation  # noqa: E402,F401
 import knowledge_operations  # noqa: E402,F401
-import knowledge_provenance  # noqa: E402,F401
 import knowledge_recovery  # noqa: E402,F401
 import knowledge_transition  # noqa: E402,F401
 
@@ -1047,6 +1044,7 @@ class DefaultV6AdmissionFixture(NativeEvidenceFixture):
                  "artifacts": {"verification_plan": self.store("fixture-verification-plan", {})["ref"]},
                  "metadata": {"raw_context": {"agent_outputs": []}}}
         self.open_tester(state)
+        k["bound_scope"] = core.scope_identity(state["approval"])
         self.persist(state)
 
         def context(root, value):
@@ -1055,15 +1053,10 @@ class DefaultV6AdmissionFixture(NativeEvidenceFixture):
         def dispatch_identity(root, workflow, state, request, **kwargs):
             value = core.pointer(root, workflow, request["dispatch"])
             return value, value["agent"], "approved_verification"
-        self.provenance_ref = None
-
-        def check_live(root, value, intent):
-            return self.provenance_ref
         for target, side in (("knowledge_core.context", context), ("knowledge_transition.context", context),
                              ("knowledge_core.dispatch_identity", dispatch_identity),
                              ("knowledge_core.closed", lambda *a, **kw: self.records),
                              ("knowledge_core.reconcile", lambda *a, **kw: self.preflight),
-                             ("knowledge_provenance.check_live", check_live),
                              ("knowledge_activation.candidate",
                               lambda root, value: (value["execution"]["project_knowledge"], WORKFLOW)),
                              ("knowledge_transition.validate", lambda *a, **kw: None)):
@@ -1079,9 +1072,6 @@ class DefaultV6AdmissionFixture(NativeEvidenceFixture):
         boundary = {"dispatch_id": did, "state": phase or state["current_state"],
                     "role": role or state["active_agent"], "intent_digest": digest or self.intent_ref["sha256"],
                     "slot_id": core.logical_slot(state, self.intent_ref["sha256"]) if current_slot else "writer-slot"}
-        if self.provenance_ref is not None:
-            boundary.update(intent_provenance=self.provenance_ref,
-                            approval_snapshot=copy.deepcopy(state["approval"]))
         resolution = {"outcome": outcome, "dispatch_id": did}
         if outcome in ("accepted", "failed"):
             # closed() is stubbed: represent an already validated ordinary settlement.

@@ -1609,58 +1609,20 @@ test('VP-022 tester allocation: rejects repinned malformed and expanded allocati
   }
 });
 
-test('VP-022 tester allocation: Python producer and historical reader replay exact v1 and v2 pins', t => {
-  const f = fixture(t);
+test('VP-022 tester allocation: Python producer pins exact v1 and v2 allocations', () => {
   const script = String.raw`
-import copy, hashlib, json, sys
-from pathlib import Path
+import copy, json, sys
 sys.path.insert(0, sys.argv[1])
-from knowledge_bootstrap import canonical_bytes
-from check_knowledge_targets import canonical_digest, CheckError
-from knowledge_core import dispatch_artifact_allocation, matches_artifact_allocation, logical_slot
-from knowledge_recovery import historical_stage
-root = Path(sys.argv[2])
+from knowledge_core import dispatch_artifact_allocation, matches_artifact_allocation
 wf = "wf-test"
 prefix = ".agents/orchestration/runtime/" + wf + "-evidence/"
-def put(name, value):
-    raw = canonical_bytes(value)
-    ref = prefix + name
-    target = root / ref
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(raw)
-    return {"ref": ref, "sha256": hashlib.sha256(raw).hexdigest()}
 rows = []
 for stage in ("PRE_IMPLEMENT_TESTING", "TESTING"):
     for legacy in (True, False):
         did = "tester-" + stage
         allocation = dispatch_artifact_allocation(wf, did, stage, "tester", legacy=legacy)
-        approval = {"status": "approved", "knowledge_approval_ref": "fixture-approved",
-                    "approved_verification_scope": ["test.py"]}
-        intent = {"approval_ref": "fixture-approved", "planned_paths": ["test.py"],
-                  "enabled": False}
-        state = {"workflow_id": wf, "current_state": stage,
-                 "history": [{"sequence": 1, "from_state": "IMPLEMENTATION", "to_state": stage}],
-                 "execution": {"project_knowledge": {}}, "metadata": {"raw_context": {"agent_outputs": []}}}
-        dispatch = put("replay-dispatch.json", {"result_contract": "result-contract/v1",
-            "invocation_kind": "workflow", "workflow_id": wf, "current_state": stage,
-            "agent": "tester", "dispatch_id": did,
-            "mutation_boundary": {"ownership": "test_only", "baseline_required": True, "write_intent": "test_artifacts"}})
-        readiness = put("replay-preflight.json", {"reconcile_contract": "knowledge-reconcile/v2",
-            "runtime_gate": "knowledge-runtime-gate/v1", "phase": "preflight", "workflow_id": wf,
-            "intent_digest": "a"*64, "enabled": False, "findings": [],
-            "latest_result_sha256": None, "outcome": "not_enabled",
-            "transition_authorized": False})
-        boundary = {"contract": "knowledge-core-boundary/v1", "workflow_id": wf, "state": stage,
-            "role": "tester", "dispatch_id": did, "dispatch": dispatch, "entry_sequence": 1,
-            "intent_digest": "a"*64, "slot_id": logical_slot(state, "a"*64),
-            "approval_snapshot": approval, "approval_ref": "fixture-approved",
-            "scope_digest": canonical_digest(["test.py"]), "ownership": "test_only",
-            "allowed_paths": ["test.py"], "preflight": readiness, "artifact_allocation": allocation,
-            "intent_provenance": put("replay-provenance.json", {"intent": put("replay-intent.json", intent)})}
-        boundary_ref = put("replay-boundary.json", boundary)
-        resolution = {"boundary": boundary_ref, "outcome": "not_started"}
-        state["execution"]["project_knowledge"]["boundary_history"] = [put("replay-resolution.json", resolution)]
-        historical_stage(root, state, intent, boundary, resolution, None)
+        boundary = {"state": stage, "role": "tester", "dispatch_id": did, "artifact_allocation": allocation}
+        assert matches_artifact_allocation(wf, boundary), stage
         rejected = []
         for label, change in (
             ("unknown_version", lambda a: a.update(contract="knowledge-core-dispatch-artifact-allocation/v9")),
@@ -1674,18 +1636,12 @@ for stage in ("PRE_IMPLEMENT_TESTING", "TESTING"):
             bad = copy.deepcopy(boundary)
             change(bad["artifact_allocation"])
             assert not matches_artifact_allocation(wf, bad), label
-            try:
-                historical_stage(root, state, intent, bad, resolution, None)
-            except CheckError as exc:
-                assert "Historical per-dispatch artifact allocation differs" in str(exc), str(exc)
-                rejected.append(label)
-            else:
-                raise AssertionError("historical reader accepted " + label)
+            rejected.append(label)
         rows.append({"stage": stage, "legacy": legacy, "allocation": allocation, "rejected": rejected})
 print(json.dumps(rows))
 `;
   const rows = JSON.parse(execFileSync(g1Python,
-    ['-B', '-c', script, path.join(REPO_ROOT, '.agents/scripts'), f.root], {encoding: 'utf8'}));
+    ['-B', '-c', script, path.join(REPO_ROOT, '.agents/scripts')], {encoding: 'utf8'}));
   assert.equal(rows.length, 4);
   for (const {stage, legacy, allocation, rejected} of rows) {
     const prefix = '.agents/orchestration/runtime/wf-test-evidence/', did = 'tester-' + stage;
@@ -2356,7 +2312,6 @@ function p2v011Admitted() {
     'scope-plan quoted path with a space': p2v011Phase('scope-plan',
       '--implementation-plan .agents/plans/demo/implementation-plan.md', '--planned-path "docs/my note.md"'),
     'core-complete': p2v011Phase('core-complete'),
-    'core-history': p2v011Phase('core-history'),
     'helper validate_runtime_state': P2V011_VALIDATE_STATE,
     'helper validate_subagent_dispatch': P2V011_VALIDATE_DISPATCH,
     'helper reconcile': P2V011_RECONCILE,
@@ -2423,7 +2378,7 @@ test('p2-v015: every near-miss of a DEC-004 checkpoint command is refused as a w
   const guard = f.guard();
   const main = f.main();
   const home = P2V011_RUNTIME_SCRIPT;
-  const history = p2v011Phase('core-history');
+  const history = p2v011Phase('core-complete');
   const absolute = file => path.join(f.root, file).replaceAll('\\', '/');
   const near = {
     'arbitrary read of state': `cat ${P2V011_STATE}`,
@@ -2443,9 +2398,10 @@ test('p2-v015: every near-miss of a DEC-004 checkpoint command is refused as a w
     'foreign workflow evidence': p2v011Phase('core-prepare', `--core-request ${P2V015_RUNTIME}/wf-other-evidence/core-request.json`),
     'evidence outside the evidence slot': p2v011Phase('core-prepare', '--core-request docs/my-request.json'),
     'extra operand': `${history} extra`,
-    'request on a requestless phase': p2v011Phase('core-history', P2V011_REQUEST),
+    'request on a requestless phase': p2v011Phase('core-complete', P2V011_REQUEST),
     'missing root': history.replace(' --root .', ''),
-    'missing phase': history.replace(' --phase core-history', ''),
+    'missing phase': history.replace(' --phase core-complete', ''),
+    'retired core-history phase': p2v011Phase('core-history'),
     'duplicate phase': `${history} --phase core-complete`,
     'abbreviated state': history.replace('--state', '--sta'),
     'abbreviated phase': history.replace('--phase', '--pha'),
@@ -2476,7 +2432,7 @@ test('p2-v015: every near-miss of a DEC-004 checkpoint command is refused as a w
     'scope-plan foreign verification-revision': p2v011Phase('scope-plan',
       '--implementation-plan .agents/plans/demo/implementation-plan.md', '--planned-path src/a.py',
       `--verification-revision ${P2V015_RUNTIME}/wf-other-evidence/revision.json`),
-    'verification-revision on another phase': p2v011Phase('core-history',
+    'verification-revision on another phase': p2v011Phase('core-complete',
       `--verification-revision ${p2v011Ev('verification-revision.json')}`),
     'clock check with a runtime path': `python .agents/scripts/check_stage_clock.py --root . --workflow-id wf-x --json --state ${P2V011_STATE}`,
     'stdout redirect': `${history} > out.txt`,

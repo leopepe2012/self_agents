@@ -1,4 +1,4 @@
-"""Recovery and historical audit regressions; no real runner attestation."""
+"""Recovery regressions; no real runner attestation."""
 import sys
 import json
 import tempfile
@@ -13,48 +13,8 @@ import knowledge_recovery as recovery
 from check_knowledge_targets import CheckError, canonical_digest, digest_bytes
 from knowledge_bootstrap import canonical_bytes
 import knowledge_lifecycle as lifecycle
-import knowledge_result_lineage as lineage
 
 _SHARED_G1_BUILD = None
-
-
-class RetainedArtifactSnapshotTests(unittest.TestCase):
-    def setup(self, tmp):
-        root = Path(tmp)
-        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-        (root / ".git/info/exclude").write_text(".agents/orchestration/runtime/\n")
-        folder = root / ".agents/orchestration/runtime/w-evidence"
-        folder.mkdir(parents=True)
-        old = b'{"report":"old"}\n'
-        original = {"ref": ".agents/orchestration/runtime/w-evidence/test-report.json", "sha256": digest_bytes(old)}
-        snap = {"ref": f".agents/orchestration/runtime/w-evidence/core-artifact-{digest_bytes(old)}.bin",
-                "sha256": digest_bytes(old)}
-        (root / original["ref"]).write_bytes(b'{"report":"new"}\n')  # canonical slot overwritten
-        (root / snap["ref"]).write_bytes(old)
-        return root, original, snap, [({}, {"artifact_snapshots": [{"original": original, "snapshot": snap}]})]
-
-    def test_overwritten_canonical_report_resolves_to_retained_snapshot(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root, original, snap, records = self.setup(tmp)
-            retained = lineage.committed_evidence_map(root, "w", records, historical=True)
-            self.assertEqual(lineage.retained_evidence_pointer(original, retained), snap)
-            self.assertEqual(core.pointer(root, "w", lineage.retained_evidence_pointer(original, retained),
-                                          json=False, historical=True), b'{"report":"old"}\n')
-            # A different digest at the same path is never mapped by pathname.
-            other = {"ref": original["ref"], "sha256": "c" * 64}
-            self.assertEqual(lineage.retained_evidence_pointer(other, retained), other)
-
-    def test_tampered_or_misnamed_snapshot_is_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root, original, snap, records = self.setup(tmp)
-            (root / snap["ref"]).write_bytes(b"tampered\n")
-            with self.assertRaises(CheckError):
-                lineage.committed_evidence_map(root, "w", records, historical=True)
-        with tempfile.TemporaryDirectory() as tmp:
-            root, original, snap, records = self.setup(tmp)
-            records[0][1]["artifact_snapshots"][0]["snapshot"] = {"ref": original["ref"], "sha256": original["sha256"]}
-            with self.assertRaises(CheckError):
-                lineage.committed_evidence_map(root, "w", records, historical=True)
 
 
 class RecoveryTests(unittest.TestCase):
@@ -82,7 +42,6 @@ class RecoveryTests(unittest.TestCase):
                  "attempt_id":"e"*64,"tool_call_id":"call","index":0,"reason":"own admission veto"})
             chain=inspect()
             self.assertEqual(chain,{"status":"vetoed","veto":veto})
-            lifecycle.verify_retained(root,workflow,boundary,b,claim,chain,historical=True)
             (root/veto["ref"]).unlink()
             admission=put("admitted",{"contract":"knowledge-core-native-admission/v1","workflow_id":"w",
                  "boundary":boundary,"claim":claim,"dispatch_id":"d","role":"tester","state":"TESTING",
@@ -98,26 +57,7 @@ class RecoveryTests(unittest.TestCase):
                 inspect()
             terminal["child_id"]="actual"
             put("terminal",terminal)
-            chain=inspect()
-            self.assertEqual(chain["status"],"failed")
-            lifecycle.verify_retained(root,workflow,boundary,b,claim,chain,historical=True)
-            terminal["status"]="completed"
-            put("terminal",terminal)
-            with self.assertRaises(CheckError):
-                lifecycle.verify_retained(root,workflow,boundary,b,claim,chain,historical=True)
-
-    def test_historical_pointer_needs_no_git_but_checks_hash(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            ref = ".agents/orchestration/runtime/w-evidence/e.json"
-            target = root / ref
-            target.parent.mkdir(parents=True)
-            target.write_bytes(b'{}')
-            p = {"ref": ref, "sha256": digest_bytes(b'{}')}
-            self.assertEqual(core.pointer(root, "w", p, historical=True), {})
-            target.write_bytes(b'{"changed":true}')
-            with self.assertRaises(CheckError):
-                core.pointer(root, "w", p, historical=True)
+            self.assertEqual(inspect()["status"],"failed")
 
 
 def _host_request(root, method, params, *, reservation=None):
@@ -1180,8 +1120,7 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
     def marker_bytes(path):
         return SessionlessAttemptLifecycleTests._path_bytes(path)
 
-    def test_s5_replace_over_limit_verifies_history(self):
-        from knowledge_recovery import historical
+    def test_s5_replace_over_limit_warns_and_stays_replayable(self):
         over = ["Attempt 6 exceeds slot_attempts=5."]
         held = self.claim_armed(self.base())
         self.assertNotIn("warnings", held["result"])
@@ -1217,10 +1156,6 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
                     self.cancel_payload(self.decision(held, "cancel this workflow")))
         state = json.loads((held["root"] / held["state_ref"]).read_text(encoding="utf-8"))
         self.assertEqual(state["current_state"], "CANCELLED")
-        try:
-            historical(held["root"], state)
-        except CheckError as error:
-            self.fail(f"history refuses the over-limit replacement: {error.code}: {error}")
 
     def veto(self, ctx, reservation=None):
         return host_callback(ctx["root"], ctx["workflow"], ctx["attempt_id"], {
@@ -1334,16 +1269,13 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
             self.refused_rearm(ctx, "other-work", [])
             self.rearm_and_claim(ctx, paths)
 
-        with self.subTest("remediation keeps its exact debt binding and consent"):
+        with self.subTest("remediation keeps its exact debt binding"):
             ctx = self.debted()
-            receipt = self.receipt(ctx)["receipt_id"]
-            paths, refs = [ctx["changed_path"]], [receipt]
-            consent = self.decision(ctx, f"approve remediation of {receipt}")
-            self.submit(ctx, "remediation", "arm",
-                        self.arm_request(ctx, paths, debt_refs=refs, consent=consent))
-            self.refused_rearm(ctx, "other-debt", paths, debt_refs=refs + ["f" * 64], consent=consent)
+            paths, refs = [ctx["changed_path"]], [self.receipt(ctx)["receipt_id"]]
+            self.submit(ctx, "remediation", "arm", self.arm_request(ctx, paths, debt_refs=refs))
+            self.refused_rearm(ctx, "other-debt", paths, debt_refs=refs + ["f" * 64])
             self.refused_rearm(ctx, "debt-dropped", paths)
-            self.rearm_and_claim(ctx, paths, debt_refs=refs, consent=consent)
+            self.rearm_and_claim(ctx, paths, debt_refs=refs)
 
     def test_s3_non_delivery_without_terminal(self):
         from test_runtime_state_publication import drive_omp_hook
@@ -1473,7 +1405,7 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertIsNotNone(active, "an admitted attempt must leave an outstanding boundary")
         return json.loads((ctx["root"] / active["ref"]).read_text(encoding="utf-8"))
 
-    def arm_request(self, ctx, paths, *, debt_refs=None, consent=None):
+    def arm_request(self, ctx, paths, *, debt_refs=None):
         import uuid
         from test_runtime_state_publication import pointer_file
         root, workflow, state_ref = ctx["root"], ctx["workflow"], ctx["state_ref"]
@@ -1492,8 +1424,16 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         request = {"dispatch": dispatch, "allowed_paths": paths, "boundary": boundary,
                    "baseline": baseline, "preflight": preflight}
         if debt_refs is not None:
-            request.update({"debt_refs": debt_refs, "consent": consent})
+            request["debt_refs"] = debt_refs
         return request
+
+    def copy_tree(self, source):
+        import shutil
+        from test_knowledge_candidate_integration import remove_git_dir
+        root = Path(tempfile.mkdtemp(prefix="p2-copy-")).resolve()
+        self.addCleanup(remove_git_dir, root)
+        shutil.copytree(source, root, dirs_exist_ok=True)
+        return root
 
     def test_s6_cr004_disabled_policy_captures_no_registry(self):
         """CR-004 control: without knowledge there are no registry bytes to compare."""
@@ -1621,7 +1561,6 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         settlement = entry.get("settlement")
         self.assertIsInstance(settlement, dict, "an empty delta needs a recorded settlement")
         self.assertEqual(settlement.get("kind"), "empty")
-        self.assertTrue(settlement.get("proof_ref"), "empty settlement must carry replayable tree proof")
         self.assertEqual(self.debt_blockers(view), [])
         self.assertEqual(self.replay(ctx, "empty", "reconcile-snapshot", payload), response)
         self.assertEqual(ctx["git"](root, "rev-parse", "HEAD"), head)
@@ -1873,40 +1812,69 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
             refusal = self.refused(ctx, name, action, payload)
             self.assertIn("integrated_debt", f"{getattr(refusal, 'code', '')} {refusal}", name)
 
-    def test_p2_v007_remediation_without_valid_user_consent_is_refused_and_leaves_debt_open(self):
+    def test_p2_v007_debt_arm_takes_only_well_formed_debt_refs_and_no_consent(self):
+        from knowledge_request_validation import build_request, validate_request
         ctx = self.debted()
-        receipt = self.receipt(ctx)
+        receipt = self.receipt(ctx)["receipt_id"]
         paths = [ctx["changed_path"]]
         attempts = len(self.view(ctx)[0]["attempts"])
-        for index, consent in enumerate((None, True, "approved",
-                                         {"ref": ".agents/orchestration/runtime/missing.json",
-                                          "sha256": "0" * 64})):
-            self.refused(ctx, f"remediation-consent-{index}", "arm", self.arm_request(
-                ctx, paths, debt_refs=[receipt["receipt_id"]], consent=consent))
+        request = self.arm_request(ctx, paths, debt_refs=[receipt])
+        state = json.loads((ctx["root"] / ctx["state_ref"]).read_text(encoding="utf-8"))
+        prepare = {"dispatch": request["dispatch"], "allowed_paths": paths, "debt_refs": [receipt]}
+        core.prepare(ctx["root"], state, prepare)  # control: the debt refs alone prepare
+        validate_request("core-prepare", prepare)
+        with self.subTest(surface="arm without consent"):
+            validate_request("arm", request)
+        malformed = ([], [""], [receipt, receipt], receipt)
+        for index, refs in enumerate((*malformed, ["f" * 64])):
+            self.refused(ctx, f"debt-refs-{index}", "arm", {**request, "debt_refs": refs})
         self.refused(ctx, "ordinary-arm-over-debt", "arm", self.arm_request(ctx, paths))
-        view = self.view(ctx)[0]
-        self.assertEqual(len(self.debt_blockers(view)), 1)
-        self.assertEqual(len(view["attempts"]), attempts, "refusals must not charge an attempt")
-        self.assertEqual(view["outstanding_attempt_ids"], [])
+        for index, refs in enumerate(malformed):
+            with self.subTest(surface="core-prepare", debt_refs=index), self.assertRaises(CheckError):
+                validate_request("core-prepare", {**prepare, "debt_refs": refs})
+
+        # A user decision is no longer part of a debt arm: supplying one is refused, not ignored.
+        decision = self.decision(ctx, f"approve remediation of {receipt}")
+        for value in (None, True):
+            self.refused(ctx, f"debt-consent-{value}", "arm", {**request, "consent": value})
+        consented = {**prepare, "consent": decision}
+        with self.subTest(consent="direct core-prepare"), self.assertRaises(CheckError):
+            core.prepare(ctx["root"], state, consented)
+        with self.subTest(consent="preflight"), self.assertRaises(CheckError):
+            validate_request("core-prepare", consented)
+        with self.subTest(consent="request builder"), self.assertRaises(CheckError):
+            build_request(ctx["root"], state, "core-prepare", {"fields": consented})
+        with self.subTest(consent="host arm"):
+            self.refused(ctx, "debt-consent-decision", "arm", {**request, "consent": decision})
+            view = self.view(ctx)[0]
+            self.assertEqual(len(self.debt_blockers(view)), 1)
+            self.assertEqual(len(view["attempts"]), attempts, "refusals must not charge an attempt")
 
     def test_p2_v007_remediation_admits_only_original_role_phase_and_exact_receipt_path_union(self):
         ctx = self.debted()
         receipt = self.receipt(ctx)
         paths = [ctx["changed_path"]]
         refs = [receipt["receipt_id"]]
-        consent = self.decision(ctx, f"approve tester remediation of {receipt['receipt_id']}")
         beyond = next((path for path in ctx["boundary"]["allowed_paths"] if path != ctx["changed_path"]),
                       "p2_outside_receipt_scope/test_extra.py")
         before = (ctx["root"] / ctx["state_ref"]).read_bytes()
         with self.assertRaises(CheckError):
-            wide = self.arm_request(ctx, paths + [beyond], debt_refs=refs, consent=consent)
+            wide = self.arm_request(ctx, paths + [beyond], debt_refs=refs)
             host_submit(ctx["root"], ctx["workflow"], self.view(ctx)[0]["revision"],
                         f"{ctx['workflow']}:p2-remediation-wide", "arm", wide, host=ctx["host"])
         self.assertEqual((ctx["root"] / ctx["state_ref"]).read_bytes(), before,
                          "scope wider than the receipt paths must not be admitted")
-        response = self.submit(ctx, "remediation", "arm",
-                               self.arm_request(ctx, paths, debt_refs=refs, consent=consent))
+        request = self.arm_request(ctx, paths, debt_refs=refs)
+        response = self.submit(ctx, "remediation", "arm", request)
         self.assertEqual(response["status"], "committed")
+        # A lost reply is answered from the operation record; the same ID never carries another request.
+        armed = (ctx["root"] / ctx["state_ref"]).read_bytes()
+        self.assertEqual(self.replay(ctx, "remediation", "arm", request), response)
+        with self.assertRaises(ctx["operations"].OperationError):
+            self.replay(ctx, "remediation", "arm", self.arm_request(ctx, paths, debt_refs=refs))
+        self.assertEqual((ctx["root"] / ctx["state_ref"]).read_bytes(), armed)
+        self.assertNotIn("consent", {fact["kind"] for group in self.knowledge(ctx)["publications"]
+                                     for fact in group["facts"]})
         boundary = self.active_boundary(ctx)
         self.assertEqual(boundary["role"], ctx["boundary"]["role"], "remediation keeps the receipt role")
         self.assertEqual(boundary["state"], ctx["boundary"]["state"], "remediation keeps the original phase")
@@ -1915,34 +1883,23 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         view = self.view(ctx)[0]
         self.assertEqual(len(view["outstanding_attempt_ids"]), 1)
         self.assertEqual(len(self.debt_blockers(view)), 1, "admission alone settles nothing")
-        second_consent = self.decision(ctx, "re-arm the same unclaimed remediation")
-        rearm = self.arm_request(ctx, paths, debt_refs=refs, consent=second_consent)
+        rearm = self.arm_request(ctx, paths, debt_refs=refs)
         self.assertEqual(self.submit(ctx, "remediation-rearm", "arm", rearm)["status"], "committed")
-
-        def assert_only_rearm_outstanding():
-            self.assertEqual(self.knowledge(ctx)["outstanding_boundary"], rearm["boundary"])
-            self.assertIsNone(self.knowledge(ctx).get("dispatch_claim"))
-            rearmed = self.active_boundary(ctx)["attempt_id"]
-            self.assertNotEqual(rearmed, boundary["attempt_id"])
-            self.assertEqual(self.view(ctx)[0]["outstanding_attempt_ids"], [rearmed])
-
-        assert_only_rearm_outstanding()
-        refusal = self.refused(ctx, "consumed-consent", "arm", self.arm_request(
-            ctx, paths, debt_refs=refs, consent=consent))
-        self.assertEqual(refusal.code, "user_decision_used")
-        assert_only_rearm_outstanding()
-        concurrent = self.arm_request(ctx, paths, debt_refs=refs,
-                                      consent=self.decision(ctx, "a second concurrent remediation"))
+        self.assertEqual(self.knowledge(ctx)["outstanding_boundary"], rearm["boundary"])
+        self.assertIsNone(self.knowledge(ctx).get("dispatch_claim"))
+        rearmed = self.active_boundary(ctx)
+        self.assertNotEqual(rearmed["attempt_id"], boundary["attempt_id"])
+        self.assertEqual(rearmed["attempt"], boundary["attempt"], "the replaced arm is not charged")
+        self.assertEqual(self.view(ctx)[0]["outstanding_attempt_ids"], [rearmed["attempt_id"]])
+        concurrent = self.arm_request(ctx, paths, debt_refs=refs)
         self.claim_armed(ctx)
         self.assertEqual(self.refused(ctx, "second-open-remediation", "arm", concurrent).code, "slot_busy")
 
-    def test_p2_v007_second_failed_remediation_accumulates_debt_and_needs_a_new_decision(self):
+    def test_p2_v007_second_failed_remediation_accumulates_debt_and_binds_every_receipt(self):
         ctx = self.debted()
         first = self.receipt(ctx)
         paths = [ctx["changed_path"]]
-        consent = self.decision(ctx, "approve first remediation")
-        self.submit(ctx, "remediation-1", "arm", self.arm_request(
-            ctx, paths, debt_refs=[first["receipt_id"]], consent=consent))
+        self.submit(ctx, "remediation-1", "arm", self.arm_request(ctx, paths, debt_refs=[first["receipt_id"]]))
         second_ctx = self.drive(ctx, change=True, integrate=True, content=b"p2 failed remediation bytes\n")
         self.fail_delivery(second_ctx)
         second = self.receipt(second_ctx)
@@ -1952,11 +1909,11 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         self.assertEqual(self.receipt(ctx)["receipt_id"], first["receipt_id"], "first receipt stays open")
         self.assertNotIn("arm", view["allowed_actions"])
         refs = [first["receipt_id"], second["receipt_id"]]
-        self.refused(second_ctx, "reused-consent", "arm", self.arm_request(
-            second_ctx, paths, debt_refs=refs, consent=consent))
-        fresh = self.decision(second_ctx, "approve second tester remediation of both receipts")
-        response = self.submit(second_ctx, "remediation-2", "arm", self.arm_request(
-            second_ctx, paths, debt_refs=refs, consent=fresh))
+        for index, ref in enumerate(refs):
+            self.refused(second_ctx, f"partial-debt-{index}", "arm",
+                         self.arm_request(second_ctx, paths, debt_refs=[ref]))
+        response = self.submit(second_ctx, "remediation-2", "arm",
+                               self.arm_request(second_ctx, paths, debt_refs=refs))
         self.assertEqual(response["status"], "committed")
         self.assertEqual(sorted(self.active_boundary(second_ctx)["allowed_paths"]), sorted(paths))
 
@@ -1967,13 +1924,177 @@ class SessionlessIntegratedDebtTests(unittest.TestCase):
         own, foreign = self.receipt(ctx), self.receipt(other)
         self.assertNotEqual(own["receipt_id"], foreign["receipt_id"], "the foreign receipt must be foreign")
         paths = [ctx["changed_path"]]
-        consent = self.decision(ctx, "approve tester remediation")
         for index, refs in enumerate(([own["receipt_id"], foreign["receipt_id"]], [foreign["receipt_id"]])):
-            self.refused(ctx, f"cross-lineage-{index}", "arm", self.arm_request(
-                ctx, paths, debt_refs=refs, consent=consent))
+            self.refused(ctx, f"cross-lineage-{index}", "arm", self.arm_request(ctx, paths, debt_refs=refs))
         view = self.view(ctx)[0]
         self.assertEqual(len(self.debt_blockers(view)), 1)
         self.assertEqual(view["outstanding_attempt_ids"], [])
+
+    # --- A4: a TESTING tester's integrated edit whose report leaves only production failures. ---
+    def open_testing(self, ctx, debt_refs=None):
+        """Open the real tester stage, then arm and claim one TESTING dispatch."""
+        from test_check_result_contract import build_dispatch
+        from test_knowledge_candidate_integration import run_tester_stage
+        from test_runtime_state_publication import pointer_file
+        root, workflow = ctx["root"], ctx["workflow"]
+        state = json.loads((root / ctx["state_ref"]).read_text(encoding="utf-8"))
+        code, out, err = run_tester_stage(["open", "--root", str(root), "--workflow-id", workflow,
+                                           "--case-id", "VP-001", "--requirement-id", "REQ-001",
+                                           "--testing-source-state", state["testing"]["source_state"],
+                                           "--report", state["artifacts"]["implementation_report"]])
+        self.assertEqual(code, 0, out + err)
+        dispatch = build_dispatch(
+            workflow_id=workflow, dispatch_id="a4-template", current_state="TESTING", agent="tester",
+            variant="tester.verify", allowed_events=["tests_passed", "production_failure", "testing_blocked"],
+            mutation_boundary={"ownership": "test_only", "write_intent": "test_artifacts",
+                               "baseline_required": True})
+        dispatch["agent_config"]["repository_root"] = str(root)
+        template = pointer_file(root, f".agents/orchestration/runtime/{workflow}-evidence/a4-template.json", dispatch)
+        request = self.arm_request({**ctx, "boundary": {"dispatch": template}}, ["tests/test_refund.py"],
+                                   debt_refs=debt_refs)
+        ctx["round"] += 1
+        self.submit(ctx, f"a4-arm-{ctx['round']}", "arm", request)
+        return self.claim_armed(ctx)
+
+    def testing_base(self):
+        """A TESTING workspace before its stage opens, selecting two cases."""
+        ctx = self.base("pre_open_testing")
+        state = json.loads((ctx["root"] / ctx["state_ref"]).read_text(encoding="utf-8"))
+        plan_path = ctx["root"] / state["artifacts"]["test_execution_plan"]
+        plan = json.loads(plan_path.read_bytes())
+        plan["selected_cases"]["direct"] = ["VP-001", "VP-002"]
+        plan_path.write_bytes(canonical_bytes(plan))
+        return ctx
+
+    def deliver_testing(self, armed, failures, *, event, delta=True):
+        """Run the claimed tester attempt and finalize its sealed `failed` report over exactly `failures`
+        ({case_id: classification}); cases absent from it did not run. Returns (ctx, finalize request)."""
+        from test_check_result_contract import GATE, build_evidence, build_result
+        from test_knowledge_candidate_integration import run_tester_stage
+        from test_runtime_state_publication import pointer_file
+        started = self.start_attempt(armed)
+        root, workflow, state_ref = (started[key] for key in ("root", "workflow", "state_ref"))
+        changed = [started["changed_path"]] if delta else []
+        ctx = self.finish_attempt(started, change=delta, integrate=delta,
+                                  content=f"a4 test edit round {started['round']}\n".encode())
+        if not delta:
+            self.submit(ctx, f"a4-empty-{ctx['round']}", "reconcile-snapshot", {
+                "attempt_id": ctx["attempt_id"], "oid": ctx["snapshot"]["oid"],
+                "expected_old_oid": ctx["base_oid"], "decision": "integrate"})
+        prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
+        state = json.loads((root / state_ref).read_text(encoding="utf-8"))
+        token = state["execution"]["dispatch_return"]["cycle_token"]
+        artifacts = state["artifacts"]
+        plan = json.loads((root / artifacts["test_execution_plan"]).read_bytes())
+        report_ref = prefix + "test-report.json"
+        pointer_file(root, report_ref, {
+            "status": "failed", "cycle_token": token,
+            "verification_plan_ref": artifacts["verification_plan"],
+            "test_execution_plan_ref": artifacts["test_execution_plan"],
+            "source_change_ref": plan["source_change_ref"],
+            "testing_source_state": state["testing"]["source_state"],
+            "case_results": [{"case_id": case, "result": "failed", "evidence_mode": "executed",
+                              "evidence_refs": [artifacts["implementation_report"]]} for case in failures],
+            "conclusion": {"result": "failed", "blocking_failures": list(failures)},
+            "failures": [{"case_id": case, "classification": value, "probable_cause": "fixture failure"}
+                         for case, value in failures.items()]})
+        artifacts["test_report"] = report_ref
+        self.submit(ctx, f"a4-report-{ctx['round']}", "ordinary-publish", {
+            "candidate": pointer_file(root, prefix + f"a4-candidate-{ctx['round']}.json", state)})
+        code, out, err = run_tester_stage(["close", "--root", str(root), "--workflow-id", workflow])
+        self.assertEqual(code, 0, out + err)
+
+        dispatch = json.loads((root / ctx["boundary"]["dispatch"]["ref"]).read_text(encoding="utf-8"))
+        did = dispatch["dispatch_id"]
+        payload = build_result(root, workflow_id=workflow, dispatch_id=did, agent="tester",
+                               executor_agent="tester", current_state="TESTING", variant="tester.verify",
+                               proposed_event=event, changed_paths=changed)
+        payload["context_preflight"]["role_instruction"] = ".agents/agent_instructions/tester.md"
+        payload["result"] = {"test_report": {"status": "failed", "cycle_token": token, "report_ref": report_ref}}
+        state = json.loads((root / state_ref).read_text(encoding="utf-8"))
+        request = {"boundary": state["execution"]["project_knowledge"]["outstanding_boundary"],
+                   "return": pointer_file(root, prefix + f"a4-return-{did}.json", payload),
+                   "ordinary_evidence": pointer_file(root, prefix + f"a4-ordinary-{did}.json", build_evidence(
+                       dispatch_id=did, baseline_ref=ctx["boundary"]["baseline"]["ref"],
+                       actual_changed_paths=changed, gate_paths_read=[GATE]))}
+        response = self.submit(ctx, f"a4-finalize-{ctx['round']}", "finalize-return", request)
+        self.assertIs(response["result"]["ordinary_success"], False)
+        return ctx, request
+
+    def route_to_implementation(self, ctx, delivery_return):
+        from knowledge_transition import build_decision
+        from test_runtime_state_publication import pointer_file
+        state = json.loads((ctx["root"] / ctx["state_ref"]).read_text(encoding="utf-8"))
+        decision = pointer_file(
+            ctx["root"], f".agents/orchestration/runtime/{ctx['workflow']}-evidence/a4-production.json",
+            build_decision(ctx["root"], state, "production_failure", "IMPLEMENTATION",
+                           {"rationale": "only production failures remain", "evidence": [delivery_return]}))
+        return {"event": "production_failure", "target": "IMPLEMENTATION", "decision": decision}
+
+    def fork(self, ctx):
+        root = self.copy_tree(ctx["root"])
+        return {**ctx, "root": root, "host": type(ctx["host"])(root), "revisions": {}}
+
+    def test_a4_first_testing_delivery_with_only_production_failures_leaves_no_debt(self):
+        # Partial report: VP-001 still fails, so VP-002 was never run.
+        ctx, request = self.deliver_testing(self.open_testing(self.testing_base()),
+                                            {"VP-001": "production_code"}, event="production_failure")
+        view, entry = self.view(ctx)
+        self.assertEqual(self.debt_blockers(view), [], "the delivered test part is settled")
+        self.assertEqual(entry["delivery"], "failed", "settling debt is not a passed delivery")
+        self.assertEqual(entry["settlement"]["kind"], "delivered")
+        self.submit(ctx, "a4-route", "transition-publish", self.route_to_implementation(ctx, request["return"]))
+        state = json.loads((ctx["root"] / ctx["state_ref"]).read_text(encoding="utf-8"))
+        self.assertEqual(state["current_state"], "IMPLEMENTATION")
+
+    def test_a4_testing_debt_settles_once_only_production_failures_remain_and_withdrawal_reopens_it(self):
+        mixed = {"VP-001": "production_code", "VP-002": "test_artifact"}
+        ctx, _ = self.deliver_testing(self.open_testing(self.testing_base()), mixed, event="testing_blocked")
+        first = self.receipt(ctx)["receipt_id"]
+        self.assertEqual(len(self.debt_blockers(self.view(ctx)[0])), 1, "a mixed report leaves the edit indebted")
+        marker = self.decision(ctx, "forward-progress probe")
+        refusal = self.refused(ctx, "a4-route-over-debt", "transition-publish",
+                               {"event": "production_failure", "target": "IMPLEMENTATION", "decision": marker})
+        self.assertIn("integrated_debt", f"{refusal.code} {refusal}")
+
+        ctx, _ = self.deliver_testing(self.open_testing(ctx, [first]), mixed, event="testing_blocked")
+        second = self.receipt(ctx)["receipt_id"]
+        self.assertEqual(len(self.debt_blockers(self.view(ctx)[0])), 2, "a mixed repair joins the debt")
+
+        with self.subTest(delta="empty"):
+            done = self.fork(ctx)
+            done, request = self.deliver_testing(self.open_testing(done, [first, second]),
+                                                 {"VP-001": "production_code"}, event="production_failure",
+                                                 delta=False)
+            self.assertEqual(self.debt_blockers(self.view(done)[0]), [])
+            self.submit(done, "a4-route", "transition-publish",
+                        self.route_to_implementation(done, request["return"]))
+
+        ctx, request = self.deliver_testing(self.open_testing(ctx, [first, second]),
+                                            {"VP-001": "production_code"}, event="production_failure")
+        third = self.receipt(ctx)["receipt_id"]
+        view, entry = self.view(ctx)
+        self.assertEqual(self.debt_blockers(view), [])
+        self.assertEqual((entry["delivery"], entry["settlement"]["kind"]), ("failed", "delivered"))
+        self.assertEqual([item["settlement"]["kind"] for item in view["attempts"]
+                          if (item.get("receipt") or {}).get("receipt_id") in (first, second)],
+                         ["remediated", "remediated"])
+
+        # Withdrawing what settled the debt reopens it; a reverted receipt stays reverted.
+        for label, kind, target, reopened in (
+                ("invalidate-return", "invalidate", {"kind": "evidence", "ref": request["return"]}, 3),
+                ("invalidate-receipt", "invalidate", third, 3),
+                ("revert-receipt", "revert", third, 2)):
+            with self.subTest(withdrawal=label):
+                copied = self.fork(ctx)
+                self.submit(copied, "a4-withdraw", "successor", self.successor_payload(
+                    kind, target, "withdraw the settling return", self.decision(copied, label)))
+                view, entry = self.view(copied)
+                self.assertEqual(len(self.debt_blockers(view)), reopened, view["blockers"])
+                if kind == "revert":
+                    self.assertEqual(entry["settlement"]["kind"], "reverted")
+
+        self.submit(ctx, "a4-route", "transition-publish", self.route_to_implementation(ctx, request["return"]))
 
     # --- VP-018 / PRE-O-020 (REQ-002, REQ-011; design 12.34): launch and accepted-delivery counters. ---
     def p2_counters(self, ctx):
@@ -2053,16 +2174,17 @@ class S6IntegratedDebtTests(unittest.TestCase):
     PREPARE_DEBT = True
     (git_run, claim_armed, start_attempt, finish_attempt, submit, replay, view, knowledge, decision, receipt,
      debt_blockers, resolution, assert_not_delivered, arm_request, return_request, replacement,
-     claim_replacement, active_boundary) = (SessionlessIntegratedDebtTests.__dict__[name] for name in (
+     claim_replacement, active_boundary, copy_tree) = (SessionlessIntegratedDebtTests.__dict__[name] for name in (
         "git_run", "claim_armed", "start_attempt", "finish_attempt", "submit", "replay", "view", "knowledge",
         "decision", "receipt", "debt_blockers", "resolution", "assert_not_delivered", "arm_request",
-        "return_request", "replacement", "claim_replacement", "active_boundary"))
+        "return_request", "replacement", "claim_replacement", "active_boundary", "copy_tree"))
     non_deliver, reason, refused = (SessionlessIntegratedDebtTests.__dict__[name] for name in (
         "non_deliver", "reason", "refused"))
 
     @classmethod
     def setUpClass(cls):
         import shutil
+        import test_knowledge_candidate_integration as integration
         from test_knowledge_candidate_integration import CandidateIntegrationTests, remove_git_dir
 
         class Captured(Exception):
@@ -2079,6 +2201,18 @@ class S6IntegratedDebtTests(unittest.TestCase):
                 shutil.copytree(root, cls.capture, dirs_exist_ok=True)
                 raise Captured
 
+        def publish_without_completion(root, ref, expected, request, real=integration.publish_transition, **kwargs):
+            # N1, checked at submit: the first missing-knowledge publication is tried bare on the real state.
+            if cls.unproved is None and request.get("event") == "findings_found" and "completion" in request:
+                before = (root / ref).read_bytes()
+                try:
+                    real(root, ref, expected, {key: value for key, value in request.items() if key != "completion"})
+                    refusal = "accepted"
+                except CheckError as exc:
+                    refusal = str(exc)
+                cls.unproved = (refusal, (root / ref).read_bytes() == before)
+            return real(root, ref, expected, request, **kwargs)
+
         def host_implementation(root, state_ref, workflow, path, content):
             from test_runtime_state_publication import OperationsHost, require_operations_module
             for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid"),
@@ -2093,12 +2227,13 @@ class S6IntegratedDebtTests(unittest.TestCase):
                             "s6-source", success=True)
 
         shell, driver = Shell(), cls()
-        cls.capture = None
+        cls.capture = cls.unproved = None
         try:
-            shell.run_stages(
-                lifecycle=True, active_v6=True, capture="greenfield", s6="b2", remediation="production",
-                expand_scope=True, remediation_units=True, planning_trace=True, open_capture=open_capture,
-                host_attempt=host_implementation)
+            with patch.object(integration, "publish_transition", publish_without_completion):
+                shell.run_stages(
+                    lifecycle=True, active_v6=True, capture="greenfield", s6="b2", remediation="production",
+                    expand_scope=True, remediation_units=True, planning_trace=True, open_capture=open_capture,
+                    host_attempt=host_implementation)
         except Captured:
             pass
         finally:
@@ -2106,14 +2241,6 @@ class S6IntegratedDebtTests(unittest.TestCase):
             shell.doCleanups()
         if cls.capture is None:
             raise AssertionError("B2 never armed a documents-only REMEDIATION dispatch")
-
-    def copy_tree(self, source):
-        import shutil
-        from test_knowledge_candidate_integration import remove_git_dir
-        root = Path(tempfile.mkdtemp(prefix="s6-debt-")).resolve()
-        self.addCleanup(remove_git_dir, root)
-        shutil.copytree(source, root, dirs_exist_ok=True)
-        return root
 
     def s6(self):
         """A private copy, committed clean, with the documents-only repair re-armed on that HEAD."""
@@ -2173,10 +2300,8 @@ class S6IntegratedDebtTests(unittest.TestCase):
         return (ctx, *self.finalize(ctx, name, success=True, delta=False))
 
     def arm_debt(self, ctx):
-        """The consented narrow arm: exactly the integrated receipt's path."""
-        receipt = self.receipt(ctx)["receipt_id"]
-        consent = self.decision(ctx, f"approve index remediation of {receipt}")
-        request = self.arm_request(ctx, [S6_INDEX], debt_refs=[receipt], consent=consent)
+        """The narrow debt arm: exactly the integrated receipt's path."""
+        request = self.arm_request(ctx, [S6_INDEX], debt_refs=[self.receipt(ctx)["receipt_id"]])
         self.assertEqual(self.submit(ctx, "s6-remediation", "arm", request)["status"], "committed")
         boundary = self.active_boundary(ctx)
         self.assertEqual(boundary["allowed_paths"], [S6_INDEX])
@@ -2189,15 +2314,6 @@ class S6IntegratedDebtTests(unittest.TestCase):
         view = self.view(ctx)[0]
         self.assertEqual(self.debt_blockers(view), [])
         self.assertEqual(view["outstanding_attempt_ids"], [])
-
-    def audit(self, ctx):
-        """The historical audit reads terminal workflows only, so end this one through the host `cancel`."""
-        response = self.submit(ctx, "s6-end", "cancel", {
-            "user_decision_ref": self.decision(ctx, "end the fixture workflow after the debt settled")})
-        self.assertEqual(response["status"], "committed")
-        state = self.state(ctx)
-        self.assertEqual(recovery.historical(ctx["root"], state)["resolution_count"],
-                         len(state["execution"]["project_knowledge"]["boundary_history"]))
 
     def assert_retained_checks(self, ctx):
         """`context` accepts the integrated index; an unrepaired doc or a retained source edit is stale."""
@@ -2218,7 +2334,7 @@ class S6IntegratedDebtTests(unittest.TestCase):
                         target.write_bytes(original)
                 core.context(ctx["root"], self.state(ctx))
 
-    def test_s6_case_5_10_consented_index_remediation_settles_audits_and_replays(self):
+    def test_s6_case_5_10_index_remediation_settles_and_replays(self):
         repair = self.start_attempt(self.claim_armed(self.arm_debt(self.debted())))
         self.assert_retained_checks(repair)
         repair, request, response = self.settle_unchanged(repair, "s6-repair")
@@ -2227,22 +2343,17 @@ class S6IntegratedDebtTests(unittest.TestCase):
         before = (repair["root"] / repair["state_ref"]).read_bytes()
         self.assertEqual(self.replay(repair, "s6-repair", "finalize-return", request), response)
         self.assertEqual((repair["root"] / repair["state_ref"]).read_bytes(), before)
-        self.audit(repair)
-        terminal = (repair["root"] / repair["state_ref"]).read_bytes()
-        self.assertEqual(self.replay(repair, "s6-repair", "finalize-return", request), response)
-        self.assertEqual((repair["root"] / repair["state_ref"]).read_bytes(), terminal)
 
     def test_s6_case_6_7_only_the_receipt_union_with_its_arm_evidence_is_admitted(self):
         from test_runtime_state_publication import claim_payload_for_state
         ctx = self.debted()
         receipt = self.receipt(ctx)["receipt_id"]
-        consent = self.decision(ctx, f"approve index remediation of {receipt}")
         before = (ctx["root"] / ctx["state_ref"]).read_bytes()
         only_index = r"must write exactly: \.agents/domain/index\.md$"
         both = r"must write exactly: \.agents/domain/index\.md, \.agents/domain/shop/refund\.md$"
         for paths in ([S6_INDEX, S6_DOC], [S6_DOC]):
             with self.subTest(paths=paths), self.assertRaisesRegex(CheckError, only_index):
-                self.arm_request(ctx, paths, debt_refs=[receipt], consent=consent)
+                self.arm_request(ctx, paths, debt_refs=[receipt])
         with self.subTest(debt_refs=None), self.assertRaisesRegex(CheckError, both):
             self.arm_request(ctx, [S6_INDEX])
         self.assertEqual((ctx["root"] / ctx["state_ref"]).read_bytes(), before)
@@ -2258,100 +2369,16 @@ class S6IntegratedDebtTests(unittest.TestCase):
         with self.assertRaisesRegex(CheckError, both):
             core.claim_dispatch(root, {**state, "operation_head": preimage}, payload)
 
-    def test_s6_case_7_replay_refuses_a_settled_narrow_boundary_without_its_arm_evidence(self):
-        ctx = self.debted()
-        preimage = self.state(ctx)["operation_head"]
-        repair = self.settle_unchanged(self.start_attempt(self.claim_armed(self.arm_debt(ctx))), "s6-repair")[0]
-        self.assert_settled(repair)
-        # The per-boundary replay of the audit. Unlinking the arm after the terminal `cancel` would also unlink
-        # the cancel itself, so the whole-workflow audit cannot isolate the missing arm.
-        state, boundary, resolution, replay_boundary = self.boundary_replay(repair)
-        self.assertEqual(boundary["allowed_paths"], [S6_INDEX])
-        # N2: the same committed arm under a settled boundary that claims every document.
-        from test_knowledge_candidate_integration import _claiming
-        forged, new, swaps = _claiming(repair["root"], state, resolution["boundary"], [S6_INDEX, S6_DOC])
-        with self.subTest(n2="historical stage"), self.assertRaisesRegex(
-                CheckError, "Missing-knowledge repair must write exactly"):
-            replay_boundary(forged, self.swapped(repair, resolution, swaps), core.pointer(
-                repair["root"], repair["workflow"], new, historical=True))
-        with self.subTest(n2="live context of the closed boundary"), self.assertRaisesRegex(
-                CheckError, "Missing-knowledge repair must write exactly"):
-            core.context(repair["root"], forged)
-        replay_boundary(state, resolution)  # control: with its arm evidence the settled boundary replays
-        with self.assertRaisesRegex(CheckError, "Missing-knowledge repair must write exactly"):
-            replay_boundary({**state, "operation_head": preimage}, resolution)
-
-    def boundary_replay(self, ctx):
-        """`historical_stage` over the last settled boundary, with its state and resolution left to the caller."""
-        root, state = ctx["root"], self.state(ctx)
-        k = state["execution"]["project_knowledge"]
-        records = core.closed(root, ctx["workflow"], k, historical=True)
-        boundary, resolution = records[-1]
-        previous = next((entry["receipt"] for old, entry in reversed(records[:-1]) if entry.get("receipt")
-                         and old["contract"] == core.MUTATION
-                         and old["intent_digest"] == boundary["intent_digest"]), None)
-        intent = core.pointer(root, ctx["workflow"], k["intent"], historical=True)
-
-        def replay_boundary(value, entry, recorded=boundary):
-            recovery.historical_stage(root, value, intent, recorded, entry, previous,
-                                      prior_records=records[:-1])
-
-        return state, boundary, resolution, replay_boundary
-
-    def swapped(self, ctx, resolution, swaps):
-        """The rewritten file of `resolution` among `swaps`."""
-        new, = [new for old, new in swaps
-                if json.loads((ctx["root"] / old["ref"]).read_bytes()) == resolution]
-        return core.pointer(ctx["root"], ctx["workflow"], new, historical=True)
-
-    def test_s6_n1_review_entry_without_its_completion_must_prove_its_route(self):
-        """N1: an accepted review without a completion pointer or advisor route is no ordinary findings entry."""
-        from knowledge_transition_history import missing_knowledge_repair
-        from test_runtime_state_publication import pointer_file
-        ctx = self.s6()
-        root, workflow, state = ctx["root"], ctx["workflow"], self.state(ctx)
-        k = state["execution"]["project_knowledge"]
-        records = core.closed(root, workflow, k)
-        history = state["history"]
-        edge = next(i for i in reversed(range(len(history)))
-                    if history[i]["from_state"] == "CODE_REVIEW" and history[i].get("ordinary_decision"))
-        position = sum(bool(h.get("ordinary_decision")) for h in history[:edge])
-        value = core.pointer(root, workflow, k["transition_provenance"][position])
-        self.assertIsNotNone(value["completion"])
-        prefix = f".agents/orchestration/runtime/{workflow}-evidence/"
-        damaged = copy.deepcopy(state)
-        damaged["execution"]["project_knowledge"]["transition_provenance"][position] = pointer_file(
-            root, prefix + "s6-no-completion.json", {**value, "completion": None})
-
-        dispatch = core.pointer(root, workflow, ctx["boundary"]["dispatch"])
-        dispatch = pointer_file(root, prefix + "s6-n1-dispatch.json", {**dispatch, "dispatch_id": "s6-n1"})
-
-        def prepare(value, paths):
-            idle = copy.deepcopy(value)  # nothing held: ordinary scope rules would apply to the first arm
-            idle["execution"]["project_knowledge"]["outstanding_boundary"] = None
-            return core.prepare(root, idle, {"dispatch": dispatch, "allowed_paths": paths})
-
-        documents = [S6_INDEX, S6_DOC]
-        extension = ["src/refund/additional.py"]
-        with self.subTest(control="intact entry, also after a blocked review"):
-            self.assertEqual(missing_knowledge_repair(root, state, records), documents)
-            blocked = {**state, "history": [*history, {**history[-1], "from_state": "CODE_REVIEW",
-                                                       "event": "blocked", "to_state": "BLOCKED"}]}
-            self.assertEqual(missing_knowledge_repair(root, blocked, records), documents)
-            prepare(state, documents)
-            with self.assertRaisesRegex(CheckError, "Missing-knowledge repair must write exactly"):
-                prepare(state, extension)
-        refusal = "Route differs from the ordinary return it applies"
-        with self.subTest(n1="repair selector"), self.assertRaisesRegex(CheckError, refusal):
-            missing_knowledge_repair(root, damaged, records)
-        with self.subTest(n1="ordinary scope dispatch"), self.assertRaisesRegex(CheckError, refusal):
-            prepare(damaged, extension)
+    def test_s6_n1_accepted_review_cannot_leave_on_findings_found_without_completion(self):
+        """N1: without its completion receipt or an advisor route an accepted review is no findings entry."""
+        refusal, state_kept = self.unproved
+        self.assertIn("Ordinary accepted return differs from proposed event", refusal)
+        self.assertTrue(state_kept)
 
     def test_s6_n2_narrow_debt_arm_refuses_a_boundary_claiming_every_document(self):
         """N2: the recorded arm binds the index receipt only, at claim, resolution and live context."""
         from knowledge_execution_units import current_projection, verify_boundary
         from knowledge_operations import remediation_scope
-        from knowledge_transition_history import repair_scope
         from test_knowledge_candidate_integration import _claiming
         from test_runtime_state_publication import claim_payload_for_state
         documents = [S6_INDEX, S6_DOC]
@@ -2362,8 +2389,6 @@ class S6IntegratedDebtTests(unittest.TestCase):
         forged, new, _ = _claiming(root, state, state["execution"]["project_knowledge"]["outstanding_boundary"],
                                    documents)
         boundary = core.pointer(root, workflow, new)
-        k = forged["execution"]["project_knowledge"]
-        records = core.closed(root, workflow, k)
         # control: the real lookup of the committed arm still answers with the index receipt alone
         self.assertEqual(remediation_scope(root, forged, boundary), [S6_INDEX])
         payload, _ = claim_payload_for_state(root, workflow, armed["state_ref"])
@@ -2371,8 +2396,6 @@ class S6IntegratedDebtTests(unittest.TestCase):
         from test_runtime_state_publication import pointer_file
         claim = pointer_file(root, f".agents/orchestration/runtime/{workflow}-evidence/s6-n2-claim.json",
                              {**claim, "boundary": new})
-        with self.subTest(n2="recorded-boundary lookup"), self.assertRaisesRegex(CheckError, refusal):
-            repair_scope(root, forged, records, documents, boundary=boundary)
         with self.subTest(n2="claim"), self.assertRaisesRegex(CheckError, refusal):
             core.claim_dispatch(root, forged, {"boundary": new, "claim": claim})
         with self.subTest(n2="live context of the open boundary"), self.assertRaisesRegex(CheckError, refusal):
@@ -2402,8 +2425,7 @@ class S6IntegratedDebtTests(unittest.TestCase):
         ctx["changed_paths"] = [S6_INDEX, S6_DOC]
         self.finalize(ctx, "s6-fail", success=False)
         receipt = self.receipt(ctx)["receipt_id"]
-        consent = self.decision(ctx, f"approve both documents of {receipt}")
-        request = self.arm_request(ctx, [S6_INDEX, S6_DOC], debt_refs=[receipt], consent=consent)
+        request = self.arm_request(ctx, [S6_INDEX, S6_DOC], debt_refs=[receipt])
         self.assertEqual(self.submit(ctx, "s6-remediation", "arm", request)["status"], "committed")
         claimed = self.claim_armed({**ctx, "boundary": self.active_boundary(ctx)})
         self.assertEqual(claimed["boundary"]["allowed_paths"], [S6_INDEX, S6_DOC])
@@ -2417,10 +2439,9 @@ class S6IntegratedDebtTests(unittest.TestCase):
         from knowledge_projection import fold
         receipts = fold(k, lambda ref: core.pointer(ctx["root"], ctx["workflow"], ref))["receipts"]
         source, = [rid for rid, receipt in receipts.items() if receipt["paths"] == [S6_SOURCE]]
-        consent = self.decision(ctx, f"approve source remediation of {source}")
         before = (ctx["root"] / ctx["state_ref"]).read_bytes()
         with self.assertRaisesRegex(CheckError, "Debt remediation must stay inside"):
-            self.arm_request(ctx, [S6_SOURCE], debt_refs=[source], consent=consent)
+            self.arm_request(ctx, [S6_SOURCE], debt_refs=[source])
         self.assertEqual((ctx["root"] / ctx["state_ref"]).read_bytes(), before)
 
     def retried_after_undelivered_index(self):
@@ -2450,27 +2471,6 @@ class S6IntegratedDebtTests(unittest.TestCase):
                 index.write_bytes(S6_INDEX_BYTES)
                 self.finalize(ctx, "s6-restored", success=success)
 
-    def test_s6_cr004_replay_refuses_index_byte_drift_in_retained_receipts(self):
-        from test_runtime_state_publication import pointer_file
-        # `changed`: preflight without the row, result with it. `unchanged`: the retry that writes nothing.
-        for name in ("changed", "unchanged"):
-            with self.subTest(control=name):
-                ctx = (self.debted() if name == "changed" else
-                       self.settle_unchanged(self.retried_after_undelivered_index(), "s6-repair")[0])
-                state, boundary, resolution, replay_boundary = self.boundary_replay(ctx)
-                replay_boundary(state, resolution)
-
-        receipt = core.pointer(ctx["root"], ctx["workflow"], resolution["receipt"], historical=True)
-        prefix = f".agents/orchestration/runtime/{ctx['workflow']}-evidence/"
-
-        def repinned(name, value):
-            return {**resolution, "receipt": pointer_file(ctx["root"], prefix + name, value)}
-
-        replay_boundary(state, repinned("s6-same-receipt.json", receipt))  # control: repinning alone passes
-        with self.assertRaisesRegex(CheckError, "Registry bytes changed after preflight") as drifted:
-            replay_boundary(state, repinned("s6-drifted-receipt.json", {**receipt, "registry_digest": "0" * 64}))
-        self.assertEqual((drifted.exception.code, drifted.exception.path), ("registry_conflict", S6_INDEX))
-
     def test_s6_case_9_replacement_claim_keeps_the_narrow_scope_and_arm_binding(self):
         held = self.claim_armed(self.arm_debt(self.debted()))
         before = (held["root"] / held["state_ref"]).read_bytes()
@@ -2479,7 +2479,7 @@ class S6IntegratedDebtTests(unittest.TestCase):
                 self.arm_request(held, paths)
         self.assertEqual((held["root"] / held["state_ref"]).read_bytes(), before)
         self.assertEqual(len(self.debt_blockers(self.view(held)[0])), 1)
-        payload = self.replacement(held)  # no debt_refs and no new consent
+        payload = self.replacement(held)  # no debt_refs: the claim inherits the binding
         replaced = self.claim_replacement(held, "s6-replace", payload)
         self.assertEqual(replaced["boundary"]["allowed_paths"], [S6_INDEX])
         self.assert_not_delivered(held)
@@ -2491,7 +2491,6 @@ class S6IntegratedDebtTests(unittest.TestCase):
                          replaced["attempt_id"])
         self.assertEqual(self.replay(replaced, "s6-replaced", "finalize-return", request), response)
         self.assertEqual((replaced["root"] / replaced["state_ref"]).read_bytes(), after)
-        self.audit(replaced)
 
 
 if __name__ == "__main__":

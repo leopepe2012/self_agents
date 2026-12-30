@@ -9,12 +9,12 @@ PUBLISH_OPERATIONS=(
     "bind","arm","review-arm","claim","complete",
     "non-delivery","successor",
 )
-# Every host submit action (CR-001): its request carries exactly the declared fields, so an
-# unknown field is refused before any lookup or write and never reaches the publication log.
+# Every host submit action (CR-001), and the prepare before an arm: the request carries exactly the declared
+# fields, so an unknown field is refused before any lookup or write and never reaches the publication log.
 EXACT_OPERATIONS=frozenset(PUBLISH_OPERATIONS)|{"bootstrap-publish","ordinary-publish","transition-publish",
-                                                "reconcile-snapshot","cancel"}
+                                                "reconcile-snapshot","cancel","core-prepare"}
 # Declared optional fields of those actions (keyed like `fields`); their shape is checked below.
-_OPTIONAL={"core-arm":{"debt_refs","consent"},
+_OPTIONAL={"core-arm":{"debt_refs"},"core-prepare":{"debt_refs"},
            "bind":{"revision_decision"},"transition-publish":{"completion"},
            "finalize-return":{"review_report"}}
 # Command (3), design §5.1: every correction kind shares one payload and one validation.
@@ -111,9 +111,9 @@ def validate_request(operation,request):
             fields={**fields,"revision_decision":"EvidencePointer"}
     if operation=="activation-plan" and "verification_revision" in request:
         fields={**fields,"verification_revision":"EvidencePointer"}
-    # Remediation (design §4.4): open debt receipts and the user's fresh decision, always together.
-    if aliases.get(operation,operation)=="core-arm" and ("debt_refs" in request or "consent" in request):
-        fields={**fields,"debt_refs":"receipt ID list","consent":"EvidencePointer"}
+    # Remediation (design §4.4) names its open debt receipts.
+    if declared in ("core-arm","core-prepare") and "debt_refs" in request:
+        fields={**fields,"debt_refs":"receipt ID list"}
     for field,expected in fields.items():
         hint="generate_completion_receipt" if field=="completion" else "supply_required_request_field"
         if field not in request:

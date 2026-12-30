@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkpointVerdict, completionAssessment, validateRetainedAssessment, transcriptDriftIssues, workspaceFingerprint } from './advisor-reconciliation-enforcement.mjs';
+import { checkpointVerdict, completionAssessment, transcriptDriftIssues, workspaceFingerprint } from './advisor-reconciliation-enforcement.mjs';
 import { workflowInventory, recordAnswer, digest } from './advisor-session.mjs';
 import { advisorReportRef, writeAdvisorReconciliationHtmlReport, writeAdvisorReconciliationMarkdownReport } from './advisor-reconciliation-report.mjs';
 import {
@@ -12,7 +12,7 @@ import {
   syncAcceptedDispatchHints, applyConcernDisposition, unresolvedConcerns
 } from './advisor-reconciliation-core.mjs';
 
-const commands = ['register', 'sync-dispatches', 'reconcile', 'review', 'decide', 'collect', 'check', 'summary', 'report', 'workflow-inventory', 'workflow-answer', 'completion-assessment', 'validate-completion-assessment'];
+const commands = ['register', 'sync-dispatches', 'reconcile', 'review', 'decide', 'collect', 'check', 'summary', 'report', 'workflow-inventory', 'workflow-answer', 'completion-assessment'];
 /** `checkpoint` is the only advisor mode. Retired observe/enforce records are refused, never relabelled. */
 function advisorMode(runtime) {
   const mode = runtime?.execution?.advisor_reconciliation?.mode;
@@ -36,11 +36,6 @@ export function run(argv) {
   if(command==='workflow-inventory' && flags.unassigned==='true') return workflowInventory(root,null);
   if(!flags['workflow-id']) throw Error('--workflow-id required');
   if(command==='workflow-inventory') return workflowInventory(root,flags['workflow-id']);
-  if(command==='validate-completion-assessment') {
-    const value=JSON.parse(fs.readFileSync(0,'utf8'));
-    if(value.assessment?.workflow_id!==flags['workflow-id']) throw Error('retained_workflow_mismatch');
-    return validateRetainedAssessment(root,value);
-  }
   if(command==='completion-assessment' || command==='workflow-answer') {
     let decision_pointer=null;
     if(flags.decision) {

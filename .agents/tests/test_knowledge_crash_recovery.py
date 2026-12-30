@@ -1841,8 +1841,6 @@ class SessionlessCancelRaceTests(unittest.TestCase):
                           outcome["pending_publications"])
 
     def test_s3_cancel_then_accept_as_is(self):
-        from knowledge_recovery import historical
-
         ctx = _b11_failed_integration(self)
         root, workflow = ctx["root"], ctx["workflow"]
         receipt = _b11_view_key(self, ctx, "debt")[0]["receipt_ref"]
@@ -1852,7 +1850,6 @@ class SessionlessCancelRaceTests(unittest.TestCase):
         _s3_outcome(self, cancelled)
         view = operations.inspect(root, workflow, host=ctx["host"])
         self.assertEqual(view.get("cancel"), cancelled["result"], "precondition: inspect shows the cancel")
-        historical(root, _b_state(ctx))  # precondition: the cancelled history verifies before maintenance
         after_cancel = (root / ctx["state_ref"]).read_bytes()
 
         def accept(name, decision):
@@ -1893,18 +1890,14 @@ class SessionlessCancelRaceTests(unittest.TestCase):
         kept = accept("s3-keep", _b_decision(root, workflow, "keep the integrated receipt as is"))
         self.assertEqual(kept["status"], "committed", "a separate decision is accepted")
         maintained = (root / ctx["state_ref"]).read_bytes()
-        with self.subTest("inspect keeps the cancel observations"):
+        with self.subTest("inspect keeps the cancel observations and shows the settled debt"):
             view = operations.inspect(root, workflow, host=ctx["host"])
             self.assertEqual(view.get("cancel"), cancelled["result"], view["blockers"])
+            self.assertFalse([item for item in view["blockers"] if str(item).startswith("integrated_debt")])
         with self.subTest("cancel replay"):
             replay = _submit(root, workflow, revision, f"{workflow}:s3-debt-cancel", "cancel", payload)
             self.assertEqual(replay["result"], cancelled["result"])
             self.assertEqual((root / ctx["state_ref"]).read_bytes(), maintained, "replay writes nothing")
-        with self.subTest("historical verification"):
-            try:
-                historical(root, _b_state(ctx))
-            except CheckError as error:
-                self.fail(f"historical verification refused the maintained cancellation: {error}")
 
     def test_p2_v010_terminal_before_cancel_is_loaded_first_and_nothing_is_delivered(self):
         ctx = _terminal_attempt_fixture(self)

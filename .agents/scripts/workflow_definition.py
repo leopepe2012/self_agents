@@ -69,15 +69,6 @@ def default_live_enabled():
     return CURRENT_DEFINITION_VERSION == DEFAULT_DEFINITION_VERSION
 
 
-def default_history_required():
-    """Retain the activated v6 history requirements on later definitions.
-
-    Only the preactivation v5 development projection reads staged v6 fixtures
-    without the final mandatory ordinary-plan provenance shape.
-    """
-    return CURRENT_DEFINITION_VERSION >= DEFAULT_DEFINITION_VERSION
-
-
 def plan_check_contract(knowledge):
     reject_retired_knowledge(knowledge)
     return "knowledge-plan-check/v2"
@@ -132,7 +123,7 @@ def phase_kind(state, phase):
     if core_phase(phase):
         if kind != "core":
             raise ValueError("Core phase requires default v6 delivery; legacy ownership is separate")
-        if terminal and phase not in ("core-history","activation-publish"):
+        if terminal and phase != "activation-publish":
             raise ValueError("Historical state is read-only")
         return kind
     if kind == "core":
