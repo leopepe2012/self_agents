@@ -1,0 +1,39 @@
+# Bước 6 · S2 — Bằng chứng nào còn quyết định công việc?
+
+Ngày 2026-12-30 user đã duyệt cả tám điểm, gồm điểm 2 bản sửa, xử lý lỗi test, tự quyết sửa nợ (A) và quy tắc test lại (B). Mốc `f32799a`; [thiết kế §2–5](../2026-12-26-guard-simplification/design.md). Chỉ kiểm việc đang nhận, không chứng nhận lại mọi việc đã qua.
+
+```json
+{"planning_trace_version":1,"requirements":[
+{"id":"REQ-001","disposition":"change_required","acceptance":"Giữ SHA-256 của bốn file plan. Cả bốn workflow: orchestrator phân loại theo điểm 2, chỉ tự cho đi tiếp khi sửa lỗi runtime trong giới hạn plan_revision_ready. Đổi logic, yêu cầu, phạm vi, kết quả mong đợi, contract, quyền ghi hoặc không chắc thì hỏi user. Khi hoàn tất, báo cáo TESTING phải đúng byte, đúng chu kỳ đạt cuối còn hiệu lực."},
+{"id":"REQ-002","disposition":"change_required","acceptance":"Bỏ phát lại chuyển trạng thái, truy chuỗi nguồn gốc, sao lưu và kiểm lại bằng chứng trung gian, quét lỗi và cách ly. Không còn core-history. Không di trú hay chứng nhận hồ sơ cũ. Script và test đều giảm dòng ròng, không thêm guard thay thế."},
+{"id":"REQ-003","disposition":"change_required","acceptance":"Từ dữ liệu đã nhận vẫn tính đúng công việc còn hiệu lực, lượt, việc phải làm lại, nợ tích hợp, phạm vi sửa knowledge, khai báo PRE, ca đã đạt và baseline khi duyệt lại. User vẫn sửa sai, rút kết quả và huỷ được."},
+{"id":"REQ-004","disposition":"regression_only","acceptance":"Giữ §2: duyệt trước khi ghi, quyền theo vai trò và file, PRE → triển khai → TESTING mới → reviewer chấp nhận, host ghi state qua expected_revision và khoá ngắn. Giữ CAS Git, receipt đúng lượt, return hiện hành và T5."},
+{"id":"REQ-005","disposition":"change_required","acceptance":"Bốn workflow: bổ sung kiểm thử trong quyền dưới ID đã duyệt. Trước giao sửa, tester chạy riêng ca lỗi, đối chiếu kỳ vọng, chỉ rõ code hay test tại file:line; chưa rõ thì unknown và điều tra tiếp. TESTING vòng sửa vẫn chọn đủ, chạy ca lỗi trước; còn trượt thì dừng, giao failed chỉ gồm ca đã chạy. Nếu xanh, chạy mỗi ca còn lại đúng một lần trên cùng code cuối; lỗi mới quay lại sửa, chỉ review khi đủ kết quả mới đạt. Delivery tự sửa nợ cùng việc trong quyền còn hiệu lực; TESTING giao hợp lệ chỉ còn lỗi production được tất toán nợ test dù chưa đạt, hết nợ mới chuyển implementer. Ghi lý do và báo cuối."}
+]}
+```
+
+**Rủi ro đã nhận:** máy không còn phát hiện việc sửa bằng chứng trung gian. File thực sự cần cho hành động hiện tại mà thiếu thì không tự suy ra thành công. Không bỏ kiểm dữ liệu vừa giao, không dùng lại kết quả test. Bảy CANCELLED chỉ để kiểm kê, không sửa. Không đổi phiên bản, không chạy hai đường, không mở workflow thật.
+
+**Ranh giới giữ nguyên (§2).** Giữ mã nhận diện và hash để cấp đúng quyền, nhận đúng lượt, tránh ghi đè hay xử lý hai lần. Không dùng chúng để chứng nhận lại hồ sơ đã đóng. Sau duyệt ghi tiến độ ngoài bốn file, kể cả khi chỉ đổi trạng thái task.
+
+## Tám quyết định của user
+
+1. **Gói thiếu file.** Gói không khai báo truy vết có thể qua `activation-plan` với kế hoạch triển khai và kế hoạch kiểm thử. Giao việc triển khai hoặc kiểm thử vẫn cần đủ bốn file (`validate_subagent_dispatch.py:132–135`); gói thiếu file không đi trọn vòng. Phải duyệt từng file đã khai; bỏ một file đã duyệt cũng phải xin duyệt lại. Chỉ giữ gói một file ở luồng không cần người kiểm thử và không cần xác định phiên bản kế hoạch kiểm thử.
+2. **Ai quyết định duyệt lại?** Orchestrator so với phần user đã duyệt, ghi quyết định và lý do. Chỉ sửa lỗi runtime (ví dụ chỉ dẫn sai trong kế hoạch triển khai), không đổi nội dung nêu ở REQ-001 và đúng tuyến hiện có thì dùng `plan_revision_ready`, báo từng lần tự sửa ở báo cáo cuối. Đổi cách tính, bớt ca test, mở quyền ghi hoặc chưa chắc thì hỏi user. Ba workflow delivery quay lại PRE. Với `wf_code_review`, orchestrator chỉ dùng `REMEDIATION_PLANNING` → `REMEDIATION` để tự sửa khi duyệt remediation còn hiệu lực và chính lượt PRE vừa yêu cầu sửa, không từ `REVIEW_TRIAGE` hay `changes_requested`. Máy chỉ kiểm định nghĩa cạnh, không xác thực quyết định như ở delivery. Không thêm PRE hay guard.
+3. **Mất dữ liệu bắt buộc.** Vẫn cho rút kết quả nếu sổ còn chỉ đúng kết quả và người dùng xác nhận, dù file đó hỏng. Có thể giao lại việc hoặc trình lại kế hoạch nếu còn đủ dữ liệu gốc. Rút được không có nghĩa là làm tiếp được. Nếu không xác định được kết quả cần rút, thiếu bản kế hoạch cũ bắt buộc để đối chiếu hoặc mất mốc gốc không khôi phục được, chỉ còn huỷ (`cancel`), xem việc dở và làm lại. Mốc gốc đã bị rút vốn đã buộc huỷ. Đổi lại, máy không còn danh sách file hỏng và hồ sơ cách ly để lần lỗi.
+4. **Advisor.** Vẫn xét ý kiến, quyết định và nợ trước khi hoàn tất. Không giữ bản sao để xét lại sau đó. Mất khả năng dựng lại đầy đủ căn cứ của lần xét cũ.
+5. **PRE đóng lỗi.** Bỏ bản sao báo cáo và danh sách test chưa chốt. Mất bản dự phòng khi file bị ghi đè. Lỗi vẫn giữ nguyên lượt; không tự chạy lại tester. Kiểm tra phần đã ghi vào Git trước khi thay lượt cùng việc hoặc đóng không giao kết quả.
+6. **Phân tích ngoại tuyến.** Báo cáo cũ có thể bị lượt mới ghi đè. Báo “không đủ dữ liệu” (`not_evaluable`) cho lượt đó. Thống kê có thể thiếu lượt, nhưng không lấy kết quả mới thay cũ.
+
+7. **Xoá module.** Main được xoá bốn module ở [phân công](tasks.md) khi hết caller.
+8. **Kiểm kê.** Miễn kiểm kê trên bản sao bảy hồ sơ đã huỷ. Vẫn kiểm kê, không sửa bản gốc.
+
+**Điểm 2 · xử lý lỗi test.** Thiếu ca trước khi mở lượt hoặc bị từ chối lúc mở: orchestrator sửa kế hoạch thực thi rồi mở lại trực tiếp. Chỉ đi `BLOCKED` khi có căn cứ chuyển hợp lệ, không mặc định chờ user. Khác với lỗi đóng ở điểm 5, báo cáo đã giao chỉ dùng cho một event. Với lỗi công cụ, môi trường, chưa rõ hoặc lẫn tuyến, xử lý từng nguyên nhân rồi phân loại lại trên báo cáo mới. Không lặp cùng giả thuyết, lệnh và điều kiện nếu không có thông tin mới, kể cả lần thử không thu được bằng chứng. Đây là hướng dẫn, không thêm guard. Hết hướng hoặc thiếu dữ liệu thì báo đã thử gì và cần gì; trần lượt chỉ cảnh báo. Review độc lập chỉ có PRE ở hồ sơ cũ.
+
+**Điểm 2/B · Test lại.** Lượt TESTING đầu gom các ca chạy được và thu mọi lỗi. Trước khi giao sửa, tester chạy riêng từng ca lỗi, so thực tế với kỳ vọng đã duyệt và chỉ ra dòng gây sai trong code hoặc file test (`file:line`). Chưa xác định được thì ghi `unknown`, tìm tiếp, không mặc định giao implementer. Không tính chẩn đoán là pass.
+
+Trong vòng sửa, giữ đủ ca đã chọn nhưng chạy riêng ca lỗi trước. Còn trượt thì dừng ngay, chỉ báo `failed` với các ca thực chạy và sửa tiếp; không chạy ca khác. Nếu xanh, tính kết quả này trong cùng lượt và chạy từng ca còn lại đúng một lần trên cùng code cuối. Lộ lỗi mới thì quay lại vòng sửa. Chỉ review khi toàn bộ ca đã chọn đạt mới; không dùng pass cũ. Quy tắc này không thay PRE hay lượt kiểm A–D của chính Bước 6.
+
+**Thiếu cách kiểm.** Trước khi mở lượt, orchestrator ghi phần thiếu, khai báo quyền đã duyệt và lệnh/ID runner dưới ID kế hoạch cũ. Sau khi nhận việc, tester được thêm phương thức hoặc biến thể trong file được phép, chạy trên bản mới theo pha và quy tắc B, giữ kế hoạch thực thi đã pin, mapping và kỳ vọng. Không sửa `verification-plan.md`. Chỉ hỏi user nếu không thể biểu diễn trong quyền hiện có (ID kế hoạch mới, file ngoài quyền, đổi kỳ vọng, bớt ca, phải sửa gói ngoài ngoại lệ ở điểm 2) hoặc chưa rõ quyền hay ý định.
+
+**Nợ tích hợp (A).** Khi duyệt còn hiệu lực, orchestrator quyết định sửa đúng hợp đường dẫn các receipt nợ cùng workflow, việc, vai trò và pha; mỗi lúc một lượt, ghi lý do và báo từng lần trong báo cáo cuối. Không chuyển nợ tester cho implementer. TESTING giao hợp lệ chỉ còn lỗi production tất toán phần test đã giao, kể cả `failed` dừng sớm theo B; không xác nhận test đạt hay suy kết quả ca chưa chạy. Vẫn cần user cho `successor` (`invalidate`, `revert`, `accept-as-is`), `cancel`, duyệt cũ/hết hiệu lực và thay đổi nội dung đã duyệt. [Cách xử lý](implementation-plan.md#4--sửa-kế-hoạch-thực-thi-và-thử-lại) · [Kiểm chứng](verification-plan.md).
