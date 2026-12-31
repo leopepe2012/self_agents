@@ -849,3 +849,183 @@ test("CR-016: uncorrelated background launch failure finishes reserved sibling b
   assert.equal(readSupportRecord(reservedRecord).status, "finished");
   assert.equal(fs.existsSync(path.join(supportDir, items[1].name)), false);
 });
+
+// slot-identity: a nonproduction slot changes only for frames that do not contradict what it already knows.
+const SLOT_KINDS = {
+  "explorer": { role: "explorer", writeIntent: "none", managed: false },
+  "read-only worker": { role: "worker", writeIntent: "none", managed: true },
+  "support explorer": { role: "explorer", writeIntent: "support_artifacts", managed: false },
+};
+const SLOT_TERMINALS = ["completed", "failed", "aborted", "cancelled", "vetoed"];
+const otherRole = role => role === "worker" ? "explorer" : "worker";
+
+function slotLedger({ role, writeIntent }) {
+  const q = createNestedLedger(2);
+  const admit = name => {
+    q.authorize(name, { envelope: { child: { role }, mutation_boundary: { write_intent: writeIntent } },
+      parentToolCallId: "call-" + name, index: 0 });
+    return q.admit(name);
+  };
+  assert.equal(admit("target"), true);
+  assert.equal(admit("sibling"), true);
+  const frame = { id: "target", agent: role, index: 0, parentToolCallId: "call-target", sessionFile: "sessions/a.jsonl" };
+  const wrong = { agent: otherRole(role), index: 1, sessionFile: "sessions/b.jsonl" };
+  return { q, admit, frame, wrong };
+}
+
+for (const [kind, spec] of Object.entries(SLOT_KINDS)) {
+  for (const field of ["agent", "index"]) {
+    test(`slot-identity: VP-001 ledger ${kind}: a first start with a wrong ${field} is refused and binds nothing`, () => {
+      const { q, frame, wrong } = slotLedger(spec);
+      assert.equal(q.lifecycle({ ...frame, sessionFile: wrong.sessionFile, [field]: wrong[field], status: "started" }),
+        false, "contradictory first start accepted");
+      assert.equal(q.slots.get("target").state, "reserved");
+      assert.equal(q.lifecycle({ ...frame, status: "started" }), true);
+      assert.equal(q.lifecycle({ ...frame, status: "completed" }), true);
+    });
+  }
+  for (const field of ["agent", "index", "sessionFile"]) {
+    for (const status of ["started", ...SLOT_TERMINALS]) {
+      test(`slot-identity: VP-001 ledger ${kind}: ${status} with a wrong ${field} after the start is refused`, () => {
+        const { q, admit, frame, wrong } = slotLedger(spec);
+        assert.equal(q.lifecycle({ ...frame, status: "started" }), true);
+        assert.equal(q.lifecycle({ ...frame, [field]: wrong[field], status }), false, "contradictory frame accepted");
+        assert.equal(admit("probe"), false, "third child admitted");
+        assert.equal(q.lifecycle({ ...frame, status: "completed" }), true, "true terminal refused");
+        assert.equal(q.lifecycle({ ...frame, status: "completed" }), false, "replay accepted");
+        assert.equal(admit("next"), true);
+        assert.equal(admit("over"), false);
+      });
+    }
+  }
+}
+
+// The same slot seen through the extension: spawn decisions, support record bytes and child write access.
+async function slotHost(t, kind) {
+  const { role, writeIntent, managed } = SLOT_KINDS[kind];
+  const fx = supportFixture(t, { managed });
+  const h = harness(fx.root, fx.extra), owner = fx.parentAgent;
+  const spawn = async (name, childRole = "explorer") => {
+    const callId = "call-" + name;
+    assert.equal(h.dispatch("tool_call", { toolName: "task", toolCallId: callId,
+      input: batch(nestedTaskFor(owner, childRole, name)) }, owner), undefined);
+    return h.dispatch("before_subagent_spawn", { agent: childRole, invocationKind: "task",
+      spawnKey: nestedChildId(owner.id, name), parentToolCallId: callId, itemIndex: 0 }, owner);
+  };
+  let support = null;
+  if (writeIntent === "support_artifacts") {
+    const allocation = await allocateSupport(h, fx, "slot-target");
+    support = { recordFile: allocation.recordFile, write: supportChild(harness(fx.root, fx.extra), fx, allocation).write };
+  } else assert.equal(await spawn("slot-target", role), undefined);
+  assert.equal(await spawn("slot-sibling"), undefined);
+  const frame = { id: nestedChildId(owner.id, "slot-target"), agent: role, index: 0,
+    parentToolCallId: "call-slot-target", sessionFile: path.join(fx.root, "session-a.jsonl") };
+  const wrong = { agent: otherRole(role), index: 1, sessionFile: path.join(fx.root, "session-b.jsonl") };
+  const refused = async (name, message) => assert.match((await spawn(name))?.reason ?? "admitted", /two active/, message);
+  return { h, owner, spawn, refused, support, frame, wrong };
+}
+
+for (const kind of Object.keys(SLOT_KINDS)) {
+  for (const field of ["agent", "index"]) {
+    test(`slot-identity: VP-001 host ${kind}: after a first start with a wrong ${field} a failed background launch still frees the slot`, async t => {
+      const { h, owner, spawn, refused, support, frame, wrong } = await slotHost(t, kind);
+      await h.emit({ ...frame, [field]: wrong[field], status: "started" });
+      h.dispatch("tool_result", { toolName: "task", toolCallId: frame.parentToolCallId, isError: true,
+        content: [{ type: "text", text: "Failed to start background task jobs: launch failed" }],
+        details: { results: [] } }, owner);
+      assert.equal(await spawn("slot-next"), undefined, "contradictory start marked the reserved slot active");
+      if (support) assert.equal(readSupportRecord(support.recordFile).status, "finished");
+      await refused("slot-over");
+    });
+  }
+  for (const field of ["agent", "index", "sessionFile"]) {
+    for (const status of SLOT_TERMINALS) {
+      test(`slot-identity: VP-001 host ${kind}: ${status} with a wrong ${field} keeps the slot and support`, async t => {
+        const { h, spawn, refused, support, frame, wrong } = await slotHost(t, kind);
+        await h.emit({ ...frame, status: "started" });
+        const before = support && fs.readFileSync(support.recordFile, "utf8");
+        await h.emit({ ...frame, [field]: wrong[field], status });
+        if (support) {
+          assert.equal(fs.readFileSync(support.recordFile, "utf8"), before, "contradictory terminal rewrote the record");
+          assert.equal(support.write(), undefined, "live child lost write access");
+        }
+        await refused("slot-probe", "contradictory terminal freed the slot");
+        await h.emit({ ...frame, status: "completed" });
+        if (support) {
+          assert.equal(readSupportRecord(support.recordFile).status, "finished");
+          assert.equal(support.write()?.block, true);
+        }
+        assert.equal(await spawn("slot-next"), undefined);
+        await h.emit({ ...frame, status: "completed" });
+        await refused("slot-over", "replay freed another slot");
+      });
+    }
+  }
+}
+
+for (const [label, change] of [
+  ["a missing child ID", { id: undefined }],
+  ["a wrong child ID", { id: "other" }],
+  ["a missing parent call ID", { parentToolCallId: undefined }],
+  ["a wrong parent call ID", { parentToolCallId: "call-other" }],
+]) {
+  for (const status of ["started", "completed"]) {
+    test(`slot-identity: VP-002 ${status} with ${label} keeps the slot`, () => {
+      const { q, admit, frame } = slotLedger(SLOT_KINDS.explorer);
+      assert.equal(q.lifecycle({ ...frame, ...change, status }), false);
+      assert.equal(q.slots.get("target").state, "reserved");
+      assert.equal(admit("probe"), false);
+      assert.equal(q.lifecycle({ ...frame, status: "completed" }), true);
+    });
+  }
+}
+
+for (const [kind, spec] of Object.entries(SLOT_KINDS)) {
+  test(`slot-identity: VP-002 ${kind}: ID-only start and terminal are accepted`, () => {
+    const { q } = slotLedger(spec);
+    const minimal = { id: "target", parentToolCallId: "call-target" };
+    assert.equal(q.lifecycle({ ...minimal, status: "started" }), true);
+    assert.equal(q.lifecycle({ ...minimal, status: "completed" }), true);
+    assert.equal(q.activeCount, 1);
+  });
+  for (const field of ["agent", "index", "sessionFile"]) {
+    test(`slot-identity: VP-002 ${kind}: omitting ${field} after a full start is no contradiction`, () => {
+      const { q, frame } = slotLedger(spec);
+      const { [field]: _omitted, ...sparse } = frame;
+      assert.equal(q.lifecycle({ ...frame, status: "started" }), true);
+      assert.equal(q.lifecycle({ ...sparse, status: "started" }), true);
+      assert.equal(q.lifecycle({ ...sparse, status: "completed" }), true);
+      assert.equal(q.lifecycle({ ...sparse, status: "completed" }), false);
+      assert.equal(q.activeCount, 1);
+    });
+  }
+  test(`slot-identity: VP-002 ${kind}: a full failed terminal without a start frees once though its session file never existed`, async t => {
+    const { h, spawn, refused, support, frame } = await slotHost(t, kind);
+    assert.equal(fs.existsSync(frame.sessionFile), false);
+    await h.emit({ ...frame, status: "failed" });
+    if (support) assert.equal(readSupportRecord(support.recordFile).status, "finished");
+    assert.equal(await spawn("slot-next"), undefined);
+    await h.emit({ ...frame, status: "failed" });
+    await refused("slot-over", "replay freed another slot");
+  });
+}
+
+test("slot-identity: VP-003 the production callback releases once when start and settlement spell one session file differently", t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "nd-slot-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const started = path.join(base, "session.jsonl");
+  const settled = base + "/./session.jsonl";
+  fs.writeFileSync(started, "{}\n");
+  assert.notEqual(started, settled);
+  assert.equal(fs.realpathSync.native(started), fs.realpathSync.native(settled));
+  const q = createNestedLedger(2);
+  q.authorize("writer", { envelope: { child: { role: "worker" }, mutation_boundary: { write_intent: "production" } },
+    parentToolCallId: "call-writer", index: 0 });
+  assert.equal(q.admit("writer"), true);
+  const onEvent = q.lifecycle;
+  const frame = { id: "writer", agent: "worker", index: 0, parentToolCallId: "call-writer" };
+  assert.equal(onEvent({ ...frame, sessionFile: started, status: "started" }), true);
+  assert.equal(onEvent({ ...frame, sessionFile: settled, status: "completed" }), true);
+  assert.equal(onEvent({ ...frame, sessionFile: settled, status: "completed" }), false);
+  assert.equal(q.activeCount, 0);
+});

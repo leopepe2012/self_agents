@@ -375,7 +375,16 @@ export function createNestedLedger(max = 2) {
     lifecycle(evt) {
       const entry = slots.get(evt?.id);
       if (!entry || !nonempty(evt?.parentToolCallId) || evt.parentToolCallId !== entry.parentToolCallId || !["started", ...TERMINAL].includes(evt?.status)) return false;
-      if (evt.status === "started") { entry.state = "active"; return true; }
+      // Absent fields are no contradiction. Core settles production slots by physical session;
+      // comparing raw spellings again could strand a settled one.
+      if (entry.envelope?.mutation_boundary?.write_intent !== "production" &&
+          [[evt.agent, entry.envelope?.child?.role], [evt.index, entry.index], [evt.sessionFile, entry.sessionFile]]
+            .some(([given, known]) => given != null && known != null && given !== known)) return false;
+      if (evt.status === "started") {
+        entry.state = "active";
+        entry.sessionFile ??= evt.sessionFile;
+        return true;
+      }
       finishSupport(entry);
       slots.delete(evt.id);
       return true;

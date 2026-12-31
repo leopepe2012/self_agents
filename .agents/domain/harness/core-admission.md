@@ -80,7 +80,7 @@ For maintainers of the adapter, the host server or the native hooks. The operati
 - OMP gives each extension entry its own copy of every relative import, so entries share no module state. `advisor-reconciliation-gate.mjs` therefore composes core, boundary and nested policy in its own graph, in that order, with one callback per event. All checks get the original input and the first refusal ends the chain.
 - The boundary and nested entries keep their full policy and abstain only when the gate is installed in the session of the call. The proof is the `session_start` event object, probed over the local bus on each call. A gate in another session, a missing one or any doubt leaves the entry's own policy active; without the gate's pins and reservations it refuses pinned queries and production workers.
 - The channel's request function stays private to the gate graph: never on `globalThis`, the bus, an export or a payload.
-- One live attachment owns a checkout, granted only after the handshake. Channel loss or main shutdown revokes it synchronously, with its claims, external pins, nested reservations and pending starts. A child keeps the attachment it started under and never borrows a later one: once that ended it counts as unpinned, even beside a replacement with the same identity. An unsettled nested launch keeps its child ID blocked and its parent's quota slot taken, also after revocation. Once the child started, only the settlement of its exact terminal frees them.
+- One live attachment owns a checkout, granted only after the handshake. Channel loss or main shutdown revokes it synchronously, with its claims, external pins, nested reservations and pending starts. A child keeps the attachment it started under and never borrows a later one: once that ended it counts as unpinned, even beside a replacement with the same identity. For a production worker, a refused reservation frees the parent’s quota slot. A refusal before the core records the child blocks no new ID. If the reservation reply is uncertain, the child ID stays blocked and a durable reservation may exist. Do not retry. After a successful reservation, a confirmed synchronous failure before start frees the quota slot, but a background failure before start keeps it. Both leave the child ID blocked and the durable reservation live. Once the worker starts, only host settlement of its matching terminal frees the slot and ID. Revocation alone frees neither.
 - A nested production worker gets its root message, shell and edits only while its start, session, parent and live marker match. Read-only nesting needs no attachment.
 
 **Process sources**
@@ -157,6 +157,7 @@ Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/c
 
 ## Change history
 
+- [Nested slot identity and production reservations](../../plans/2026-12-31-nested-slot-identity/).
 - [One composed guard graph, session-local abstention and attachment-bound authority](../../plans/2026-12-31-extension-shared-state/).
 - [CodeGraph queries and messages to main for pinned external writers](../../plans/2026-12-31-codegraph-access/).
 - [Closed work judged once, no history replay, evidence copies or quarantine](../../plans/2026-12-26-guard-simplification-s6/).
