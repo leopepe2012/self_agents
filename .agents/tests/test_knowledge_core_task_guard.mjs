@@ -2662,6 +2662,16 @@ function p2v016Root(t, { workflow = false } = {}) {
   if (workflow) scopeWorkflow(f, { id: 'wf-p2-v016' });
   return f;
 }
+// Prefix-only Markdown documents. Seeded per test, not in p2v016Files: the VP-001
+// case aliases (docs/Test_Guide.MD) must not share a root with docs/test_guide.md.
+const p2v016Docs = ['docs/test_guide.md', 'docs/test_notes.md'];
+const p2v016Seed = (f, refs) => refs.forEach(ref => f.write(ref, '# seed\n'));
+const p2v016Documents = ['.agents/orchestration/contracts/TEST_SCOPE_SELECTOR.md', 'docs/test_guide.md',
+  'docs/Test_Guide.MD', 'docs/TeSt_Mixed.Md'];
+const p2v016Tests = ['tests/test_notes.md', 'tests/README.md', 'test/test_notes.md', '__tests__/test_notes.md',
+  'spec/test_notes.md', 'specs/test_notes.md', 'docs/a.test.md', 'docs/test_a.spec.md', 'src/test_login.py',
+  'src/Test_Login.cs', 'src/test_x.py', 'src/Test_X.cs', 'docs/test_x.md.py'];
+const p2v016Plan = '.agents/plans/p/test_notes.md';
 const p2v016Line = (...refs) => 'TARGETS: ' + refs.join(', ');
 function p2v016Task(agent, line, { eol = '\n', tail = true } = {}) {
   const rows = ['Assignment body'];
@@ -2759,6 +2769,28 @@ test('p2-v016: worker and planner declarations are admitted for their own path k
   expectScopeBlock(p2v016Write(guard, planner, 'src/a.py'), null, 'planner production file');
 });
 
+for (const role of ['implementer', 'worker']) for (const ref of p2v016Documents) {
+  test(`p2-v016: ${role} is admitted for the prefix-only Markdown document ${ref}`, async t => {
+    const f = p2v016Root(t);
+    const guard = f.guard();
+    const d = await p2v016Dispatch(f, guard, [p2v016Task(role, p2v016Line(ref))]);
+    p2v016Admitted(d, `${role} ${ref}`);
+    await p2v016Start(f, guard, d, 0, 'p2v016-document');
+  });
+}
+
+test('p2-v016: test paths stay with the tester and a test_ plan file stays with the planner', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, [
+    p2v016Task('tester', p2v016Line(...p2v016Tests)),
+    p2v016Task('planner', p2v016Line(p2v016Plan)),
+  ]);
+  p2v016Admitted(d, 'tester test paths + planner plan');
+  await p2v016Start(f, guard, d, 0, 'p2v016-kind-tester');
+  await p2v016Start(f, guard, d, 1, 'p2v016-kind-planner');
+});
+
 test('p2-v016: readers need no TARGETS line, even beside a live workflow', async t => {
   const f = p2v016Root(t, { workflow: true });
   const guard = f.guard();
@@ -2821,7 +2853,7 @@ test('p2-v016: a TARGETS glob binds the files that exist at dispatch, not later 
   expectScopeBlock(p2v016Write(guard, impl, 'src/b.py'), null, 'non-matching file');
 });
 
-for (const [name, refs, writable, late, refused] of [
+for (const [name, refs, writable, late, refused, seed = []] of [
   ['exact bracket routes, one not yet created, bind only the named files',
     ['src/app/[id]/page.tsx', 'src/app/[...slug]/page.tsx', 'src/app/[[...slug]]/page.tsx', 'src/app/[id]/layout.tsx'],
     ['src/app/[id]/page.tsx', 'src/app/[...slug]/page.tsx', 'src/app/[[...slug]]/page.tsx', 'src/app/[id]/layout.tsx'],
@@ -2832,14 +2864,20 @@ for (const [name, refs, writable, late, refused] of [
   ['brackets beside the one * in the final component are literal', ['src/pages/[id]*.tsx'],
     ['src/pages/[id].tsx', 'src/pages/[id].view.tsx'],
     'src/pages/[id].late.tsx', ['src/pages/i.tsx', 'src/pages/d.view.tsx', 'src/app/i/page.tsx']],
+  ['an exact prefix-only Markdown declaration binds only that document', ['docs/test_guide.md'],
+    ['docs/test_guide.md'], 'docs/test_late.md', ['docs/test_notes.md', 'docs/note.md'], p2v016Docs],
+  ['a prefix-only Markdown glob binds only the dispatch-time matches', ['docs/test_*.md'],
+    p2v016Docs, 'docs/test_late.md', ['docs/note.md', 'docs/other.md'], p2v016Docs],
 ]) {
   test(`p2-v016: ${name}`, async t => {
     const f = p2v016Root(t);
+    p2v016Seed(f, seed);
     const guard = f.guard();
     const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line(...refs))]);
     p2v016Admitted(d, name);
     const impl = await p2v016Start(f, guard, d, 0, 'p2v016-bracket');
-    for (const ref of writable) p2v016Open(p2v016Write(guard, impl, ref), ref);
+    for (const ref of writable) for (const tool of ['write', 'edit'])
+      p2v016Open(p2v016Write(guard, impl, ref, tool), `${tool} ${ref}`);
     f.write(late, 'export {};\n');
     for (const ref of [late, ...refused])
       expectScopeBlock(p2v016Write(guard, impl, ref), null, `undeclared or late ${ref}`);
@@ -2936,6 +2974,16 @@ const p2v016Errors = [
   ['a planner targeting production src/a.py', () => p2v016Task('planner', p2v016Line('src/a.py')), /role|plan|path kind|wrong/i],
   ['a tester targeting a production bracket route', () => p2v016Task('tester', p2v016Line('src/app/[id]/page.tsx')),
     /wrong path kind/i],
+  ...p2v016Documents.map(ref => [`a tester targeting the Markdown document ${ref}`,
+    () => p2v016Task('tester', p2v016Line(ref)), /wrong path kind/i]),
+  ...[...p2v016Tests, p2v016Plan].map(ref => [`an implementer targeting the test or plan path ${ref}`,
+    () => p2v016Task('implementer', p2v016Line(ref)), /wrong path kind/i]),
+  ['a tester targeting the plan path', () => p2v016Task('tester', p2v016Line(p2v016Plan)), /wrong path kind/i],
+  // Every earlier match is a production document; the refusal must name the test one.
+  ['an implementer glob that also matches a .spec. document', f => {
+    p2v016Seed(f, [...p2v016Docs, 'docs/test_z.spec.md']);
+    return p2v016Task('implementer', p2v016Line('docs/test_*.md'));
+  }, /docs\/test_z\.spec\.md.*wrong path kind/i],
   // Each pair is the same malformed ref without and with brackets, so a bracket refusal cannot stand in for the rule.
   ...[
     ['a star in a directory part', 'src/*/i/page.tsx', 'src/*/[id]/page.tsx', /unsupported glob pattern/i],
