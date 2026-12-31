@@ -9,7 +9,7 @@ import { digest, physical } from './advisor-session.mjs';
 
 const inventoryScript=fileURLToPath(new URL('./knowledge_inventory.py',import.meta.url));
 const adapterRoot=fileURLToPath(new URL('../../.omp/agents/',import.meta.url));
-const testPath=/(^|\/)(tests?|__tests__|specs?)(\/|$)|(^|\/)test_[^/]+$|\.(test|spec)\.[^/]+$/i;
+const testPath=/(^|\/)(tests?|__tests__|specs?)(\/|$)|(^|\/)test_[^/]+(?<!\.md)$|\.(test|spec)\.[^/]+$/i;
 const support=new Set(['req_analyzer','explorer']);
 const readTools=new Set(['read','grep','glob','find','ls','web_search','ast_grep','yield']);
 const queries=new Set(['diagnostics','definition','references','hover','symbols','type_definition','implementation','status','capabilities']);

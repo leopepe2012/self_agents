@@ -406,7 +406,7 @@ TARGETS: src/refund.py, src/handlers/refund*.py
 - The line starts with `TARGETS: ` (exact case, one space) and lists comma-separated entries. Each entry is trimmed; inner spaces belong to the name. Quotes, escapes, commas in names, empty entries and continuation lines are not allowed. LF and CRLF both work.
 - Every line starting with `TARGETS` counts, so a repeated or malformed line refuses. A `taskFile` hides the line and refuses. No marker, role name or tool list is a declaration.
 - Entries are checkout-relative with forward slashes only. Absolute or drive paths, backslashes, `.` or `..`, runtime paths, case aliases and a file already declared by an earlier item of the batch refuse.
-- `tester` names test files, `implementer` and `worker` production files, and `planner` files under `.agents/plans/`.
+- `tester` names test files, `implementer` and `worker` production files, and `planner` files under `.agents/plans/`. Each exact or expanded file gets its kind case-insensitively, plans first. A test file has a `test`, `tests`, `__tests__`, `spec` or `specs` path segment, `.test.` or `.spec.` in its name, or a name that starts with `test_` and does not end in `.md`. Every other file is production.
 - One `*` is allowed, in the final path component only. It expands once at dispatch over existing files and must match at least one. A later file needs its exact path. `?` refuses. `[` and `]` are literal, so `src/app/[id]/page.tsx` names exactly that file.
 
 The first spawn of a batch validates every item before any child starts. One bad item refuses the whole batch with its index, cause and a correction hint. Later spawns of that batch also fail. Correct the task text and dispatch a new batch.
