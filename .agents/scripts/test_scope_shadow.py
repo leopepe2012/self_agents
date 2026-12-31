@@ -27,7 +27,7 @@ from knowledge_core import MUTATION, PREFIX, RESOLUTION, REVIEW, ROLES, pointer
 from knowledge_plan_trace import declaration
 from tester_stage import Refusal, require_safe_id
 
-RULE_VERSION = 1
+RULE_VERSION = 2
 EVIDENCE_ERRORS = (CheckError, OSError, ValueError, LookupError, TypeError, AttributeError, ArithmeticError, RecursionError)
 SCOPED_RUNNER = ".agents/scripts/run_scoped_tests.py"
 RUNNER_NAME = re.compile(r"(?:(?<![\w.-])|-m)run_scoped_tests(?:\.py)?(?![\w.-])")
@@ -584,7 +584,8 @@ def inputs_changed(root: Path, previous: dict, current: dict, case_id: str) -> b
     if len(set(expected)) > 1 or len(set(scopes)) > 1:
         return True
     doubt = len(expected) < 2 or len(scopes) < 2
-    globs = {glob for value in declared for glob in value if nonblank(glob)}
+    # "[" is literal in a declared path (route folders such as [id]), as in the test-execution-plan builder.
+    globs = {glob.replace("[", "[[]") for value in declared for glob in value if nonblank(glob)}
     named, tests = set(), set()
     for cycle in (previous, current):
         for entry in case_commands(cycle, case_id):

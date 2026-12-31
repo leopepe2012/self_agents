@@ -2938,9 +2938,9 @@ const p2v016Errors = [
     /wrong path kind/i],
   // Each pair is the same malformed ref without and with brackets, so a bracket refusal cannot stand in for the rule.
   ...[
-    ['a star in a directory part', 'src/*/i/page.tsx', 'src/*/[id]/page.tsx', /glob|pattern|unsupported/i],
-    ['two stars', 'src/app/i/p*g*.tsx', 'src/app/[id]/p*g*.tsx', /glob|pattern|unsupported/i],
-    ['a question mark', 'src/app/i/pag?.tsx', 'src/app/[id]/pag?.tsx', /glob|pattern|unsupported|ambiguous/i],
+    ['a star in a directory part', 'src/*/i/page.tsx', 'src/*/[id]/page.tsx', /unsupported glob pattern/i],
+    ['two stars', 'src/app/i/p*g*.tsx', 'src/app/[id]/p*g*.tsx', /unsupported glob pattern/i],
+    ['a question mark', 'src/app/i/pag?.tsx', 'src/app/[id]/pag?.tsx', /unsupported glob pattern/i],
     ['traversal', 'src/app/i/../i/page.tsx', 'src/app/[id]/../i/page.tsx', /traversal/i],
     ['a glob without a match', 'src/app/i/none*.tsx', 'src/app/[id]/none*.tsx', /matches no existing file/i],
   ].flatMap(([name, plain, bracket, reason]) => [plain, bracket].map(ref =>

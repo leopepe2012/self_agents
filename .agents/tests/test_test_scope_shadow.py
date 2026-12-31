@@ -100,6 +100,9 @@ def build_repo(root):
     commit("root_c1", "base", {"c1": b"c = 1\n"})
     commit("tool_a", "base", {"tools/check": b"check = 1\n"})
     commit("tool_b", "tool_a", {"tools/check": b"check = 2\n"})
+    commit("app", "base", {"src/app/[id]/page.tsx": b"id = 1\n", "src/app/i/page.tsx": b"i = 1\n"})
+    commit("app_route", "app", {"src/app/[id]/page.tsx": b"id = 2\n"})
+    commit("app_sibling", "app", {"src/app/i/page.tsx": b"i = 2\n"})
     git(root, "-c", "core.autocrlf=false", "fast-import", "--quiet", data=b"".join(parts))
     refs = git(root, "for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/fixture").decode()
     return dict(line.split() for line in refs.splitlines())
@@ -508,7 +511,7 @@ class ShadowTests(unittest.TestCase):
         reversed_ids = self.run_cli(root, "wf-b", "wf-a", "wf-a")
         self.assertEqual(snapshot_tree(root), before, "analysis must not create or change any file, cache or evidence")
 
-        self.assertEqual(everything["rule_version"], 1)
+        self.assertEqual(everything["rule_version"], 2)
         self.assertEqual(everything, again)
         self.assertEqual([item["workflow_id"] for item in everything["workflows"]], ["wf-a", "wf-b", "wf-c"])
         self.assertEqual(self.workflow_of(everything, "wf-c")["status"], "not_evaluable")
@@ -628,7 +631,13 @@ class ShadowTests(unittest.TestCase):
         hiding = command("npm test -- src/a.py", ["c1"])  # the wrapper never names the edited tests/test_a.py
         redirected = command("npm test > run.log -- tests/test_a.py", ["c1"])
         textless = ("missing command text", "blank command text")
+        route = declared(impact=("src/app/[id]/page.tsx",))  # brackets are a directory name, not a character class
+        route_before, route_edit = {**route, "head": "app"}, [{"path": "src/app/[id]/page.tsx", "action": "updated",
+                                                               "reason": "r"}]
         variants = [
+            ("bracket path, declared file changed", route_before, {**route, "head": "app_route"}, "would_run"),
+            ("bracket path, only the sibling changed", route_before, {**route, "head": "app_sibling"}, "would_reuse"),
+            ("bracket path, reported edit", route_before, {**route_before, "changes": route_edit}, "would_run"),
             ("identical fresh pass reuses even fresh_required", {}, {}, "would_reuse"),
             ("changed nested file", {}, {"head": "modified"}, "would_run"),
             ("added file", {}, {"head": "added"}, "would_run"),
@@ -1022,7 +1031,7 @@ class ShadowTests(unittest.TestCase):
         with self.subTest("the command prints strict JSON for all of them"):
             strict = self.run_cli(root, *together_ids)
             self.assertEqual([item["workflow_id"] for item in strict["workflows"]], sorted(together_ids))
-            self.assertEqual(strict["rule_version"], 1)
+            self.assertEqual(strict["rule_version"], 2)
 
     # VP-005 -----------------------------------------------------------------------------------------------
     def test_optional_report_fields(self):

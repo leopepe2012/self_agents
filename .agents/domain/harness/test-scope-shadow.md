@@ -58,7 +58,8 @@ rule can be evaluated again on the same evidence. To correct a rule, change it, 
 To roll back, stop running it.
 
 `RULE_VERSION` stayed 1 when the proof rules were tightened, because no version 1 output had informed a decision.
-That exception is over: every later correction raises it.
+That exception is over: every later correction raises it. It is now 2: version 1 read `[id]` in `impact_paths` as a
+character class and could report `unchanged_pass` for a changed bracket path.
 
 The analyzer checks recorded acceptance and links, not independent approval or chronology. A full lifecycle check
 would be expensive, and one defect would discard valid neighboring cycles.
@@ -77,8 +78,8 @@ would be expensive, and one defect would discard valid neighboring cycles.
 - No observed miss is not proof of safety when few reruns qualify. The output gives no safety verdict.
 - Content is compared as raw bytes. A CRLF checkout file differs from its LF Git blob, so it forces `would_run`.
 - An `impact_paths` glob that matches no file makes the case `unknown`, even when its other globs match, unless an
-  earlier nonpass or a proven change already gives `would_run`. `*` also matches `/`, as in the
-  test-execution-plan builder.
+  earlier nonpass or a proven change already gives `would_run`. Only `*` and `?` are wildcards, brackets are
+  literal, and `*` also matches `/`, as in the test-execution-plan builder.
 - Module names, directories, wrappers, discovery, other options and combined commands do not prove which files
   were tested. A path that such a command names as an operand can still prove a change: a relative word with a
   separator or a `.py` ending. The program, options, bare words, everything after an option (it may be a value;
@@ -108,3 +109,4 @@ and runners other than Python `unittest` for whole-file detection.
 - [Added the read-only shadow analyzer](../../plans/2026-12-25-test-scope-shadow/).
 - [Required stronger proof before reuse](../../plans/2026-12-25-test-scope-shadow-fixes/).
 - [Sources read at their pinned digest, overwritten ones not evaluable](../../plans/2026-12-26-guard-simplification-s6/).
+- [Rule version 2, brackets in `impact_paths` are literal: follow-up to review finding CR-001 of this package](../../plans/2026-12-31-bracket-paths/).
