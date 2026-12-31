@@ -33,7 +33,10 @@ This closes the gap that the [previous report](../2026-12-31-extension-shared-st
 
 A failed `cd` made `req_analyzer` download four OMP source files into the repository root. It moved them to the system temp directory; the checkout was clean afterwards.
 
+## After completion
+
+- **CR-006, fixed in a separate text-only edit:** item 3 of `NESTED_DELEGATION_CONTRACT.md` said that a matching terminal frees the slot, without the exception for production workers. It now says that the host must settle the terminal first.
+
 ## Open, not blocking
 
-- **CR-006:** item 3 of `NESTED_DELEGATION_CONTRACT.md` says that a matching terminal frees the slot, without the exception for production workers. Their slot is freed only after the host settled the terminal, as `core-admission.md` says.
 - A production worker that fails before its start in background mode keeps its slot. This is documented, not changed.
