@@ -21,6 +21,12 @@ const safeRole=role=>typeof role==='string' && /^[a-z][a-z0-9_-]*$/.test(role);
 const targetsKeyword=/^\s*TARGETS\b/;
 const declaredKinds={implementer:'production',worker:'production',tester:'test',planner:'plan'};
 const runtimeRef=/(^|\/)\.agents\/orchestration\/runtime(?:\/|$)/i;
+const EXPLORE='mcp__codegraph_explore';
+const queryRoles=new Set(['planner','implementer','worker']);
+const queryUsage=`only one literal ${EXPLORE} call is allowed in bash: -h, or 'query' or --query 'query' with optional --maxFiles N and --projectPath 'dir'; use --query instead of JSON, and no other flags, composition, expansion or tool fields`;
+// One whole shell word: single-quoted, double-quoted without expansion, or bare.
+const shellWord=/'([^'\x00-\x1f\x7f]*)'|"([^"$`\\!\x00-\x1f\x7f]*)"|([\w./:@,+-]+)/;
+const exploreCommand=new RegExp(`^${EXPLORE}(?: +(?:${shellWord.source}))+$`);
 const lines=text=>String(text??'').split(/\r?\n/);
 const pathKind=ref=>/^\.agents\/plans\//i.test(ref)?'plan':testPath.test(ref)?'test':'production';
 
@@ -128,6 +134,79 @@ function declaredFiles(root,role,ref,checked,isRuntime) {
   return files;
 }
 
+function exploreFields(input) {
+  const {query,i,maxFiles,projectPath,...rest}=input??{};
+  requireScope(!Object.keys(rest).length && typeof query==='string' && query.trim() && (i===undefined || typeof i==='string') &&
+    (maxFiles==null || Number.isSafeInteger(maxFiles) && maxFiles>0) && (projectPath==null || typeof projectPath==='string'),
+    `${EXPLORE} takes a nonblank string query, optional string i, positive integer maxFiles and string projectPath, and no other field`);
+  return {projectPath};
+}
+// Match the original text in full: a dropped comment or quote could hide a second command.
+// Returns undefined for help, which needs no index.
+function exploreShell(input) {
+  const {command,i,timeout,pty,...rest}=input??{};
+  requireScope(typeof command==='string' && exploreCommand.test(command) && (i==null || typeof i==='string') &&
+    (timeout==null || Number.isFinite(timeout)) && (pty==null || pty===false) && Object.values(rest).every(value=>value==null),queryUsage);
+  const words=[...command.slice(EXPLORE.length).matchAll(new RegExp(shellWord,'g'))]
+    .map(([,single,double,bare])=>({text:single??double??bare,bare:bare!==undefined}));
+  if(words.length===1 && words[0].bare && /^(?:-h|--help)$/.test(words[0].text)) return;
+  const args={};
+  for(let at=0;at<words.length;at++) {
+    const flag=words[at].bare && /^--(query|maxFiles|projectPath)$/.exec(words[at].text)?.[1];
+    const name=flag||'query', value=words[flag?++at:at]?.text;
+    // The CLI reads a leading @ or - as a file, stdin or option even when quoted.
+    requireScope(value && !/^\s*[@-]/.test(value) && !Object.hasOwn(args,name),queryUsage);
+    args[name]=value;
+  }
+  if(args.maxFiles!==undefined) {
+    requireScope(/^[1-9]\d*$/.test(args.maxFiles),queryUsage);
+    args.maxFiles=Number(args.maxFiles);
+  }
+  return exploreFields(args);
+}
+// The server picks the nearest index, so an unsafe nearer one refuses instead of
+// being skipped, and the search stops at the pinned root.
+function requireIndex(root,dir,checked) {
+  try {
+    let parts=[];
+    if(dir!=null) {
+      const drive=file=>path.normalize(path.parse(file).root).toLowerCase();
+      requireScope(path.isAbsolute(dir) && drive(dir)===drive(root) && !/(^|[\\/])\.\.?([\\/]|$)/.test(dir),'not an absolute path without traversal on the checkout drive');
+      parts=path.relative(root,dir).split(path.sep).filter(Boolean);
+      requireScope(parts[0]!=='..' && !runtimeRef.test(parts.join('/')),'outside the checkout or a runtime path');
+      // path.relative folds case on Windows, but the server opens the caller's own
+      // spelling. Prove each level, parents first, before any lookup passes through it.
+      const prove=(given,own)=>{
+        if(given!==path.dirname(given)) prove(path.dirname(given),path.dirname(own));
+        const stat=fs.lstatSync(given,{throwIfNoEntry:false}), link=stat?.isSymbolicLink();
+        requireScope(link || stat?.isDirectory(),'not an existing directory');
+        requireScope(!link && !path.relative(own,physical(given)) && physical(given)===physical(own),'a link or a different directory than the checkout path it resembles');
+      };
+      prove(path.resolve(dir),path.join(root,...parts));
+    }
+    for(;;parts.pop()) {
+      const index=checked(root,[...parts,'.codegraph','codegraph.db'].join('/'));
+      if(fs.lstatSync(index,{throwIfNoEntry:false})) return;
+      requireScope(parts.length,'no index in this checkout');
+    }
+  } catch(error) {
+    throw Error(`${EXPLORE} needs a safe .codegraph/codegraph.db index and any projectPath inside this checkout (${error.message}); correct or omit projectPath, or ask main to initialize the index`);
+  }
+}
+// `complete` marks a refusal that already names the tool and the next step.
+function refusing(tool,next,check) {
+  try { return check(); }
+  catch(error) { throw Object.assign(Error(`${tool}: ${error.message}; ${next()}`),{complete:true}); }
+}
+const readerNext=()=>'use read or grep, or ask main for results';
+// Judged after the refusal: a message to main needs the same live pin, which the
+// refused call may just have lost.
+function writerNext(child,ctx) {
+  try { requireCurrent(child,ctx); }
+  catch { return 'return the blocker to main in the final answer; read or grep may still work'; }
+  return 'use read or grep, or ask main for results or corrected scope with a plain write to agent://Main';
+}
+
 // Factories are rebound per child. Only the actual native start joins that
 // child to its main factory, never the prompt, its role, or its directory.
 const children=new Map();
@@ -139,11 +218,21 @@ function identity(ctx) {
 }
 function currentChild(ctx) {
   if(!children.size || ctx.agent?.kind!=='sub') return;
-  const child=children.get(childKey(physical(ctx.cwd),ctx.agent.id));
-  if(!child) return;
+  return children.get(childKey(physical(ctx.cwd),ctx.agent.id));
+}
+function requireCurrent(child,ctx) {
   requireScope(ctx.agent.depth===1 && child.item.role===ctx.agent.name && child.session===identity(ctx),'wrong scoped child identity');
   child.requireLive();
-  return child;
+}
+/** Whether a live pinned planner, implementer or worker makes one valid CodeGraph
+ * call. False without a pin or for another tool; an invalid call throws. Admission
+ * is not rechecked here: only the core hook refreshes the inventory. */
+export function pinnedQuery(event,ctx) {
+  const child=currentChild(ctx);
+  return Boolean(child) && refusing(event.toolName,()=>writerNext(child,ctx),()=>{
+    requireCurrent(child,ctx);
+    return child.query(event);
+  });
 }
 
 export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRuntime) {
@@ -171,6 +260,12 @@ export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRu
     try { writerWindow(row.root,[row],ctx); }
     catch(error) { finish(row); throw error; }
   }
+  function query(row,{toolName:tool,input}) {
+    if(!queryRoles.has(row.item.role) || tool!=='bash' && tool!==EXPLORE) return false;
+    const call=tool==='bash' ? exploreShell(input) : exploreFields(input);
+    if(call) requireIndex(row.root,call.projectPath,checked);
+    return true;
+  }
   // All items are judged before any reservation exists, so one bad item
   // starts nothing. Readers need no line; writers need exactly one.
   function admitBatch(batch,ctx) {
@@ -193,6 +288,7 @@ export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRu
         const row={role,root,index,status:'reserved',item:{role,targets}};
         row.requireLive=()=>liveDeclared(row);
         row.validate=ctx=>validateDeclared(row,ctx);
+        row.query=event=>query(row,event);
         return row;
       } catch(error) {
         throw Error(`item ${index} (${role}): ${error.message}; correct it with exactly one line "TARGETS: <relative/path>, <dir/prefix*.ext>" naming ${kind} files`);
@@ -278,7 +374,7 @@ export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRu
     return exactPath(root,ref,checked);
   }
   function guard(event,ctx) {
-    const {toolName:tool,input}=event, file=tool==='write' || tool==='edit';
+    const {toolName:tool,input}=event;
     const child=currentChild(ctx);
     if(!child) {
       const role=ctx.agent?.name;
@@ -289,12 +385,29 @@ export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRu
         // Native MCP/extension tools are additive even for a read-only profile.
         // The reviewer retains only its separate constrained Git/nesting policy.
         if(role==='code_reviewer' && tool==='bash') return;
-        if(!readable(tool,input)) throw Error('read-only agent; this operation needs a declared writer');
+        refusing(tool,readerNext,()=>
+          requireScope(readable(tool,input),'read-only agent; this operation needs a declared writer'));
       }
       return;
     }
-    const {item,root}=child;
+    return refusing(tool,()=>writerNext(child,ctx),()=>{
+      requireCurrent(child,ctx);
+      return guardPinned(child,event,ctx);
+    });
+  }
+  function plainMessage({toolName:tool,input}) {
+    const {path:target,content,i,...rest}=input??{};
+    return tool==='write' && target==='agent://Main' && typeof content==='string' && (i===undefined || typeof i==='string') && !Object.keys(rest).length;
+  }
+  function guardPinned(child,event,ctx) {
+    const {toolName:tool,input}=event, {item,root}=child;
     if(readable(tool,input)) return true;
+    // A message changes no file, so it needs the live pin but no inventory refresh.
+    if(plainMessage(event)) return true;
+    if(child.query(event)) {
+      child.validate(ctx);
+      return true;
+    }
     // An admitted tester runs its test commands through ordinary bash while
     // its declaration is live. The host bridge was already denied before
     // this check; edit/write stay pinned to the declared test files below.
@@ -305,7 +418,9 @@ export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRu
       shellRuntime(input,typeof ctx.cwd==='string' && path.isAbsolute(ctx.cwd) ? ctx.cwd : root,root);
       return true;
     }
-    requireScope(file,'use only declared edits; no other shell or delegation');
+    requireScope(tool!==EXPLORE,'testers run this query through bash');
+    requireScope(tool==='write' || tool==='edit','use only declared edits; no other shell or delegation');
+    requireScope(!/^[a-z][\w+.-]+:\/\//i.test(input?.path),'the only device target is a write with exactly path "agent://Main", string content and optional string i');
     child.validate(ctx);
     return {input:mapTargets(input,name=>{
       const target=route(root,item.targets,name);

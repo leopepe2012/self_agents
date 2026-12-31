@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createCoreTaskGuard, coreNestedReason, reserveCoreWriter, releaseCoreWriter, bridgeDenied } from '../scripts/knowledge-core-task-guard.mjs';
 import * as advisorSession from '../scripts/advisor-session.mjs';
-import nestedDelegationGuard, { ENVELOPE_BEGIN, ENVELOPE_END, nestedChildId } from '../../.omp/extensions/nested-delegation-guard.mjs';
+import nestedDelegationGuard, { ENVELOPE_BEGIN, ENVELOPE_END, evaluateNestedWorkerTool, nestedChildId } from '../../.omp/extensions/nested-delegation-guard.mjs';
+import enforceAgentBoundaries, { evaluateToolCall, isAllowedWorkerBash } from '../../.omp/extensions/enforce-agent-boundaries.mjs';
 const sessionExport = name => (...args) => {
   if (typeof advisorSession[name] !== 'function') throw new Error(`${name} unavailable`);
   return advisorSession[name](...args);
@@ -405,11 +406,12 @@ const scopeStateTemplate = (() => {
   return JSON.parse(match[1]);
 })();
 
-function scopeRoot(t, { files = {}, adapters = true } = {}) {
+function scopeRoot(t, { files = {}, adapters = true, prepare } = {}) {
   const base = tempDir('scope-guard-');
   t.after(() => removeFixtureRoot(base));
   const root = path.join(base, 'repo');
   const sessions = path.join(base, 'sessions');
+  prepare?.(base);
   fs.mkdirSync(root, { recursive: true });
   fs.mkdirSync(sessions, { recursive: true });
   const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -2657,8 +2659,8 @@ const p2v016Files = () => ({
   'src/pages/i.tsx': 'export {};\n',
   'src/pages/d.view.tsx': 'export {};\n',
 });
-function p2v016Root(t, { workflow = false } = {}) {
-  const f = scopeRoot(t, { files: p2v016Files() });
+function p2v016Root(t, { workflow = false, prepare } = {}) {
+  const f = scopeRoot(t, { files: p2v016Files(), prepare });
   if (workflow) scopeWorkflow(f, { id: 'wf-p2-v016' });
   return f;
 }
@@ -3195,3 +3197,601 @@ test('p2-v017: an undeclared tester still has no bridge or host tool through bas
     expectScopeBlock(guard.guardWrite({ toolName: tool, input: { workflow_id: 'wf-x' } }, tester), /main host operation/,
       `undeclared tester host tool ${tool}`);
 });
+
+// ---- cg-access: the two narrow CodeGraph exceptions for live external writers ----
+const CG = 'mcp__codegraph_explore';
+const CG_ROLES = ['planner', 'implementer', 'worker'];
+const CG_WRITERS = [...CG_ROLES, 'tester'];
+const CG_FILES = { planner: '.agents/plans/demo/spec.md', implementer: 'src/a.py', worker: 'src/b.py',
+  tester: 'tests/test_probe.mjs' };
+let cgSeq = 0;
+const cgBoundary = (() => {
+  const handlers = new Map();
+  enforceAgentBoundaries({ on: (name, callback) => handlers.set(name, callback) });
+  return handlers.get('tool_call');
+})();
+// The configured order: core first, then the loaded boundary hook with any revised input.
+async function cgCall(guard, ctx, toolName, input) {
+  const event = { toolName, input, toolCallId: `cg-${++cgSeq}` };
+  const core = await guard.guardWrite(event, ctx);
+  if (core?.block) return { block: true, hook: 'core', reason: core.reason };
+  const revised = core?.input ?? input;
+  const edge = await cgBoundary({ ...event, input: revised }, ctx);
+  if (edge?.block) return { block: true, hook: 'boundary', reason: edge.reason };
+  return { block: false, input: revised };
+}
+const cgPasses = (guard, ctx, toolName, input) => async () => {
+  const sent = structuredClone(input);
+  const verdict = await cgCall(guard, ctx, toolName, input);
+  assert.equal(verdict.block, false, `${verdict.hook} blocked: ${verdict.reason}`);
+  assert.deepEqual(verdict.input, sent);
+};
+const cgBlocks = (guard, ctx, toolName, input, reason) => async () => {
+  const verdict = await cgCall(guard, ctx, toolName, input);
+  assert.equal(verdict.block, true, 'allowed');
+  if (reason) assert.match(verdict.reason, reason, `${reason} missing in: ${verdict.reason}`);
+};
+// Every row runs and reports; one failure never hides another.
+async function cgRows(rows) {
+  const failed = [];
+  for (const [label, check] of rows) {
+    try { await check(); }
+    catch (error) { failed.push(`${label} -> ${error.message.split('\n')[0]}`); }
+  }
+  assert.ok(rows.length && !failed.length, `${failed.length}/${rows.length} rows failed\n${failed.join('\n')}`);
+}
+// Anchors name the rule that must refuse a row, so another rule refusing it fails the row.
+const cgUsage = /only one literal mcp__codegraph_explore call is allowed in bash/;
+const cgDirectUsage = /mcp__codegraph_explore takes a nonblank string query/;
+const cgIndexRefusal = cause =>
+  new RegExp(`needs a safe \\.codegraph/codegraph\\.db index and any projectPath inside this checkout \\(${cause}`);
+// Two tests per refusal matrix, so a missing remedy cannot hide a row that is let through.
+function cgRefusals(title, arrange) {
+  const run = async (t, check) => cgRows((await arrange(t)).map(row =>
+    [row.label, async () => check(await row.call(), row)]));
+  test(`cg-access: ${title} - control: every row is refused`, t => run(t, (verdict, row) => {
+    assert.equal(verdict.block, true, 'allowed');
+    assert.equal(verdict.hook, row.hook);
+    assert.match(verdict.reason, row.anchor, `${row.anchor} missing in: ${verdict.reason}`);
+  }));
+  test(`cg-access: ${title} - reason names the tool and a usable next step`, t => run(t, (verdict, row) => {
+    assert.equal(verdict.block, true, 'allowed');
+    for (const pattern of row.says)
+      assert.match(verdict.reason.replace(/read[ -]only/gi, ''), pattern, `${pattern} missing in: ${verdict.reason}`);
+  }));
+}
+async function cgWriters(t, roles, { index = true, prepare } = {}) {
+  const f = p2v016Root(t, { prepare });
+  if (index) f.write('.codegraph/codegraph.db', '');
+  const guard = f.guard();
+  const d = await p2v016Dispatch(f, guard, roles.map(role => p2v016Task(role, p2v016Line(CG_FILES[role]))));
+  p2v016Admitted(d, 'cg-access writers');
+  const child = {};
+  for (const [i, role] of roles.entries()) child[role] = await p2v016Start(f, guard, d, i, `cg-${role}`);
+  return { f, guard, child };
+}
+
+test('cg-access: PRE-O-001 live planner, implementer and worker run one literal explore through bash', async t => {
+  const { f, guard, child } = await cgWriters(t, CG_ROLES);
+  const bare = await cgWriters(t, CG_ROLES, { index: false });
+  const root = f.root.replaceAll('\\', '/');
+  const commands = [`${CG} x`, `${CG} sync`, `${CG} 'a b'`, `${CG} "a b"`, `${CG} --query 'a b' --maxFiles 5`,
+    `${CG} --query x --projectPath '${root}'`, `${CG} -h`, `${CG} --help`, `${CG} 'a;|&<>b'`, `${CG} "a;|&<>b"`,
+    `${CG} inner@text`, `${CG} 'inner@text'`, `${CG} '$HOME \`id\` $(ls)'`];
+  const envelopes = [
+    { command: `${CG} x`, name: null, ready: null, notify: null, cwd: null, pty: null, timeout: null },
+    { command: `${CG} x`, i: 'Querying index', timeout: 30, pty: false }];
+  await cgRows(CG_ROLES.flatMap(role => [
+    ...commands.map(command => [`${role} ${command}`, cgPasses(guard, child[role].ctx, 'bash', { command })]),
+    ...envelopes.map(input => [`${role} ${JSON.stringify(input)}`, cgPasses(guard, child[role].ctx, 'bash', input)]),
+    ...['-h', '--help'].map(flag => [`${role} ${flag} without an index`,
+      cgPasses(bare.guard, bare.child[role].ctx, 'bash', { command: `${CG} ${flag}` })]),
+  ]));
+});
+
+cgRefusals('PRE-O-002 nonliteral or unsupported bash', async t => {
+  const { f, guard, child } = await cgWriters(t, ['worker', 'planner']);
+  const root = f.root.replaceAll('\\', '/');
+  const commands = ['mcp__codegraph_search x', 'ls', `/usr/bin/${CG} x`, 'codegraph sync', `A=1 ${CG} x`,
+    `env ${CG} x`, `command ${CG} x`, `cd . && ${CG} x`, `${CG} x ; ${CG} y`, `${CG} x && ls`, `${CG} x || ls`,
+    `${CG} x | cat`, `${CG} x &`, `${CG} x\nls`, `(${CG} x)`, `${CG} x > out`, `${CG} x >> out`, `${CG} x >| out`,
+    `${CG} x 2>&1`, `${CG} x < in`, `${CG} x <<EOF\ny\nEOF`, `${CG} x <<< y`, `${CG} <(ls)`,
+    `${CG} $(ls)`, `${CG} "$(ls)"`, `${CG} \`ls\``, `${CG} "\`ls\`"`, `${CG} $HOME`, `${CG} "$HOME"`,
+    `${CG} \${HOME}`, `${CG} "\${HOME}"`, `${CG} x # note`, `${CG} *`, `${CG} src/?.py`, `${CG} {a,b}`,
+    `${CG} a\\ b`, `${CG} a"b c"`, `${CG} 'a''b'`, `${CG} 'a`, `${CG} "a`,
+    ...['@file', "'@file'", '-', "'-'", "'-x'", '--query @file', "--query '@file'", '--query -', "--query '-'",
+      "--query '-x'", 'x --projectPath @dir', "x --projectPath '-'", 'x --maxFiles @n', 'x --maxFiles -',
+      '', '--maxFiles 5', 'a b', 'a --query b', '--query a --query b', '--query', 'x --maxFiles', 'x --projectPath',
+      'x --maxFiles 0', 'x --maxFiles -1', 'x --maxFiles 1.5', 'x --maxFiles five', 'x --maxFiles 5 --maxFiles 6',
+      `x --projectPath '${root}' --projectPath '${root}'`, 'x --verbose', '--q x', '--query=x', 'x --maxFiles=5',
+      '-h x', '--help --maxFiles 5', '--help -h'].map(args => `${CG} ${args}`.trim())];
+  const json = [`${CG} -j '{"query":"x"}'`, `${CG} --json '{"query":"x"}'`, `${CG} x --json`];
+  const fields = [{ name: 'svc' }, { ready: { log: 'up' } }, { notify: 'x' }, { cwd: '.' }, { extra: 1 },
+    { pty: true }, { timeout: '5' }, { timeout: Infinity }, { i: 5 }];
+  const says = [/\bbash\b/, /mcp__codegraph_explore|agent:\/\/Main|--query/];
+  // A count without a query is well-formed shell; the field rule refuses it.
+  const row = (role, label, input, extra = []) => ({ label, hook: 'core', says: [...says, ...extra],
+    anchor: input.command === `${CG} --maxFiles 5` ? cgDirectUsage : cgUsage,
+    call: () => cgCall(guard, child[role].ctx, 'bash', input) });
+  const pipe = { command: `${CG} x | cat` };
+  return [
+    ...commands.map(command => row('worker', JSON.stringify(command), { command })),
+    ...json.map(command => row('worker', command, { command }, [/--query/])),
+    ...fields.map(field => row('worker', `field ${Object.entries(field)[0].join('=')}`, { command: `${CG} x`, ...field })),
+    row('planner', 'planner pipe', pipe),
+    { label: 'loaded worker boundary pipe', hook: 'boundary', anchor: cgUsage, says: [/\bbash\b/], call: async () => {
+      const verdict = await cgBoundary({ toolName: 'bash', input: pipe, toolCallId: `cg-${++cgSeq}` }, child.worker.ctx);
+      return { block: verdict?.block === true, hook: 'boundary', reason: verdict?.reason };
+    } },
+  ];
+});
+
+test('cg-access: PRE-O-003 live writers call the exact explore tool directly', async t => {
+  const { guard, child } = await cgWriters(t, CG_ROLES);
+  const i = 'Querying index';
+  const inputs = [{ i, query: 'a b' }, { query: 'sync' }, { i, query: 'a b', maxFiles: 5 },
+    { i, query: 'a b', maxFiles: null }, { i, query: 'a b', projectPath: null },
+    { i, query: 'a b', maxFiles: null, projectPath: null }];
+  await cgRows(CG_ROLES.flatMap(role => inputs.map(input =>
+    [`${role} ${JSON.stringify(input)}`, cgPasses(guard, child[role].ctx, CG, input)])));
+});
+
+cgRefusals('PRE-O-003 malformed direct calls and other MCP tools', async t => {
+  const { guard, child } = await cgWriters(t, CG_ROLES);
+  const calls = [...[{ i: 5, query: 'a' }, { i: 'x' }, { query: '   ' }, { query: 5 }, { query: 'a', maxFiles: '5' },
+    { query: 'a', maxFiles: 0 }, { query: 'a', maxFiles: 1.5 }, { query: 'a', maxFiles: -1 },
+    { query: 'a', sync: true }, { query: 'a', projectPath: 5 }].map(input => [CG, input]),
+    ['mcp__codegraph_search', { query: 'a' }], ['mcp__github_get_issue', { issue: 1 }]];
+  return CG_ROLES.flatMap(role => calls.map(([tool, input]) => ({
+    label: `${role} ${tool} ${JSON.stringify(input)}`,
+    hook: 'core', anchor: tool === CG ? cgDirectUsage : /use only declared edits/,
+    says: [new RegExp(tool), /\b(read|grep|query|maxFiles|projectPath|main|i|field)\b|agent:\/\/Main/i],
+    call: () => cgCall(guard, child[role].ctx, tool, input) })));
+});
+
+const cgIndex = dir => {
+  fs.mkdirSync(path.join(dir, '.codegraph'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.codegraph/codegraph.db'), '');
+};
+const cgTransports = {
+  flag: dir => ['bash', { command: `${CG} x --projectPath '${dir.replaceAll('\\', '/')}'` }],
+  direct: dir => [CG, { i: 'Querying index', query: 'x', projectPath: dir }],
+};
+const cgOmitted = [['flag omitted', 'bash', { command: `${CG} x` }], ['direct omitted', CG, { query: 'x' }],
+  ['direct null', CG, { query: 'x', projectPath: null }]];
+// Every directory that must be refused has its own index where possible, so only its location can refuse it.
+async function cgPaths(t) {
+  const { f, guard, child } = await cgWriters(t, ['implementer']);
+  const at = (...parts) => path.join(f.root, ...parts);
+  const outside = path.join(f.base, 'outside'), sibling = path.join(f.base, 'repo-other');
+  for (const dir of [f.base, outside, sibling, at('nearer'), at('.git'), at('.agents/orchestration/runtime/probe')])
+    cgIndex(dir);
+  fs.mkdirSync(at('sub dir'));
+  fs.mkdirSync(at('unsafe/.codegraph/codegraph.db'), { recursive: true });
+  fs.symlinkSync(outside, at('junction'), 'junction');
+  cgIndex(path.join(outside, 'child'));
+  fs.mkdirSync(at('linked'));
+  fs.symlinkSync(path.join(outside, '.codegraph'), at('linked/.codegraph'), 'junction');
+  const ctx = child.implementer.ctx;
+  return { f, guard, ctx, at, outside, sibling };
+}
+
+test('cg-access: PRE-O-004 safe explicit and omitted projectPath pass unchanged on both transports', async t => {
+  const { f, guard, ctx, at } = await cgPaths(t);
+  const dirs = [f.root, f.root.replaceAll('\\', '/'), at('sub dir'), at('nearer')];
+  // Windows only: elsewhere another casing names another directory.
+  if (process.platform === 'win32') dirs.push(f.root.toUpperCase(), f.root.toLowerCase(), at('SUB DIR'));
+  await cgRows([
+    ...Object.entries(cgTransports).flatMap(([name, call]) => dirs.map(dir =>
+      [`${name} ${dir}`, cgPasses(guard, ctx, ...call(dir))])),
+    ['single-quoted native path', cgPasses(guard, ctx, 'bash',
+      { command: `${CG} x --projectPath '${at('sub dir')}'` })],
+    ...cgOmitted.map(([label, tool, input]) => [label, cgPasses(guard, ctx, tool, input)]),
+  ]);
+});
+
+cgRefusals('PRE-O-004 unsafe projectPath', async t => {
+  const { f, guard, ctx, at, outside, sibling } = await cgPaths(t);
+  const root = f.root.replaceAll('\\', '/');
+  const absolute = 'not an absolute path without traversal', away = 'outside the checkout or a runtime path';
+  const missing = 'not an existing directory', unsafe = 'unsafe physical path';
+  const dirs = { relative: ['src', absolute], dot: ['.', absolute], missing: [at('nope'), missing],
+    file: [at('src/a.py'), missing], 'raw dot-dot re-entering root': [`${root}/src/..`, absolute],
+    'raw dot-dot through parent': [`${root}/../repo`, absolute], parent: [f.base, away],
+    'sibling prefix': [sibling, away], '.git': [at('.git'), 'ambiguous or protected path'],
+    runtime: [at('.agents/orchestration/runtime/probe'), away],
+    'junction outside': [at('junction'), 'a link or a different directory'],
+    'existing child behind junction': [at('junction/child'), 'a link or a different directory'],
+    'missing child behind junction': [at('junction/nope'), 'a link or a different directory'],
+    'escaping index link': [at('linked'), unsafe], 'unsafe nearer index': [at('unsafe'), unsafe],
+    outside: [outside, away] };
+  const foreign = path.parse(REPO_ROOT).root;
+  if (foreign.toLowerCase() !== path.parse(f.root).root.toLowerCase()) dirs['foreign drive'] = [foreign, absolute];
+  else t.diagnostic('cg-access gap: no second drive, foreign-drive refusal not covered');
+  return Object.entries(cgTransports).flatMap(([name, call]) => Object.entries(dirs).map(([kind, [dir, cause]]) => ({
+    label: `${name} ${kind}`, hook: 'core', anchor: cgIndexRefusal(cause),
+    says: [/mcp__codegraph_explore/, /projectPath|index/i],
+    call: () => cgCall(guard, ctx, ...call(dir)) })));
+});
+
+cgRefusals('PRE-O-004 missing or unsafe root index', async t => {
+  const fixtures = {};
+  for (const kind of ['only above root', 'index is a directory', 'index is a junction', 'index is a file link']) {
+    const { f, guard, child } = await cgWriters(t, ['implementer'], { index: false });
+    const at = (...parts) => path.join(f.root, ...parts);
+    const outside = path.join(f.base, 'outside');
+    cgIndex(f.base);
+    cgIndex(outside);
+    if (kind === 'index is a directory') fs.mkdirSync(at('.codegraph/codegraph.db'), { recursive: true });
+    if (kind === 'index is a junction') fs.symlinkSync(path.join(outside, '.codegraph'), at('.codegraph'), 'junction');
+    if (kind === 'index is a file link') {
+      fs.mkdirSync(at('.codegraph'));
+      try { fs.symlinkSync(path.join(outside, '.codegraph/codegraph.db'), at('.codegraph/codegraph.db'), 'file'); }
+      catch (error) {
+        t.diagnostic(`cg-access gap: file symlink unavailable (${error.code}), file-link index not covered`);
+        continue;
+      }
+    }
+    fixtures[kind] = { guard, ctx: child.implementer.ctx, root: f.root };
+  }
+  return Object.entries(fixtures).flatMap(([kind, { guard, ctx, root }]) =>
+    [...cgOmitted, ...Object.entries(cgTransports).map(([name, call]) => [`${name} explicit root`, ...call(root)])]
+      .map(([label, tool, input]) => ({ label: `${kind}: ${label}`, says: [/mcp__codegraph_explore/, /index/i],
+        hook: 'core', anchor: cgIndexRefusal(kind === 'only above root' ? 'no index in this checkout' : 'unsafe physical path'),
+        call: () => cgCall(guard, ctx, tool, input) })));
+});
+
+test('cg-access: PRE-O-004 no lookup passes through a junction in projectPath', async t => {
+  const { guard, ctx, at } = await cgPaths(t);
+  const fold = file => process.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file);
+  const junction = fold(at('junction'));
+  let seen = [];
+  const spy = (owner, name) => {
+    const real = owner[name];
+    t.mock.method(owner, name, Object.assign(function (file, ...rest) {
+      if (typeof file === 'string') seen.push([name, fold(file)]);
+      return real.call(this, file, ...rest);
+    }, real));
+  };
+  for (const name of ['lstatSync', 'statSync', 'existsSync', 'accessSync', 'openSync', 'readFileSync', 'readdirSync',
+    'readlinkSync', 'opendirSync', 'realpathSync']) spy(fs, name);
+  spy(fs.realpathSync, 'native');
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  await cgRows(Object.entries(cgTransports).flatMap(([name, call]) => ['junction/child', 'junction/nope'].map(dir =>
+    [`${name} ${dir}`, async () => {
+      seen = [];
+      const verdict = await cgCall(guard, ctx, ...call(at(dir)));
+      assert.equal(verdict.block, true, 'allowed');
+      // lstat of the junction itself does not follow it; it also shows that the spy sees the guard.
+      assert.ok(seen.some(([op, file]) => op === 'lstatSync' && file === junction), 'the junction was never inspected');
+      const passed = seen.filter(([op, file]) =>
+        file.startsWith(junction + path.sep) || file === junction && op !== 'lstatSync');
+      assert.deepEqual(passed.map(([op, file]) => `${op} ${path.relative(junction, file) || '.'}`), []);
+    }])));
+});
+
+test('cg-access: PRE-O-004 control: path and index anchors are absent from usage errors', async t => {
+  const { guard, child } = await cgWriters(t, ['implementer']);
+  const texts = [];
+  for (const [tool, input] of [['bash', { command: 'ls' }], [CG, { query: ' ' }]])
+    texts.push((await cgCall(guard, child.implementer.ctx, tool, input)).reason);
+  assert.match(texts[0], cgUsage);
+  assert.match(texts[1], cgDirectUsage);
+  for (const text of texts) assert.doesNotMatch(text, /needs a safe \.codegraph\/codegraph\.db index/);
+});
+
+test('cg-access: PRE-O-004 a directory or junction that differs only in case is not the pinned checkout', async t => {
+  let enabled = false, unavailable;
+  const prepare = base => {
+    try {
+      execFileSync('fsutil', ['file', 'setCaseSensitiveInfo', base, 'enable'], { stdio: 'pipe' });
+      enabled = true;
+    } catch (error) {
+      unavailable = String(error.stdout ?? '').trim() || String(error.stderr ?? '').trim() || error.message;
+    }
+  };
+  const { f, guard, child } = await cgWriters(t, ['implementer'], { prepare });
+  if (!enabled) return t.skip(`cg-access gap: no case-sensitive directory (${unavailable}), case aliases not covered`);
+  const sibling = path.join(f.base, 'REPO'), alias = path.join(f.base, 'Repo'), own = path.join(f.root, 'sub');
+  assert.equal(fs.existsSync(sibling), false, `${f.base} is not case-sensitive: REPO resolves to repo`);
+  cgIndex(sibling);
+  cgIndex(path.join(sibling, 'sub'));
+  fs.mkdirSync(own);
+  fs.symlinkSync(f.root, alias, 'junction');
+  assert.deepEqual(fs.readdirSync(f.base).filter(name => name.toLowerCase() === 'repo').sort(), ['REPO', 'Repo', 'repo']);
+  const ctx = child.implementer.ctx, anchor = cgIndexRefusal('a link or a different directory');
+  const refused = (tool, input) => async () => {
+    const verdict = await cgCall(guard, ctx, tool, input);
+    assert.equal(verdict.block, true, 'allowed');
+    assert.equal(verdict.hook, 'core');
+    assert.match(verdict.reason, anchor);
+  };
+  await cgRows(Object.entries(cgTransports).flatMap(([name, call]) => [
+    ...[sibling, path.join(sibling, 'sub'), alias, path.join(alias, 'sub')].map(dir =>
+      [`${name} refuses ${dir}`, refused(...call(dir))]),
+    ...[f.root, own].map(dir => [`${name} allows ${dir}`, cgPasses(guard, ctx, ...call(dir))]),
+  ]));
+});
+
+async function cgReaders(f, guard) {
+  const roles = ['thinker', 'uiux_designer', 'code_reviewer'];
+  const d = await p2v016Dispatch(f, guard, roles.map(agent => ({ agent, task: 'write_intent: none' })));
+  p2v016Admitted(d, 'cg-access readers');
+  const child = {};
+  for (const [i, role] of roles.entries()) child[role] = await p2v016Start(f, guard, d, i, `cg-${role}`);
+  return child;
+}
+
+cgRefusals('PRE-O-005 readers and the direct tester query', async t => {
+  const { f, guard, child } = await cgWriters(t, ['tester']);
+  const readers = await cgReaders(f, guard);
+  const next = /\b(read|grep|main)\b/i;
+  return [
+    ...Object.entries(readers).flatMap(([role, reader]) => [
+      { label: `${role} direct`, hook: 'core', anchor: /read-only agent/, says: [/mcp__codegraph_explore/, next],
+        call: () => cgCall(guard, reader.ctx, CG, { query: 'x' }) },
+      { label: `${role} bash`, hook: role === 'code_reviewer' ? 'boundary' : 'core',
+        anchor: role === 'code_reviewer' ? /code_reviewer bash/ : /read-only agent/,
+        says: [/\bbash\b/, next], call: () => cgCall(guard, reader.ctx, 'bash', { command: `${CG} x` }) }]),
+    { label: 'tester direct', hook: 'core', anchor: /testers run this query through bash/, says: [/mcp__codegraph_explore/, /\b(bash|main)\b/i],
+      call: () => cgCall(guard, child.tester.ctx, CG, { query: 'x' }) },
+  ];
+});
+
+const cgNestedHooks = () => {
+  const handlers = new Map();
+  nestedDelegationGuard({ on: (name, fn) => handlers.set(name, fn), events: { on: () => {} } });
+  return handlers;
+};
+// A depth-two child holding a `write_intent: none` envelope. A live production envelope needs a whole
+// approved workflow, so production intent is checked through the nested guard's exported policy.
+function cgNested(f, role) {
+  const parent = 'cg-parent', name = `cg-nested-${role}`, id = nestedChildId(parent, name);
+  const envelope = { protocol: 'nested-delegation/v1', delegation_id: name,
+    parent: { id: parent, role: 'implementer' }, child: { role },
+    mutation_boundary: { write_intent: 'none', allowed_paths: [] } };
+  const sessionFile = f.session(name);
+  const ctx = { cwd: f.root, agent: { kind: 'sub', depth: 2, name: role, id, parentId: parent },
+    sessionManager: { getSessionFile: () => sessionFile } };
+  const hooks = cgNestedHooks();
+  hooks.get('before_agent_start')({ prompt: [ENVELOPE_BEGIN, JSON.stringify(envelope), ENVELOPE_END].join('\n') }, ctx);
+  return { ctx, verdict: (toolName, input) => hooks.get('tool_call')({ toolName, input }, ctx) };
+}
+
+test('cg-access: PRE-O-005 control: no new shell permission outside pinned roles; tester and bridge rules hold', async t => {
+  const { f, guard, child } = await cgWriters(t, CG_WRITERS);
+  const query = { command: `${CG} x` };
+  const other = role => scopeChildCtx(f, role, `cg-unpinned-${role}`, f.session(`cg-unpinned-${role}`));
+  const swapped = { ...child.worker.ctx, sessionManager: { getSessionFile: () => f.session('cg-swapped') } };
+  const deep = { ...child.worker.ctx, agent: { ...child.worker.ctx.agent, depth: 2 } };
+  const worker = cgNested(f, 'worker');
+  const nested = [`${CG} x`, `cd "${f.root}" && ${CG} x`].flatMap(command => [
+    [`nested core+boundary ${command}`, cgBlocks(guard, worker.ctx, 'bash', { command }, /worker bash/)],
+    [`nested none guard ${command}`, () => assert.match(
+      worker.verdict('bash', { command })?.reason ?? 'allowed', /worker bash/)],
+    [`nested production policy ${command}`, () => assert.match(
+      evaluateNestedWorkerTool('bash', { command }, { write_intent: 'production' }, f.root) ?? 'allowed',
+      /narrow compile/)]]);
+  await cgRows([
+    ['tester bash query', cgPasses(guard, child.tester.ctx, 'bash', query)],
+    ...p2v017Commands.map(command => [`tester ${command}`, cgPasses(guard, child.tester.ctx, 'bash', { command })]),
+    ...CG_WRITERS.flatMap(role => [...p2v017Bridges, `${CG} x && ${p2v017Bridges[2]}`].map(command =>
+      [`${role} bridge ${command}`, cgBlocks(guard, child[role].ctx, 'bash', { command }, /main host operation/)])),
+    ['boundary bridge precedes the worker rule', () => assert.match(evaluateToolCall('worker', 'bash',
+      { command: `${CG} x && ${p2v017Bridges[2]}` }, true), /child bridge access/)],
+    ['unpinned depth-one worker', cgBlocks(guard, other('worker'), 'bash', query, /no matching approved child start/)],
+    ['unpinned depth-one implementer', cgBlocks(guard, other('implementer'), 'bash', query, /no matching approved child start/)],
+    ['unpinned depth-one planner', cgBlocks(guard, other('planner'), 'bash', query, /read-only agent/)],
+    ['wrong session', cgBlocks(guard, swapped, 'bash', query, /wrong scoped child identity/)],
+    ['depth two with the pinned id', cgBlocks(guard, deep, 'bash', query, /wrong scoped child identity/)],
+    ...nested,
+    ['standalone worker allowlist, bare', () => assert.equal(isAllowedWorkerBash(`${CG} x`), false)],
+    ['standalone worker allowlist, workspace', () => assert.equal(
+      isAllowedWorkerBash(`cd "${f.root}" && ${CG} x`, f.root), false)],
+    ['delegated workspace policy', () => assert.match(evaluateToolCall('worker', 'bash',
+      { command: `cd "${f.root}" && ${CG} x` }, true, f.root), /worker bash/)],
+  ]);
+});
+
+test('cg-access: PRE-O-005 control: preserved main and direct nested or support access', async t => {
+  const f = p2v016Root(t);
+  const guard = f.guard();
+  const query = { i: 'Querying index', query: 'x' };
+  const support = role => scopeChildCtx(f, role, `cg-${role}`, f.session(`cg-${role}`));
+  await cgRows([
+    ['main direct', cgPasses(guard, f.main(), CG, query)],
+    ['main bash', cgPasses(guard, f.main(), 'bash', { command: `${CG} x` })],
+    ['main message', cgPasses(guard, f.main(), 'write', { path: 'agent://cg-peer', content: 'x' })],
+    ...['explorer', 'req_analyzer'].map(role => [`main-started ${role}`, cgPasses(guard, support(role), CG, query)]),
+    ...['worker', 'explorer'].map(role => {
+      const nested = cgNested(f, role);
+      return [`nested ${role} none`, async () => {
+        await cgPasses(guard, nested.ctx, CG, query)();
+        assert.equal(nested.verdict(CG, query), undefined);
+      }];
+    }),
+    ['nested production worker policy', () => assert.equal(
+      evaluateNestedWorkerTool(CG, query, { write_intent: 'production' }, f.root), null)],
+  ]);
+});
+
+test('cg-access: PRE-O-005 control: a managed implementer keeps the dispatched-root shell rule, direct query and message', async t => {
+  const g = await g1ClaimedGate(t);
+  const toolCallId = 'cg-managed';
+  const marker = `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${g.info.boundary.dispatch_id} ${g.info.active.sha256}`;
+  assert.notEqual((await g.hooks.get('tool_call')({ toolName: 'task', toolCallId,
+    input: { tasks: [{ agent: 'implementer', task: marker }] } }, g.ctx))?.block, true);
+  assert.equal(await g.hooks.get('before_subagent_spawn')({ parentToolCallId: toolCallId, itemIndex: 0,
+    agent: 'implementer', invocationKind: 'task' }, g.ctx), undefined);
+  const sessionFile = path.join(g.sessions, 'cg-managed.jsonl');
+  fs.writeFileSync(sessionFile, '{"type":"session"}\n');
+  await g.events.get('task:subagent:lifecycle')({ parentToolCallId: toolCallId, index: 0, agent: 'implementer',
+    id: 'cg-managed', sessionFile, status: 'started' });
+  const ctx = { cwd: g.root, agent: { kind: 'sub', depth: 1, name: 'implementer', id: 'cg-managed' },
+    sessionManager: { getSessionFile: () => sessionFile } };
+  const gate = { guardWrite: (event, context) => g.hooks.get('tool_call')(event, context) };
+  await cgRows([
+    ['managed bare bash', cgBlocks(gate, ctx, 'bash', { command: `${CG} x` }, /run from the dispatched root/)],
+    ['managed direct query', cgPasses(gate, ctx, CG, { query: 'x' })],
+    ['managed message', cgPasses(gate, ctx, 'write', { path: 'agent://Main', content: 'x' })],
+  ]);
+});
+
+const cgMain = { path: 'agent://Main', content: 'Blocked: need corrected scope' };
+
+test('cg-access: PRE-O-006 every live external writer sends a plain message to Main', async t => {
+  const { guard, child } = await cgWriters(t, CG_WRITERS);
+  await cgRows(CG_WRITERS.flatMap(role => [
+    [`${role} message`, cgPasses(guard, child[role].ctx, 'write', { ...cgMain })],
+    [`${role} message with i`, cgPasses(guard, child[role].ctx, 'write', { ...cgMain, i: 'Reporting blocker' })],
+    [`${role} message needs no inventory`, () => {
+      const { result, counts } = countSpawns(() => ({ result: guard.guardWrite(
+        { toolName: 'write', input: { ...cgMain } }, child[role].ctx) }));
+      assert.notEqual(result?.block, true, result?.reason);
+      assert.equal(counts.python, 0, 'a message refreshed the workflow inventory');
+    }],
+  ]));
+});
+
+cgRefusals('PRE-O-006 other, mixed or malformed message calls', async t => {
+  const { guard, child } = await cgWriters(t, CG_WRITERS);
+  return CG_WRITERS.flatMap(role => {
+    const file = CG_FILES[role], content = 'x';
+    const calls = [['edit', { ...cgMain }], ['write', { path: 'agent://Main' }],
+      ['write', { path: 'agent://Main', content: 5 }], ['write', { ...cgMain, i: 5 }],
+      ['write', { ...cgMain, rename: file }], ['write', { path: file, content, rename: 'agent://Main' }],
+      ['write', { ...cgMain, edits: [{ path: file }] }], ['write', { ...cgMain, input: `*** Begin Patch\n*** Update File: ${file}\n` }],
+      ['write', { ...cgMain, extra: true }],
+      ...['agent://Main/model', 'agent://Main/effort', 'agent://Main/', 'agent://Main?x=1', 'agent://main',
+        'AGENT://Main', 'agent://cg-peer', 'agent://1234', 'agent://peers', 'proc://x',
+        'xd://mcp__codegraph_explore'].map(target => ['write', { path: target, content }])];
+    return calls.map(([tool, input]) => ({ label: `${role} ${tool} ${JSON.stringify(input)}`, hook: 'core',
+      anchor: input.path === file ? /outside the approved targets/ : /the only device target is a write/,
+      says: [new RegExp(`\\b${tool}\\b`), input.path === file ? /\bmain\b/i : String(input.path).startsWith('xd:') ? /agent:\/\/Main|\bdirect/i : /agent:\/\/Main/],
+      call: () => cgCall(guard, child[role].ctx, tool, input) }));
+  });
+});
+
+test('cg-access: PRE-O-006 control: only declared files stay writable, never an undeclared index', async t => {
+  const { guard, child } = await cgWriters(t, CG_WRITERS);
+  await cgRows(CG_WRITERS.flatMap(role => [
+    [`${role} declared file`, () => p2v016Open(p2v016Write(guard, child[role], CG_FILES[role]), 'declared file')],
+    ...['src/other.py', '.codegraph/codegraph.db'].map(ref => [`${role} ${ref}`, cgBlocks(guard, child[role].ctx,
+      'write', { path: ref, content: 'x' }, /outside the approved targets/)]),
+  ]));
+});
+
+cgRefusals('PRE-O-006 undeclared file targets', async t => {
+  const { guard, child } = await cgWriters(t, CG_WRITERS);
+  return CG_WRITERS.flatMap(role => ['src/other.py', '.codegraph/codegraph.db'].map(ref => ({
+    label: `${role} ${ref}`, hook: 'core', anchor: /outside the approved targets/, says: [/\bwrite\b/, /\bmain\b/i],
+    call: () => cgCall(guard, child[role].ctx, 'write', { path: ref, content: 'x' }) })));
+});
+
+const cgQueries = { bash: ['bash', { command: `${CG} x` }], direct: [CG, { query: 'x' }] };
+// What a writer without a live pin is told; any other refusal does not prove revocation.
+const cgRevoked = /no matching approved child start/;
+// A writer pinned first, then a workflow starts in the same checkout.
+async function cgConflict(t, role) {
+  const { f, guard, child } = await cgWriters(t, [role]);
+  const { ref } = scopeWorkflow(f, { id: 'wf-cg' });
+  return { guard, child: child[role], settle: () => fs.rmSync(path.join(f.root, ref)) };
+}
+
+test('cg-access: PRE-O-007 a message precedes revalidation; a query under a workflow conflict revokes the pin', async t => {
+  const rows = [];
+  for (const role of ['worker', 'implementer']) for (const [route, query] of Object.entries(cgQueries)) {
+    const label = `${role} ${route}`, file = ['write', { path: CG_FILES[role], content: 'x' }];
+    const ordered = await cgConflict(t, role);
+    const refused = async () => {
+      const verdict = await cgCall(ordered.guard, ordered.child.ctx, ...query);
+      assert.equal(verdict.block, true, 'allowed');
+      for (const pattern of [/workflow conflict/, route === 'bash' ? /\bbash\b|mcp__codegraph_explore/ : /mcp__codegraph_explore/,
+        /agent:\/\/Main|\bmain\b/i])
+        assert.match(verdict.reason, pattern, `${pattern} missing in: ${verdict.reason}`);
+    };
+    rows.push([`${label}: 1 message passes`, cgPasses(ordered.guard, ordered.child.ctx, 'write', { ...cgMain })],
+      [`${label}: 2 query names the conflict and a remedy`, refused],
+      [`${label}: 3 declared file refused`, cgBlocks(ordered.guard, ordered.child.ctx, ...file, cgRevoked)],
+      [`${label}: 4 still refused after settlement`, async () => {
+        ordered.settle();
+        await cgBlocks(ordered.guard, ordered.child.ctx, ...file, cgRevoked)();
+      }]);
+    // Settling straight after the query proves the query itself, not the file write, revoked.
+    const direct = await cgConflict(t, role);
+    rows.push([`${label}: query alone revokes`, async () => {
+      await cgBlocks(direct.guard, direct.child.ctx, ...query, /workflow conflict/)();
+      direct.settle();
+      await cgBlocks(direct.guard, direct.child.ctx, ...file, cgRevoked)();
+    }]);
+  }
+  for (const role of ['worker', 'implementer']) {
+    const { guard, child, settle } = await cgConflict(t, role);
+    rows.push([`${role}: message alone keeps the pin`, async () => {
+      await cgPasses(guard, child.ctx, 'write', { ...cgMain })();
+      settle();
+      p2v016Open(p2v016Write(guard, child, CG_FILES[role]), 'declared file after a message');
+    }]);
+  }
+  await cgRows(rows);
+});
+
+test('cg-access: PRE-O-007 a planner beside a running workflow keeps both query routes and messaging', async t => {
+  const { guard, child } = await cgConflict(t, 'planner');
+  await cgRows([
+    ['planner message', cgPasses(guard, child.ctx, 'write', { ...cgMain })],
+    ...Object.entries(cgQueries).map(([route, query]) => [`planner ${route}`, cgPasses(guard, child.ctx, ...query)]),
+    ['planner declared file', () => p2v016Open(p2v016Write(guard, child, CG_FILES.planner), 'planner file')],
+  ]);
+});
+
+test('cg-access: PRE-O-007 a lost or mismatched pin never advises a message to Main; a live pin does', async t => {
+  const { f, guard, child } = await cgWriters(t, ['worker']);
+  const { ctx } = child.worker;
+  const session = f.session('cg-other');
+  const wrong = { ...ctx, sessionManager: { getSessionFile: () => session } };
+  const malformed = { command: `${CG} x | cat` };
+  const edge = async context => (await cgBoundary({ toolName: 'bash', input: malformed, toolCallId: `cg-${++cgSeq}` }, context));
+  const advises = (verdict, expected) => {
+    assert.equal(verdict?.block, true, 'allowed');
+    if (expected) assert.match(verdict.reason, /plain write to agent:\/\/Main/);
+    else {
+      assert.doesNotMatch(verdict.reason, /agent:\/\/Main/);
+      assert.match(verdict.reason, /return the blocker to main in the final answer/);
+    }
+  };
+  const calls = [['bash', malformed], [CG, { query: ' ' }]];
+  const rows = [
+    ...calls.map(([tool, input]) => [`live pin ${tool}`, async () => advises(await cgCall(guard, ctx, tool, input), true)]),
+    ['live pin boundary', async () => advises(await edge(ctx), true)],
+    ...[...calls, ['write', { ...cgMain }]].map(([tool, input]) =>
+      [`wrong identity ${tool}`, async () => advises(await cgCall(guard, wrong, tool, input), false)]),
+    ['wrong identity boundary', async () => advises(await edge(wrong), false)],
+  ];
+  for (const role of ['worker', 'implementer']) for (const [route, query] of Object.entries(cgQueries)) {
+    const conflict = await cgConflict(t, role);
+    rows.push([`${role} ${route} query that revokes the pin`,
+      async () => advises(await cgCall(conflict.guard, conflict.child.ctx, ...query), false)]);
+  }
+  await cgRows(rows);
+});
+
+test('cg-access: PRE-O-007 control: substituted identities and a late planner get no exception', async t => {
+  const { f, guard, child } = await cgWriters(t, ['worker', 'planner']);
+  const calls = [...Object.values(cgQueries), ['write', { ...cgMain }]];
+  const { ctx } = child.worker;
+  const session = f.session('cg-other');
+  const substitutes = {
+    session: { ...ctx, sessionManager: { getSessionFile: () => session } },
+    role: { ...ctx, agent: { ...ctx.agent, name: 'implementer' } },
+    depth: { ...ctx, agent: { ...ctx.agent, depth: 2 } },
+  };
+  const rows = Object.entries(substitutes).flatMap(([kind, substitute]) => calls.map(([tool, input]) =>
+    [`swapped ${kind} ${tool}`, cgBlocks(guard, substitute, tool, input, /wrong scoped child identity/)]));
+  rows.push(['planner terminal', () => guard.lifecycle({ ...child.planner.lifecycle, status: 'completed' })],
+    ...calls.map(([tool, input]) =>
+      [`late planner ${tool}`, cgBlocks(guard, child.planner.ctx, tool, input, /read-only agent/)]));
+  await cgRows(rows);
+});
+

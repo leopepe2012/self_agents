@@ -7,6 +7,7 @@
  */
 
 import { bridgeDenied, classifyMainEffect, classifyMcpToolName, delegatedWorkspace, mapTargets } from "../../.agents/scripts/knowledge-core-task-guard.mjs";
+import { pinnedQuery } from "../../.agents/scripts/knowledge-scope-guard.mjs";
 
 // The MCP verb policy lives with main's effect classifier; this hook's role
 // checks and the nested guard consume the same classification.
@@ -223,7 +224,7 @@ export function evaluateToolCall(role, toolName, input, routed = false, workspac
 
   if (CANONICAL_READ_ONLY_ROLES.has(normalizedRole)) {
     if (normalizedTool === "bash" || FILE_MUTATION_TOOLS.has(normalizedTool)) {
-      return `${normalizedRole} is runtime read-only; ${normalizedTool} is blocked by project policy`;
+      return `${normalizedRole} is runtime read-only; ${normalizedTool} is blocked by project policy; use read or grep, or ask main`;
     }
     return null;
   }
@@ -235,7 +236,7 @@ export function evaluateToolCall(role, toolName, input, routed = false, workspac
     if (normalizedTool === "bash") {
       const command = String(input?.command ?? "");
       if (!isSafeInspectionBash(command)) {
-        return `${normalizedRole} bash is restricted to read-only Git inspection commands and pwd`;
+        return `${normalizedRole} bash is restricted to read-only Git inspection commands and pwd; use read or grep, or ask main`;
       }
     }
   }
@@ -256,6 +257,13 @@ export default function enforceAgentBoundaries(pi) {
     const routed = ctx.agent?.kind === "sub" && (["implementer","tester","planner","worker"].includes(role) ||
       role==="explorer" && ctx.agent.depth===2);
     const workspace=role==="worker" && ctx.cwd ? delegatedWorkspace(ctx.cwd,ctx.agent.id) : undefined;
+    // Only a worker with a live pin is exempt from the worker allowlist, for one
+    // CodeGraph call; the role or `routed` alone is not enough. The core hook
+    // already rechecked admission.
+    if (role === "worker" && event?.toolName === "bash" && !workspace && !bridgeDenied("bash", event.input)) {
+      try { if (pinnedQuery(event, ctx)) return undefined; }
+      catch (error) { return { block: true, reason: error.message }; }
+    }
     const reason = evaluateToolCall(role, event?.toolName, event?.input, routed, workspace);
     if (reason) return { block: true, reason };
     return undefined;

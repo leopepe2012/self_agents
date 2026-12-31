@@ -774,7 +774,7 @@ export function createCoreTaskGuard(pi) {
     try {
       const scoped=scopes.guard(event,ctx);
       if(scoped) return scoped===true ? undefined : scoped;
-    } catch(error) { return fail(error.message); }
+    } catch(error) { return error.complete ? {block:true,reason:`Knowledge: ${error.message}.`} : fail(error.message); }
     if(ctx.agent?.kind==='sub' && tool==='task') return nestedExecution(ctx);
     if(['ast_edit','apply_patch','notebook_edit'].includes(tool) || tool==='lsp' && ['rename','rename_file','code_actions'].includes(input?.action) && input.apply!==false)
       return fail('use scoped edit/write for changes');

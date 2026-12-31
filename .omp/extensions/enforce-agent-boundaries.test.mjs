@@ -461,3 +461,31 @@ test("p2-v017: a tester runs bounded test commands through bash and keeps the br
   assert.equal(typeof evaluateToolCall("tester", "write", { path: "src/a.py", content: "x" }), "string");
   assert.equal(evaluateToolCall("tester", "write", { path: "tests/test_probe.mjs", content: "x" }), null);
 });
+
+// cg-access: independent controls for the loaded boundary when no core pin exists.
+const cgExplore = "mcp__codegraph_explore";
+const cgLoaded = (name, command, depth = 1) => p2v016Hook()(
+  { toolName: "bash", input: { command }, toolCallId: `cg-${name}-${depth}` }, p2v016Child(name, `cg-${name}`, depth));
+
+test("cg-access: PRE-O-005 control: the loaded boundary grants no CodeGraph shell exception without a live pin", async () => {
+  const rows = [["worker", /worker bash/], ["thinker", /runtime read-only/], ["uiux_designer", /runtime read-only/],
+    ["code_reviewer", /code_reviewer bash/]];
+  const failed = [];
+  for (const [name, reason] of rows)
+    for (const [command, depth] of [[`${cgExplore} x`, 1], [`${cgExplore} --help`, 1], [`${cgExplore} x`, 2]]) {
+      const verdict = await cgLoaded(name, command, depth);
+      if (verdict?.block !== true || !reason.test(verdict.reason))
+        failed.push(`${name} depth ${depth} ${command}: ${JSON.stringify(verdict)}`);
+    }
+  assert.deepEqual(failed, []);
+});
+
+test("cg-access: PRE-O-005 loaded boundary refusals tell read-only agents what to do instead", async () => {
+  const failed = [];
+  for (const name of ["thinker", "uiux_designer", "code_reviewer"]) {
+    const reason = (await cgLoaded(name, `${cgExplore} x`))?.reason ?? "allowed";
+    if (!/\bbash\b/.test(reason) || !/\b(read|grep|main)\b/i.test(reason.replace(/read[ -]only/gi, "")))
+      failed.push(`${name}: ${reason}`);
+  }
+  assert.deepEqual(failed, []);
+});
