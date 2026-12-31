@@ -1,12 +1,18 @@
 /** OMP adapter. Only the main factory opens the private host channel. The
- * capability protects that channel; it does not authenticate other launchers. */
+ * capability protects that channel; it does not authenticate other launchers.
+ *
+ * OMP gives each extension entry its own copy of the shared modules. This entry
+ * therefore composes core, boundary and nested policy in one graph; the sibling
+ * entries abstain only where this suite is installed. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { attachedCoreRoot, createCoreTaskGuard, workflowIds } from '../../.agents/scripts/knowledge-core-task-guard.mjs';
+import { announceSuite, attachedCoreRoot, createCoreTaskGuard, workflowIds } from '../../.agents/scripts/knowledge-core-task-guard.mjs';
+import { boundaryToolCall } from './enforce-agent-boundaries.mjs';
+import { nestedDelegationHandlers } from './nested-delegation-guard.mjs';
 import { recordWarning, retryWarnings, recordQuestion, workflowInventory } from '../../.agents/scripts/advisor-session.mjs';
 import { findBoundChildLedger, loadLedger, ledgerPath, loadWorkflowRuntime, saveLedger, recordNativeDispatches,
   recordNativeChildLifecycle, recordReviewerLifecycle } from '../../.agents/scripts/advisor-reconciliation-core.mjs';
@@ -18,7 +24,8 @@ const terminalStates=new Set(['COMPLETED','CANCELLED','DEFERRED']);
 const failure=message=>({block:true,reason:`${message}; inspect the workflow before retrying.`});
 const toolResult=(details,isError=false)=>({details,content:[{type:'text',text:JSON.stringify(details)}],...(isError?{isError:true}:{})});
 
-function openChannel(root) {
+/** `attach(request)` grants authority after the handshake and returns its revocation. */
+function openChannel(root,attach) {
   const capability=randomBytes(32).toString('hex');
   // The WindowsApps alias re-launches the interpreter as a child, so getppid() would name the alias, not OMP.
   const python=process.platform==='win32'
@@ -27,9 +34,10 @@ function openChannel(root) {
   const child=spawn(python,['-u',script,'--host-server'],{cwd:root,windowsHide:true,stdio:['pipe','pipe','ignore']});
   const queue=[];
   const exited=new Promise(resolve=>child.once('close',resolve));
-  let closed=false;
+  let closed=false, revoke;
   const disconnect=()=>{
     closed=true;
+    revoke?.();
     for(const entry of queue.splice(0)) entry.reject(Error('Host channel unavailable; inspect operation status, never repeat a launch'));
     child.stdin.destroy();
   };
@@ -60,15 +68,18 @@ function openChannel(root) {
     });
   }
   const ready=exchange(capability).then(reply=>{
-    if(reply.ready!==true || reply.host?.pid!==process.pid || !reply.host.start_utc_ticks) {
+    if(closed || reply.ready!==true || reply.host?.pid!==process.pid || !reply.host.start_utc_ticks) {
       disconnect(); throw Error('Host identity unavailable');
     }
+    try { revoke=attach(request); }
+    catch(error) { disconnect(); throw error; }
   });
   async function request(method,params,privateFields={}) {
     await ready;
     return exchange(JSON.stringify({capability,root,actor:{kind:'main'},method,params,...privateFields}));
   }
   function close() {
+    closed=true; // a handshake still in flight must not attach afterwards
     child.ref();
     child.stdin.end();
     return exited;
@@ -94,15 +105,12 @@ function enrolled(root,{boundReviewer=false}={}) {
 }
 
 export default function advisorReconciliationGate(pi) {
-  const core=createCoreTaskGuard(pi), tasks=new Map();
-  let channel;
+  const core=createCoreTaskGuard(pi), nested=nestedDelegationHandlers(core.attachmentLive), tasks=new Map();
+  let channel, withdraw;
   function main(ctx) {
     if(ctx?.agent?.kind!=='main') throw Error('Use the actual main host');
     const root=attachedCoreRoot(ctx);
-    if(!channel) {
-      channel=openChannel(root);
-      core.attach(ctx,channel.request);
-    }
+    channel??=openChannel(root,request=>core.attach({cwd:root},request));
     if(root!==channel.root) throw Error('Use the checkout that started this host');
     return channel;
   }
@@ -116,7 +124,11 @@ export default function advisorReconciliationGate(pi) {
         child_id:event.id??null,index:event.index??null,lifecycle:event.status??'attempted'}});
     visible(ctx,value);
   }
-  pi.on('session_start',async (_event,ctx)=>{
+  pi.on('session_start',async (event,ctx)=>{
+    withdraw?.();
+    withdraw=announceSuite(pi,event);
+    nested.session_start(event,ctx);
+    if(ctx?.agent?.kind==='sub') core.keepAttachment(ctx);
     if(ctx?.agent?.kind!=='main') return;
     await main(ctx).ready;
     retryWarnings(ctx.cwd);
@@ -125,11 +137,15 @@ export default function advisorReconciliationGate(pi) {
       if(inventory.records.length || inventory.diagnostics.length) visible(ctx,inventory);
     }
   });
-  pi.on('session_shutdown',(_event,ctx)=>{
-    if(ctx?.agent?.kind!=='main') return;
-    const previous=channel;
-    channel=undefined;
-    core.shutdown();
+  pi.on('session_shutdown',(event,ctx)=>{
+    withdraw?.();
+    let previous;
+    if(ctx?.agent?.kind==='main') {
+      previous=channel;
+      channel=undefined;
+      core.shutdown();
+    }
+    nested.session_shutdown(event,ctx);
     return previous?.close();
   });
   const z=pi.zod;
@@ -145,7 +161,8 @@ export default function advisorReconciliationGate(pi) {
             if(signal?.aborted) throw Error('Cancelled');
             const request=()=>host.request(name.replaceAll('_','-'),params);
             const reply=name==='create_workflow' ? await core.createWorkflow(request) : await request();
-            if(name==='submit') core.remember(params,reply);
+            // A reply that outlived its channel must not become a claim of the next one.
+            if(name==='submit' && channel===host) core.remember(params,reply);
             return toolResult(reply.result,name==='tester_stage' && reply.result.exit_code!==0);
           } catch(error) {
             const detail=error.detail??{message:error.message};
@@ -200,7 +217,17 @@ export default function advisorReconciliationGate(pi) {
     }
     tasks.set(event.toolCallId,{ctx,workflow,checkpoint,items:items.map(t=>t.agent),reviewState:runtime.current_state,cycle:runtime.execution?.review_cycle});
   }
+  // Core decides first. Every check gets the original input; the core revision survives later allows.
+  function remaining(decided,event,ctx) {
+    if(decided?.block) return decided;
+    return boundaryToolCall(event,ctx) ?? nested.tool_call(event,ctx) ?? decided;
+  }
   pi.on('tool_call',(event,ctx)=>{
+    const decided=coreToolCall(event,ctx);
+    // Stay synchronous unless core waits for a pending start: a caller may not await the refusal.
+    return typeof decided?.then==='function' ? decided.then(value=>remaining(value,event,ctx)) : remaining(decided,event,ctx);
+  });
+  function coreToolCall(event,ctx) {
     const write=core.guardWrite(event,ctx);
     if(write || event.toolName!=='task') return write;
     let id,verdict,reviews;
@@ -214,15 +241,20 @@ export default function advisorReconciliationGate(pi) {
     try { capture(event,ctx,id,reviews); }
     catch { warn(ctx,event,'D4','dispatch_inventory_not_saved',id); }
     return verdict;
-  });
+  }
   pi.on('tool_result',(event,ctx)=>{
     if(ctx.agent?.kind==='main' && event.toolName==='task') core.scopeResult(event);
+    return nested.tool_result(event,ctx);
   });
+  pi.on('before_agent_start',nested.before_agent_start);
+  pi.on('agent_end',nested.agent_end);
   pi.on('before_subagent_spawn',async (event,ctx)=>{
     try {
       if(ctx.agent?.kind==='main') await main(ctx).ready;
-      return await core.spawn(event,ctx);
+      const refused=await core.spawn(event,ctx);
+      if(refused) return refused;
     } catch(error) { return failure(error.message); }
+    return nested.before_subagent_spawn(event,ctx);
   });
   function reviewerEvent(event) {
     const call=tasks.get(event.parentToolCallId);
@@ -244,13 +276,16 @@ export default function advisorReconciliationGate(pi) {
       }
     } catch { warn(ctx,event,'D4','native_child_not_recorded',workflow); }
   }
-  pi.events?.on?.('task:subagent:lifecycle',async event=>{
+  async function nativeLifecycle(event) {
     try {
       const publication=core.lifecycle(event);
       if(publication && (await publication).result.late) return;
       reviewerEvent(event);
     } catch(error) { console.warn('Native lifecycle unresolved; inspect the original attempt: '+error.message); }
-  });
+  }
+  // Both consumers must see the event before this returns: the child may call its first tool right after.
+  pi.events?.on?.('task:subagent:lifecycle',event=>
+    Promise.all([nativeLifecycle(event),nested['task:subagent:lifecycle'](event)]));
   pi.on('session_stop',(_event,ctx)=>{
     if(ctx.agent?.kind!=='main') return;
     try {

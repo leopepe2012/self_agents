@@ -18,7 +18,33 @@ const same = (a,b) => key(a)===key(b);
 const runtimePath = ref => ref.toLowerCase().startsWith(ROOT);
 const evidenceRoot = workflow => ROOT+workflow+'-evidence/';
 const lifecycleRef = (a,phase) => evidenceRoot(a.workflow_id)+'core-lifecycle-'+a.boundary.sha256+'-'+phase+'.json';
+// One live attachment `{request,live}` per physical root. Never export or publish it: `request`
+// is the authenticated channel. Rows and pending starts keep the attachment that created them,
+// so clearing `live` revokes them at once and a replacement never inherits them. An unsettled
+// row stays behind on purpose: it refuses a second launch under the same child ID.
 const delegates = new Map(), hosts = new Map(), starting = new Map();
+
+const SUITE = 'self-agents:guard-suite';
+/** Answer this session's installation probes with its own start event; returns the removal. */
+export function announceSuite(pi,start) {
+  // The prototype method keeps a lookalike probe from collecting the start event.
+  const off=pi.events?.on?.(SUITE,probe=>{ if(probe instanceof WeakSet) WeakSet.prototype.add.call(probe,start); });
+  return ()=>{ if(typeof off==='function') off(); };
+}
+/** For a sibling entry, whose module graph shares nothing with the gate: tells whether the gate
+ * that composes every policy is installed in the very session of the call. The start event object
+ * is the only proof; a gate in another session has another one. Any doubt answers false. */
+export function localSuite(pi,onStart) {
+  let start, manager;
+  pi.on('session_start',(event,ctx)=>{ start=event; manager=ctx?.sessionManager; return onStart?.(event,ctx); });
+  // Bus callbacks have no context and use the captured session.
+  return (ctx={sessionManager:manager})=>{
+    if(!start || !manager || ctx.sessionManager!==manager) return false;
+    const probe=new WeakSet();
+    pi.events?.emit?.(SUITE,probe);
+    return WeakSet.prototype.has.call(probe,start);
+  };
+}
 
 export function attachedCoreRoot(ctx) {
   if(!ctx?.cwd || !path.isAbsolute(ctx.cwd)) throw Error('canonical checkout root required');
@@ -132,7 +158,7 @@ function actor(root,agent,session,{optional=false}={}) {
 function delegateKey(root,id) { return JSON.stringify([key(root),id]); }
 function nestedActor(root,agent,session) {
   const row=delegates.get(delegateKey(root,agent.id));
-  if(!row?.workspace || row.params.parent_id!==agent.parentId || agent.name!=='worker' || !row.session || row.session!==physical(session))
+  if(!row?.workspace || !row.owner.live || row.params.parent_id!==agent.parentId || agent.name!=='worker' || !row.session || row.session!==physical(session))
     throw Error('no matching delegated writer');
   const current=actor(root,row.agent,row.sessionFile);
   if(current.a.attempt_id!==row.params.attempt_id || !same(physical(row.workspace),row.workspace)) throw Error('delegation changed');
@@ -179,35 +205,48 @@ export function coreNestedReason(cwd,agent,session,envelope) {
        !boundary.allowed_paths?.length || !boundary.allowed_paths.every(p=>parent.allowed_paths.includes(p))) throw Error('delegated scope exceeds parent');
   } catch(error) { return fail(error.message).reason; }
 }
-export async function reserveCoreWriter(cwd,agent,session,envelope,childId,callId,index) {
+/** `onEvent` gets the matching start and, once the host settled it, the terminal: whichever
+ * session observes them, the reserving one learns of exactly these. */
+export async function reserveCoreWriter(cwd,agent,session,envelope,childId,callId,index,onEvent) {
   const root=physical(cwd), reason=coreNestedReason(root,agent,session,envelope);
   if(reason) throw Error(reason);
   const {a}=actor(root,agent,session), id=delegateKey(root,childId);
   if(!callId || childId!==agent.id+'.'+envelope.delegation_id || delegates.has(id)) throw Error('duplicate or invalid delegated launch');
+  const owner=hosts.get(root);
+  if(!owner) throw Error('no live host attachment');
   const params={workflow_id:a.workflow_id,attempt_id:a.attempt_id,parent_id:agent.id,child_id:childId,
     parent_tool_call_id:callId,allowed_paths:envelope.mutation_boundary.allowed_paths};
-  const row={agent,sessionFile:session,params,index};
+  const row={owner,agent,sessionFile:session,params,index,onEvent};
   // A lost reply may have reserved durable work. Do not retry the launch.
   delegates.set(id,row);
-  const {result}=await hosts.get(root)('delegated-writer',{...params,status:'reserve'});
+  const {result}=await owner.request('delegated-writer',{...params,status:'reserve'});
+  if(!owner.live) throw Error('host attachment ended during the reservation');
   if(!path.isAbsolute(result.workspace) || !same(physical(result.workspace),result.workspace) ||
      same(result.workspace,root) || same(result.workspace,a.workspace)) throw Error('ambiguous nested workspace');
   row.workspace=result.workspace;
   return row.workspace;
 }
 export function delegatedWorkspace(cwd,childId) { return delegates.get(delegateKey(physical(cwd),childId))?.workspace; }
+/** The reserved root, only for its proven live child. Undefined without a reservation; throws on a mismatch. */
+export function delegatedRoot(ctx) {
+  if(!delegatedWorkspace(ctx.cwd,ctx.agent.id)) return;
+  return nestedActor(physical(ctx.cwd),ctx.agent,ctx.sessionManager?.getSessionFile?.()).delegated.workspace;
+}
 export async function releaseCoreWriter(cwd,event) {
   const root=physical(cwd), row=delegates.get(delegateKey(root,event.id));
   if(!row?.workspace || row.params.parent_tool_call_id!==event.parentToolCallId || row.index!==event.index || event.agent!=='worker') return false;
   if(event.status==='started') {
     if(row.session && row.session!==physical(event.sessionFile)) throw Error('delegated child changed');
     row.session=physical(event.sessionFile);
+    // Also after the attachment ended: the child runs, although it gets no authority.
+    row.onEvent?.(event);
     return false;
   }
-  if(!['completed','failed','aborted'].includes(event.status) || !row.session || row.session!==physical(event.sessionFile) || row.closing) return false;
+  if(!row.owner.live || !['completed','failed','aborted'].includes(event.status) || !row.session || row.session!==physical(event.sessionFile) || row.closing) return false;
   row.closing=true;
-  const {result}=await hosts.get(root)('delegated-writer',{...row.params,status:event.status});
+  const {result}=await row.owner.request('delegated-writer',{...row.params,status:event.status});
   delegates.delete(delegateKey(root,event.id));
+  row.onEvent?.(event);
   if(!result.late && result.disposition!=='integrated') console.warn('Delegated handback rejected; inspect the preserved workspace',result.reasons);
   return true;
 }
@@ -676,26 +715,34 @@ function commandAt(command,workspace) {
 }
 export function createCoreTaskGuard(pi) {
   const claims=new Map(), calls=new Map();
-  let root, send;
+  let root, owner, bound;
   const scopes=createScopeGuard(pi,()=>root,checked,mapTargets,(base,file)=>runtimeHit(runtimeDirs(base),file,true),
     (input,cwd,base)=>{
       const effect=mainEffect('bash',input);
       if(!effect) throw Error('tester bash needs a literal command');
       shellRuntime('tester',effect,cwd,base);
     });
+  /** Grant the checkout to an authenticated channel; returns the revocation of this grant alone. */
   function attach(ctx,request) {
-    root=attachedCoreRoot(ctx); send=request; hosts.set(root,request);
+    const base=attachedCoreRoot(ctx);
+    if(hosts.has(base)) throw Error('this checkout already has a live host attachment');
+    const mine={request,live:true};
+    root=base; owner=mine; hosts.set(base,mine);
+    return ()=>{ if(owner===mine) shutdown(); };
   }
   function shutdown() {
-    if(hosts.get(root)===send) hosts.delete(root);
+    if(owner) { owner.live=false; hosts.delete(root); }
     scopes.shutdown();
     claims.clear();
     calls.clear();
     root=undefined;
-    send=undefined;
+    owner=undefined;
   }
+  // A child keeps the attachment it started under, or none; it never borrows a later one.
+  function keepAttachment(ctx) { bound=hosts.get(attachedCoreRoot(ctx))??{live:false}; }
+  const attachmentLive=()=>!bound || bound.live;
   function remember(params,response) {
-    if(!response.reservation) return;
+    if(!response.reservation || !owner) return;
     const {attempt_id,dispatch_id}=response.result.result;
     const {a,boundary}=active(root,params.workflow_id,attempt_id);
     const marker=boundary.parent_boundary ? `KNOWLEDGE_CORE_CORRECTION ${boundary.parent_dispatch_id} ${boundary.index} ${a.boundary.sha256}` :
@@ -724,7 +771,7 @@ export function createCoreTaskGuard(pi) {
     } catch(error) { return fail(error.message); }
   }
   function notify(a,event,extra={}) {
-    return send('native-event',{workflow_id:a.workflow_id,attempt_id:a.attempt_id,event},extra);
+    return owner.request('native-event',{workflow_id:a.workflow_id,attempt_id:a.attempt_id,event},extra);
   }
   async function spawn(event,ctx) {
     if(ctx.agent?.kind==='sub') return nestedExecution(ctx);
@@ -745,6 +792,7 @@ export function createCoreTaskGuard(pi) {
       catch(error) { invalid=true; reason=error.message; }
       await notify(a,{tool_call_id:id,index:0,role:a.role,status:invalid?'vetoed':'admitted',...(invalid?{reason}:{})},{reservation});
       if(invalid) return fail(reason);
+      if(calls.get(id)!==call) return fail('host attachment ended during admission');
       call.admitted=true;
     } catch(error) { return fail(error.message); }
   }
@@ -758,9 +806,9 @@ export function createCoreTaskGuard(pi) {
     const publication=notify(a,{tool_call_id:id,index:event.index,role:event.agent,status:event.status,child_id:event.id,session_file:event.sessionFile});
     if(event.status!=='started') return publication;
     // OMP's event bus need not await the callback before the child's first tool.
-    const identity=delegateKey(root,event.id);
-    starting.set(identity,publication);
-    return publication.finally(()=>{ if(starting.get(identity)===publication) starting.delete(identity); });
+    const identity=delegateKey(root,event.id), pending={owner,publication};
+    starting.set(identity,pending);
+    return publication.finally(()=>{ if(starting.get(identity)===pending) starting.delete(identity); });
   }
   function guardWrite(event,ctx) {
     const {toolName:tool,input}=event;
@@ -772,7 +820,8 @@ export function createCoreTaskGuard(pi) {
       if(verdict) return;
     } else if(bridgeDenied(tool,input)) return fail('request the main host operation');
     try {
-      const scoped=scopes.guard(event,ctx);
+      // Once its attachment ended a child is unpinned: without its ID the lookup cannot reach a replacement's row.
+      const scoped=scopes.guard(event,attachmentLive() ? ctx : {cwd:ctx.cwd,agent:{kind:ctx.agent.kind,name:ctx.agent.name}});
       if(scoped) return scoped===true ? undefined : scoped;
     } catch(error) { return error.complete ? {block:true,reason:`Knowledge: ${error.message}.`} : fail(error.message); }
     if(ctx.agent?.kind==='sub' && tool==='task') return nestedExecution(ctx);
@@ -802,9 +851,11 @@ export function createCoreTaskGuard(pi) {
       }
       const cwd=attachedCoreRoot(ctx), session=ctx.sessionManager?.getSessionFile?.();
       const started=starting.get(delegateKey(cwd,agent.id));
-      if(started) return started.then(()=>guardWrite(event,ctx),()=>fail('native start was not retained'));
-      if(agent.depth===2 && agent.name==='worker' && !delegatedWorkspace(cwd,agent.id) && !file)
-        return; // The nested guard enforces the read-only envelope.
+      if(started) return started.publication.then(()=>started.owner.live ? guardWrite(event,ctx) : fail('native start was not retained'),
+        ()=>fail('native start was not retained'));
+      if(agent.depth===2 && agent.name==='worker' && !delegates.has(delegateKey(cwd,agent.id)) && !file)
+        return; // No production reservation: the nested guard enforces the read-only envelope.
+      if(agent.depth===2 && !attachmentLive()) throw Error('no matching delegated writer');
       const current=agent.depth===2 ? nestedActor(cwd,agent,session) : actor(cwd,agent,session);
       if(file) return {input:mapTargets(input,name=>routeTarget(current,name))};
       const workspace=current.delegated?.workspace??current.a.workspace;
@@ -819,6 +870,6 @@ export function createCoreTaskGuard(pi) {
     if(ctx.ui?.notify) ctx.ui.notify(text,'warning'); else console.warn(text);
   }
   const {scopeResult,createWorkflow}=scopes;
-  return {attach,shutdown,remember,before,spawn,guardWrite,lifecycle,scopeResult,createWorkflow,
+  return {attach,shutdown,keepAttachment,attachmentLive,remember,before,spawn,guardWrite,lifecycle,scopeResult,createWorkflow,
     attempt:id=>calls.get(id)?.a};
 }

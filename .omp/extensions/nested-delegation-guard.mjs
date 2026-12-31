@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { coreNestedReason, supportParent, reserveCoreWriter, releaseCoreWriter, attachedCoreRoot, delegatedWorkspace, mapTargets } from "../../.agents/scripts/knowledge-core-task-guard.mjs";
+import { coreNestedReason, supportParent, reserveCoreWriter, releaseCoreWriter, attachedCoreRoot, delegatedRoot, delegatedWorkspace, localSuite, mapTargets } from "../../.agents/scripts/knowledge-core-task-guard.mjs";
 import { classifyMcpToolName, isSafeInspectionBash, isAllowedWorkerBash } from "./enforce-agent-boundaries.mjs";
 
 export const NESTED_POLICY = Object.freeze({
@@ -27,6 +27,7 @@ const ID = /^[A-Za-z0-9_-]{1,80}$/;
 const SUPPORT_ROOT = ".agents/orchestration/runtime/nested-support";
 const READ_TOOLS = new Set(["read", "grep", "glob", "lsp", "web_search", "yield"]);
 const TERMINAL = new Set(["completed", "failed", "aborted", "cancelled", "vetoed"]);
+const LIFECYCLE = "task:subagent:lifecycle";
 const processScript = fileURLToPath(new URL("../../.agents/scripts/knowledge_process.py", import.meta.url));
 
 /** Native OMP AgentOutputManager prefixes depth-2 ids with parentId + ".". */
@@ -432,14 +433,18 @@ export function reconcileFailedTaskResult(ledger, event) {
   return message.startsWith("Task execution failed:") ? ledger.reconcileFailure(event.toolCallId) : 0;
 }
 
-export default function nestedDelegationGuard(pi) {
+/** One binding's handlers by event name, with the lifecycle bus topic among them.
+ * `attachmentLive` tells whether the host attachment this session started under still holds. */
+export function nestedDelegationHandlers(attachmentLive = () => true) {
+  const handlers = {};
+  const on = (name, handle) => { handlers[name] = handle; };
   const ledger = createNestedLedger();
   let nestedEnvelope = null;
   let allocation;
   let nestedTurnFinished = false;
   const coreWriterRoots=new Map();
   let attachedRoot=null;
-  pi.on("session_start",(_event,ctx)=>{
+  on("session_start",(_event,ctx)=>{
     if(ctx?.agent?.kind!=="main") return;
     attachedRoot=null;
     try { attachedRoot=attachedCoreRoot(ctx); }
@@ -447,17 +452,18 @@ export default function nestedDelegationGuard(pi) {
   });
   // Event bus is documented as shared; missing or unmatched terminal events
   // intentionally retain reservations (fail closed, never guessed cleanup).
-  pi.events?.on?.("task:subagent:lifecycle", async event => {
+  on(LIFECYCLE, async event => {
     const root=coreWriterRoots.get(event?.id)||attachedRoot;
     if(root && event?.agent==="worker") {
       try {
         if(await releaseCoreWriter(root,event)) coreWriterRoots.delete(event.id);
       } catch(error) { console.warn("core delegated writer retained: "+error.message); }
     }
-    ledger.lifecycle(event);
+    // A production slot follows its reservation alone, through the callback given at spawn.
+    if(ledger.slots.get(event?.id)?.envelope?.mutation_boundary?.write_intent!=="production") ledger.lifecycle(event);
   });
 
-  pi.on("session_shutdown", () => {
+  on("session_shutdown", () => {
     for (const [id, slot] of ledger.slots) {
       if (!slot.support) continue;
       try { finishSupport(slot); ledger.slots.delete(id); }
@@ -465,13 +471,13 @@ export default function nestedDelegationGuard(pi) {
     }
   });
 
-  pi.on("tool_result", (event, ctx) => {
+  on("tool_result", (event, ctx) => {
     if (!parentCanDelegate(ctx?.agent)) return undefined;
     reconcileFailedTaskResult(ledger, event);
     return undefined;
   });
 
-  pi.on("before_agent_start", (event, ctx) => {
+  on("before_agent_start", (event, ctx) => {
     if (parentCanDelegate(ctx?.agent)) {
       if (event?.reason === "revive") return undefined;
       // The model cannot access ctx.agent.id directly. Provide the exact
@@ -499,25 +505,28 @@ export default function nestedDelegationGuard(pi) {
     if (nestedEnvelope?.mutation_boundary?.write_intent === "support_artifacts")
       allocation = supportAllocation(ctx, nestedEnvelope);
     if(nestedEnvelope?.mutation_boundary?.write_intent==="production") {
-      const workspace=delegatedWorkspace(ctx.cwd,ctx.agent.id);
+      let workspace;
+      try { workspace=attachmentLive() && delegatedRoot(ctx); }
+      catch(error) { console.warn("delegated writer root withheld: "+error.message); }
       if(workspace) return {message:{customType:"omp-delegated-root",display:false,
         content:`Delegated writer root: ${workspace}. Use absolute paths there and start shell commands with cd "${workspace}" &&.`}};
     }
     return undefined;
   });
 
-  pi.on("agent_end", (_event, ctx) => {
+  on("agent_end", (_event, ctx) => {
     if (ctx?.agent?.kind === "sub" && ctx.agent.depth === 2 && ["explorer", "worker"].includes(ctx.agent.name)) {
       nestedTurnFinished = true;
       nestedEnvelope = null;
     }
   });
 
-  pi.on("tool_call", (event, ctx) => {
+  on("tool_call", (event, ctx) => {
     const agent = ctx?.agent;
     if (agent?.kind !== "sub") return undefined; // preserve root dispatch
     if (agent.depth === 2 && ["explorer", "worker"].includes(agent.name)) {
       if (!nestedEnvelope) return deny("nested child has no verified dispatch envelope");
+      // For production intent this proves the live reservation the workspace lookup below relies on.
       const coreReason=coreNestedReason(ctx.cwd,agent,ctx.sessionManager?.getSessionFile?.(),nestedEnvelope);
       if(coreReason) return deny(coreReason);
       const boundary = nestedEnvelope.mutation_boundary;
@@ -556,7 +565,7 @@ export default function nestedDelegationGuard(pi) {
     return undefined;
   });
 
-  pi.on("before_subagent_spawn", async (event, ctx) => {
+  on("before_subagent_spawn", async (event, ctx) => {
     const agent = ctx?.agent;
     if (agent?.kind !== "sub") return undefined;
     if (!parentCanDelegate(agent)) return deny("nested spawning disabled for this role/depth");
@@ -575,8 +584,9 @@ export default function nestedDelegationGuard(pi) {
     if(boundary?.write_intent==="production") {
       try {
         if(event.parentToolCallId!==slot.parentToolCallId || event.itemIndex!==slot.index) throw Error("worker call identity mismatch");
+        if(!attachmentLive()) throw Error("the host attachment of this parent ended");
         const workspace=await reserveCoreWriter(ctx.cwd,agent,ctx.sessionManager?.getSessionFile?.(),slot.envelope,
-            event.spawnKey,slot.parentToolCallId,slot.index);
+            event.spawnKey,slot.parentToolCallId,slot.index,ledger.lifecycle);
         coreWriterRoots.set(event.spawnKey,ctx.cwd);
         return {note:`Delegated writer root: ${workspace}. Use absolute paths and explicit command cwd there.`};
       } catch(error) {
@@ -597,4 +607,15 @@ export default function nestedDelegationGuard(pi) {
     }
     return undefined;
   });
+  return handlers;
+}
+
+export default function nestedDelegationGuard(pi) {
+  const { session_start, session_shutdown, [LIFECYCLE]: lifecycle, ...handlers } = nestedDelegationHandlers();
+  const composed = localSuite(pi, session_start);
+  pi.events?.on?.(LIFECYCLE, event => composed() ? undefined : lifecycle(event));
+  // Shutdown settles only support this binding allocated itself, so it never abstains.
+  pi.on("session_shutdown", session_shutdown);
+  for (const [name, handle] of Object.entries(handlers))
+    pi.on(name, (event, ctx) => composed(ctx) ? undefined : handle(event, ctx));
 }

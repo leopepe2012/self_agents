@@ -6,7 +6,7 @@
  * role should never need at runtime.
  */
 
-import { bridgeDenied, classifyMainEffect, classifyMcpToolName, delegatedWorkspace, mapTargets } from "../../.agents/scripts/knowledge-core-task-guard.mjs";
+import { bridgeDenied, classifyMainEffect, classifyMcpToolName, delegatedRoot, localSuite, mapTargets } from "../../.agents/scripts/knowledge-core-task-guard.mjs";
 import { pinnedQuery } from "../../.agents/scripts/knowledge-scope-guard.mjs";
 
 // The MCP verb policy lives with main's effect classifier; this hook's role
@@ -244,28 +244,35 @@ export function evaluateToolCall(role, toolName, input, routed = false, workspac
   return null;
 }
 
+/** The static policy for one call. The gate runs it in its own module graph, where the live pins
+ * and reservations are; a standalone entry has none and grants neither exception. */
+export function boundaryToolCall(event, ctx) {
+  if (ctx.agent?.kind === "main") {
+    // Same V1 classifier as the core guard; that hook alone delivers warnings.
+    const verdict = classifyMainEffect(event, ctx);
+    return verdict?.effect === "refuse" ? { block: true, reason: verdict.reason } : undefined;
+  }
+  const role = normalizeRole(ctx);
+  // Every hook sees the original input; OMP applies the core revision only after all
+  // allow. Static classification never supplies missing attempt evidence.
+  const routed = ctx.agent?.kind === "sub" && (["implementer","tester","planner","worker"].includes(role) ||
+    role==="explorer" && ctx.agent.depth===2);
+  let workspace;
+  // Only a worker with a live pin is exempt from the worker allowlist, for one
+  // CodeGraph call; the role or `routed` alone is not enough. The core check
+  // already rechecked admission.
+  if (role === "worker" && event?.toolName === "bash") {
+    try {
+      workspace = ctx.cwd ? delegatedRoot(ctx) : undefined;
+      if (!workspace && !bridgeDenied("bash", event.input) && pinnedQuery(event, ctx)) return undefined;
+    } catch (error) { return { block: true, reason: error.message }; }
+  }
+  const reason = evaluateToolCall(role, event?.toolName, event?.input, routed, workspace);
+  if (reason) return { block: true, reason };
+  return undefined;
+}
+
 export default function enforceAgentBoundaries(pi) {
-  pi.on("tool_call", async (event, ctx) => {
-    if (ctx.agent?.kind === "main") {
-      // Same V1 classifier as the core guard; that hook alone delivers warnings.
-      const verdict = classifyMainEffect(event, ctx);
-      return verdict?.effect === "refuse" ? { block: true, reason: verdict.reason } : undefined;
-    }
-    const role = normalizeRole(ctx);
-    // The core extension runs first and revises every admitted filesystem
-    // target. Static classification never supplies missing attempt evidence.
-    const routed = ctx.agent?.kind === "sub" && (["implementer","tester","planner","worker"].includes(role) ||
-      role==="explorer" && ctx.agent.depth===2);
-    const workspace=role==="worker" && ctx.cwd ? delegatedWorkspace(ctx.cwd,ctx.agent.id) : undefined;
-    // Only a worker with a live pin is exempt from the worker allowlist, for one
-    // CodeGraph call; the role or `routed` alone is not enough. The core hook
-    // already rechecked admission.
-    if (role === "worker" && event?.toolName === "bash" && !workspace && !bridgeDenied("bash", event.input)) {
-      try { if (pinnedQuery(event, ctx)) return undefined; }
-      catch (error) { return { block: true, reason: error.message }; }
-    }
-    const reason = evaluateToolCall(role, event?.toolName, event?.input, routed, workspace);
-    if (reason) return { block: true, reason };
-    return undefined;
-  });
+  const composed = localSuite(pi);
+  pi.on("tool_call", (event, ctx) => composed(ctx) ? undefined : boundaryToolCall(event, ctx));
 }

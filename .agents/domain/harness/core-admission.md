@@ -75,6 +75,14 @@ For maintainers of the adapter, the host server or the native hooks. The operati
 - Publish `admitted` or a positive synchronous `vetoed` through `native-event` with the original workflow, attempt, call ID, index and role.
 - Map `task:subagent:lifecycle` started and completed/failed/aborted to start and terminal with the actual child ID and session file.
 
+**Policy composition and authority**
+
+- OMP gives each extension entry its own copy of every relative import, so entries share no module state. `advisor-reconciliation-gate.mjs` therefore composes core, boundary and nested policy in its own graph, in that order, with one callback per event. All checks get the original input and the first refusal ends the chain.
+- The boundary and nested entries keep their full policy and abstain only when the gate is installed in the session of the call. The proof is the `session_start` event object, probed over the local bus on each call. A gate in another session, a missing one or any doubt leaves the entry's own policy active; without the gate's pins and reservations it refuses pinned queries and production workers.
+- The channel's request function stays private to the gate graph: never on `globalThis`, the bus, an export or a payload.
+- One live attachment owns a checkout, granted only after the handshake. Channel loss or main shutdown revokes it synchronously, with its claims, external pins, nested reservations and pending starts. A child keeps the attachment it started under and never borrows a later one: once that ended it counts as unpinned, even beside a replacement with the same identity. An unsettled nested launch keeps its child ID blocked and its parent's quota slot taken, also after revocation. Once the child started, only the settlement of its exact terminal frees them.
+- A nested production worker gets its root message, shell and edits only while its start, session, parent and live marker match. Read-only nesting needs no attachment.
+
 **Process sources**
 
 - Windows: `NtQuerySystemInformation` gives `ProcessId`, `ParentProcessId` and `CreationDate` as UTC .NET ticks in whole microseconds.
@@ -93,7 +101,13 @@ The bind, the history entry, the resolution and the receipt keep the few facts t
 
 Main declares the failure scope because only a reader of the failed report can judge cause. The host proves identity and membership, so an inferred or blanket scope cannot rerun fresh work.
 
+The policies are composed instead of sharing a registry or bus calls between entries, because either would expose the authenticated channel or mutable authority to other extensions.
+
 ## Known pitfalls
+
+Keep all three guard entries enabled. OMP can suspend an extension live without a shutdown event; a suspended gate still looks installed, so its siblings abstain. If the gate does not load, its host tools and advisor capture are missing too: repair the checkout outside OMP and restart. The start-event proof guards against accidents, not against a hostile extension in the same process.
+
+A test that imports two entries normally shares one module graph and cannot detect state that is split in OMP. Use the tagged imports of the `graph-state:` tests.
 
 Accepted limits: a dirty out-of-scope file that needs a clean filter (for example LFS) can still block the capture, although it does not invalidate freshness. In a shared checkout the audit does not look inside untracked nested repositories, at empty junctions, or at a control's index entry alone. A change to an undeclared dependency goes unnoticed.
 
@@ -123,6 +137,7 @@ Install compatible readers and writers together. Restart OMP at a settled fronti
 - Freshness and authority: `check_knowledge_targets.py` (`strict_v6_git_boundary`, `baseline_matches`, `review_snapshot`), `knowledge_core.py` (`prepare`, `writer_delta`, `claim_dispatch`).
 - Named PRE units: `knowledge_execution_units.py` (`pre_inputs_sha256`, `declared_inputs`, `pre_unit_fields`, `verify_pre_rows`, `pre_sealed`, `pre_exit_proof`).
 - `knowledge-core-task-guard.mjs`: lazy identity, isolation, native replay and `checkpointCommand`.
+- `.omp/extensions/advisor-reconciliation-gate.mjs` (`openChannel`, `remaining`), `nestedDelegationHandlers`, `boundaryToolCall`: composed policy; `announceSuite` and `localSuite` in `knowledge-core-task-guard.mjs`: installation proof; `attach`, `keepAttachment` and `delegatedRoot` there: authority.
 - `knowledge-scope-guard.mjs`: external writer `TARGETS:` declarations, batch admission, child pinning, checkout conflicts and `pinnedQuery`, the CodeGraph check shared with `.omp/extensions/enforce-agent-boundaries.mjs`.
 - `tester_stage.py`: tester open/close and cycle-token validation.
 - `knowledge_lifecycle.py`: admission, start, terminal and veto verification.
@@ -132,7 +147,7 @@ Install compatible readers and writers together. Restart OMP at a settled fronti
 - Units: `knowledge_execution_units.py` (`projection`, `handover_hops`, `require_supported_execution`, `aggregate`), `knowledge_core.py` (settlement); tests in `test_knowledge_core.py`.
 - `knowledge_delivery_revision.py`: retained bytes of approved planning files.
 
-All scripts above live under `.agents/scripts/`. The normative operational rules are in [RUNTIME_CONTRACT](../../../.agents/orchestration/contracts/RUNTIME_CONTRACT.md).
+Scripts above without a path live under `.agents/scripts/`, extension functions under `.omp/extensions/`. The normative operational rules are in [RUNTIME_CONTRACT](../../../.agents/orchestration/contracts/RUNTIME_CONTRACT.md).
 
 ## Not yet surveyed
 
@@ -142,6 +157,7 @@ Source-delta review at [`3d12569`](https://github.com/chiendao1808/self_agents/c
 
 ## Change history
 
+- [One composed guard graph, session-local abstention and attachment-bound authority](../../plans/2026-12-31-extension-shared-state/).
 - [CodeGraph queries and messages to main for pinned external writers](../../plans/2026-12-31-codegraph-access/).
 - [Closed work judged once, no history replay, evidence copies or quarantine](../../plans/2026-12-26-guard-simplification-s6/).
 - [Freshness limited to the approved scope, PRE freshness per unit](../../plans/2026-12-26-guard-simplification-s5/).

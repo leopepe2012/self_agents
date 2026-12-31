@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import cp from 'node:child_process';
 import readline from 'node:readline';
-import { syncBuiltinESMExports } from 'node:module';
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createCoreTaskGuard, coreNestedReason, reserveCoreWriter, releaseCoreWriter, bridgeDenied } from '../scripts/knowledge-core-task-guard.mjs';
@@ -172,13 +172,16 @@ function g1ToolValue(result) {
   const text = result?.content?.find(part => part?.type === 'text')?.text;
   return text === undefined ? result : JSON.parse(text);
 }
-async function loadG1Gate(root, ctx, t, cleanupRoot) {
-  const {default: gate} = await import('../../.omp/extensions/advisor-reconciliation-gate.mjs');
-  const registered = [], hooks = new Map(), bus = new Map();
-  gate({zod: g1ZodStub(), on: (name, callback) => hooks.set(name, callback),
-    events: {on: (name, callback) => bus.set(name, callback)},
-    registerTool: tool => registered.push(tool)});
-  const tools = new Map(registered.map(tool => [tool.name, tool]));
+// `mount(ctx)` supplies an already bound multi-entry session in place of the lone gate factory.
+async function loadG1Gate(root, ctx, t, cleanupRoot, mount) {
+  let {hooks, events: bus, tools} = mount?.(ctx) ?? {};
+  if (!mount) {
+    const {default: gate} = await import('../../.omp/extensions/advisor-reconciliation-gate.mjs');
+    hooks = new Map(); bus = new Map(); tools = new Map();
+    gate({zod: g1ZodStub(), on: (name, callback) => hooks.set(name, callback),
+      events: {on: (name, callback) => bus.set(name, callback)},
+      registerTool: tool => tools.set(tool.name, tool)});
+  }
   let closed = false;
   const shutdown = async () => {
     if (closed) return;
@@ -191,7 +194,7 @@ async function loadG1Gate(root, ctx, t, cleanupRoot) {
   catch (error) { await shutdown(); throw error; }
   return {root, ctx, hooks, events: bus, tools, shutdown};
 }
-async function g1ArmedGate(t, sourceOverride = null) {
+async function g1ArmedGate(t, sourceOverride = null, mount) {
   const source = sourceOverride ?? g1ArmedSource();
   const root = tempDir('g1-gate-');
   fs.cpSync(source.root, root, {recursive: true});
@@ -200,7 +203,7 @@ async function g1ArmedGate(t, sourceOverride = null) {
   fs.writeFileSync(sessionFile, '{"type":"session"}\n');
   const ctx = {cwd: root, agent: {kind: 'main'},
     sessionManager: {getSessionFile: () => sessionFile}, ui: {notify: () => {}}};
-  const g = await loadG1Gate(root, ctx, t, root);
+  const g = await loadG1Gate(root, ctx, t, root, mount);
   t.after(() => fs.rmSync(sessions, {recursive: true, force: true}));
   const write = (ref, value) => {
     const raw = canonical(value);
@@ -233,8 +236,8 @@ async function g1ArmedGate(t, sourceOverride = null) {
   return {...g, workflow: source.workflow, stateRef: source.stateRef,
     sessions, sessionFile, write, read, inspect, submit, claimPayload};
 }
-async function g1ClaimedGate(t, sourceOverride = null) {
-  const g = await g1ArmedGate(t, sourceOverride);
+async function g1ClaimedGate(t, sourceOverride = null, mount) {
+  const g = await g1ArmedGate(t, sourceOverride, mount);
   const info = g.claimPayload();
   const view = await g.inspect();
   const operationId = `${g.workflow}:claim-${crypto.randomUUID().slice(0, 8)}`;
@@ -1460,11 +1463,14 @@ test('VP-022 nested: ordinary implementer nested task and spawn remain admitted 
     assert.equal(await ng.beforeSpawn({agent: 'explorer', invocationKind: 'task',
       spawnKey: nestedChildId(parentId, name), parentToolCallId: callId, itemIndex: 0}, parentCtx), undefined,
       intent + ' nested spawn must pass for an ordinary implementer');
+    // A composed gate authorizes and allocates too, so it exercises its own name and support path.
+    const gateName = name + '-gate';
     assert.equal(await g.hooks.get('tool_call')({toolName: 'task', toolCallId: 'gate-' + intent,
-      input: {context: 'shared ordinary context', tasks: [item]}}, parentCtx), undefined,
+      input: {context: 'shared ordinary context', tasks: [nestedControl(gateName, intent).item]}}, parentCtx), undefined,
       intent + ' core task hook must admit an ordinary implementer');
     assert.equal(await g.hooks.get('before_subagent_spawn')({parentToolCallId: 'gate-' + intent,
-      itemIndex: 0, agent: 'explorer', invocationKind: 'task'}, parentCtx), undefined,
+      itemIndex: 0, agent: 'explorer', invocationKind: 'task',
+      spawnKey: nestedChildId(parentId, gateName)}, parentCtx), undefined,
       intent + ' core spawn hook must admit an ordinary implementer');
   }
 });
@@ -3210,15 +3216,15 @@ const cgBoundary = (() => {
   enforceAgentBoundaries({ on: (name, callback) => handlers.set(name, callback) });
   return handlers.get('tool_call');
 })();
-// The configured order: core first, then the loaded boundary hook with any revised input.
+// The configured order: core first, then the boundary hook. Both get the original event;
+// OMP applies a revision only after every hook allows.
 async function cgCall(guard, ctx, toolName, input) {
   const event = { toolName, input, toolCallId: `cg-${++cgSeq}` };
   const core = await guard.guardWrite(event, ctx);
   if (core?.block) return { block: true, hook: 'core', reason: core.reason };
-  const revised = core?.input ?? input;
-  const edge = await cgBoundary({ ...event, input: revised }, ctx);
+  const edge = await cgBoundary(event, ctx);
   if (edge?.block) return { block: true, hook: 'boundary', reason: edge.reason };
-  return { block: false, input: revised };
+  return { block: false, input: core?.input ?? input };
 }
 const cgPasses = (guard, ctx, toolName, input) => async () => {
   const sent = structuredClone(input);
@@ -3795,3 +3801,792 @@ test('cg-access: PRE-O-007 control: substituted identities and a late planner ge
   await cgRows(rows);
 });
 
+
+// OMP tags each extension entry and its relative imports separately, then rebinds the prepared
+// factories for main, child and nested sessions. Each session has its own event bus and a child's
+// lifecycle frames go to the session that spawned it. Node proves the module split and order only.
+const GS_GATE = 'advisor-reconciliation-gate', GS_EDGE = 'enforce-agent-boundaries', GS_NESTED = 'nested-delegation-guard';
+const GS_ENTRIES = [GS_GATE, GS_EDGE, GS_NESTED];
+const GS_TOPIC = 'task:subagent:lifecycle';
+const GS_SCOPED = 'src/refund/new.py';
+const gsEntryUrl = name => new URL(`../../.omp/extensions/${name}.mjs`, import.meta.url);
+const gsCoreUrl = new URL('../scripts/knowledge-core-task-guard.mjs', import.meta.url);
+let gsSeq = 0;
+async function gsImport(url, tag) {
+  const tagged = new URL(url);
+  tagged.searchParams.set('mtime', tag);
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    const result = next(specifier, context);
+    const parentTag = context.parentURL && new URL(context.parentURL).searchParams.get('mtime');
+    if (!parentTag || !/^\.\.?\//.test(specifier)) return result;
+    const child = new URL(result.url);
+    child.searchParams.set('mtime', parentTag);
+    return { ...result, url: child.href };
+  } });
+  try { return await import(tagged.href); }
+  finally { hooks.deregister(); }
+}
+async function gsLoad() {
+  const loaded = {};
+  for (const name of GS_ENTRIES) {
+    const tag = String(++gsSeq);
+    loaded[name] = { tag, exports: await gsImport(gsEntryUrl(name), tag) };
+  }
+  return loaded;
+}
+// `shared` puts every session on one bus, so a foreign gate can hear a gate-less session's probes.
+function gsHost(loaded, { shared = false } = {}) {
+  const buses = new Map(), emitted = [];
+  // A session's bus outlives a rebind of its extensions; its session manager identifies it.
+  const bus = ctx => {
+    const key = shared ? null : ctx.sessionManager;
+    if (!buses.has(key)) buses.set(key, new Map());
+    return buses.get(key);
+  };
+  function session(ctx, names = GS_ENTRIES) {
+    const disposers = [], tools = new Map(), bindings = [], start = { type: 'session_start' };
+    const listeners = bus(ctx);
+    // Publishers call every subscriber synchronously and need not await them.
+    const deliver = (topic, payload) => Promise.all([...listeners.get(topic) ?? []].map(fn => fn(payload)));
+    function bind(name) {
+      const handlers = new Map();
+      loaded[name].exports.default({ zod: g1ZodStub(), registerTool: tool => tools.set(tool.name, tool),
+        on: (event, fn) => handlers.set(event, [...handlers.get(event) ?? [], fn]),
+        events: {
+          on(topic, fn) {
+            if (!listeners.has(topic)) listeners.set(topic, new Set());
+            listeners.get(topic).add(fn);
+            const off = () => listeners.get(topic).delete(fn);
+            disposers.push(off);
+            return off;
+          },
+          emit(topic, payload) { emitted.push({ topic, payload }); return deliver(topic, payload); },
+        } });
+      const binding = { name, handlers };
+      bindings.push(binding);
+      return binding;
+    }
+    names.forEach(bind);
+    // Every hook gets the original event; the first block wins and a revision applies after all allow.
+    async function dispatch(event, payload, context = ctx, order = bindings) {
+      // The native runner shuts all its extensions down concurrently.
+      if (event === 'session_shutdown') {
+        await Promise.all(order.flatMap(({ handlers }) => (handlers.get(event) ?? []).map(fn => fn(payload, context))));
+        return;
+      }
+      let revised;
+      const messages = [];
+      for (const { name, handlers } of order) for (const fn of handlers.get(event) ?? []) {
+        const result = await fn(payload, context);
+        if (result?.block) return { block: true, entry: name, reason: result.reason };
+        if (result?.input) revised = result.input;
+        if (result?.message) messages.push(result.message);
+      }
+      if (event === 'before_agent_start') return messages;
+      return revised && { input: revised };
+    }
+    return { ctx, tools, dispatch,
+      start: () => dispatch('session_start', start),
+      // An entry added to the running runner gets the stored start event object.
+      add: name => dispatch('session_start', start, ctx, [bind(name)]),
+      shutdown: () => dispatch('session_shutdown', {}),
+      dispose: () => disposers.splice(0).forEach(off => off()),
+      // The frame of a child that this session spawned.
+      publish: event => deliver(GS_TOPIC, event),
+      call: (toolName, input, { context, reverse = false } = {}) => dispatch('tool_call',
+        { toolName, input, toolCallId: `gs-call-${++gsSeq}` }, context, reverse ? [...bindings].reverse() : bindings),
+      entry: (name, event, payload) => dispatch(event, payload, ctx, bindings.filter(binding => binding.name === name)),
+      only: name => (toolName, input) => dispatch('tool_call', { toolName, input, toolCallId: `gs-call-${++gsSeq}` },
+        ctx, bindings.filter(binding => binding.name === name)),
+      hooks: { get: event => (payload, context) => dispatch(event, payload, context) },
+      events: { get: topic => payload => deliver(topic, payload) },
+    };
+  }
+  return { session, emitted };
+}
+const gsPasses = (call, input) => async () => {
+  const sent = structuredClone(input);
+  const verdict = await call(input);
+  assert.equal(verdict?.block ?? false, false, `${verdict?.entry} blocked: ${verdict?.reason}`);
+  assert.deepEqual(verdict?.input ?? input, sent);
+};
+const gsRefuses = (call, reason) => async () => {
+  const verdict = await call();
+  assert.equal(verdict?.block, true, 'allowed');
+  assert.match(verdict.reason, reason, `${reason} missing in: ${verdict.reason}`);
+};
+function gsSessionCtx(dir, cwd, id, agent) {
+  const file = path.join(dir, `${id}.jsonl`);
+  fs.writeFileSync(file, '{"type":"session"}\n');
+  const sessionManager = { getSessionFile: () => file };
+  return { cwd, agent, sessionManager };
+}
+
+// E: one attached main host and external writers pinned by TARGETS lines.
+async function gsExternal(t, { loaded, shared } = {}) {
+  const f = p2v016Root(t);
+  f.write('.codegraph/codegraph.db', '');
+  loaded ??= await gsLoad();
+  const host = gsHost(loaded, { shared });
+  const ctx = { ...f.main({ hasUI: false, ui: undefined }), sessionManager: gsSessionCtx(f.sessions, f.root, 'gs-main').sessionManager };
+  const open = [];
+  async function attach() {
+    const main = host.session(ctx);
+    const gate = await loadG1Gate(f.root, ctx, null, null, () => main);
+    open.push(gate);
+    return { ...main, shutdown: gate.shutdown };
+  }
+  const main = await attach();
+  // Declares and spawns one writer. `begin` follows the native order: the spawning session gets the
+  // started frame, then the child initializes.
+  async function worker(id, owner = main, role = 'worker', file = 'src/a.py') {
+    const callId = `gs-task-${id}`;
+    const before = await owner.dispatch('tool_call', { toolName: 'task', toolCallId: callId,
+      input: { tasks: [p2v016Task(role, p2v016Line(file))] } });
+    assert.notEqual(before?.block, true, before?.reason);
+    const spawn = await owner.dispatch('before_subagent_spawn', { parentToolCallId: callId, itemIndex: 0,
+      agent: role, invocationKind: 'task' });
+    assert.notEqual(spawn?.block, true, spawn?.reason);
+    const childCtx = gsSessionCtx(f.sessions, f.root, id, { kind: 'sub', depth: 1, name: role, id });
+    const child = host.session(childCtx);
+    const event = { parentToolCallId: callId, index: 0, status: 'started', agent: role, id,
+      sessionFile: childCtx.sessionManager.getSessionFile() };
+    return Object.assign(child, { event, begin: () => { void owner.publish(event); return child.start(); },
+      end: () => owner.publish({ ...event, status: 'completed' }) });
+  }
+  const close = async () => { for (const gate of open) await gate.shutdown(); };
+  return { f, host, loaded, ctx, main, attach, worker, close };
+}
+const gsHelp = `${CG} --help`, gsQuery = `${CG} "x"`;
+
+test('graph-state: VP-001 a started external worker passes help and a literal query in both entry orders', async t => {
+  const e = await gsExternal(t);
+  try {
+    const worker = await e.worker('gs-worker');
+    await worker.begin();
+    await cgRows([gsHelp, gsQuery].flatMap(command => [
+      [`control: gate entry alone ${command}`, gsPasses(input => worker.only(GS_GATE)('bash', input), { command })],
+      [`configured order ${command}`, gsPasses(input => worker.call('bash', input), { command })],
+      [`reversed order ${command}`, gsPasses(input => worker.call('bash', input, { reverse: true }), { command })],
+    ]));
+  } finally { await e.close(); }
+});
+
+test('graph-state: VP-002 control: compound, bridge, swapped session, revoked and completed workers stay refused', async t => {
+  const e = await gsExternal(t);
+  try {
+    const worker = await e.worker('gs-worker');
+    const query = () => worker.call('bash', { command: gsQuery });
+    const swapped = gsSessionCtx(e.f.sessions, e.f.root, 'gs-other', worker.ctx.agent);
+    const done = await e.worker('gs-done');
+    await cgRows([
+      ['before start', gsRefuses(query, /no matching approved child start/)],
+      ['compound while live', async () => {
+        await worker.begin();
+        await gsRefuses(() => worker.call('bash', { command: `${gsQuery} && pwd` }), cgUsage)();
+      }],
+      ['bridge while live', gsRefuses(() => worker.call('bash',
+        { command: 'python .agents/scripts/knowledge_runtime.py --host-server' }), /request the main host operation/)],
+      ['swapped session', gsRefuses(() => worker.call('bash', { command: gsQuery }, { context: swapped }),
+        /wrong scoped child identity/)],
+      ['declared file stays writable', gsPasses(input => worker.call('write', input).then(v => v?.block ? v : undefined),
+        { path: 'src/a.py', content: 'x\n' })],
+      ['after completion', async () => {
+        await done.begin();
+        await done.end();
+        await gsRefuses(() => done.call('bash', { command: gsQuery }), /no matching approved child start/)();
+      }],
+      ['workflow conflict revokes', async () => {
+        scopeWorkflow(e.f, { id: 'wf-gs' });
+        await gsRefuses(query, /workflow conflict/)();
+      }],
+      ['still revoked afterwards', gsRefuses(() => worker.call('write', { path: 'src/a.py', content: 'x\n' }),
+        /no matching approved child start/)],
+    ]);
+  } finally { await e.close(); }
+});
+
+// N: a claimed, started managed implementer plus the standalone production fixture's worker dispatch.
+async function gsNested(t) {
+  const loaded = await gsLoad(), host = gsHost(loaded);
+  let main;
+  const g = await g1ClaimedGate(t, null, ctx => (main = host.session(ctx)));
+  const { boundary, active } = g.info;
+  const callId = 'gs-parent-call';
+  const task = await main.dispatch('tool_call', { toolName: 'task', toolCallId: callId, input: { tasks: [
+    { agent: 'implementer', task: `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${boundary.dispatch_id} ${active.sha256}` }] } });
+  assert.notEqual(task?.block, true, task?.reason);
+  const parentRoot = /Writer root: (.+)\n/.exec(task.input.tasks[0].task)[1];
+  assert.equal(await main.dispatch('before_subagent_spawn', { parentToolCallId: callId, itemIndex: 0,
+    agent: 'implementer', invocationKind: 'task' }), undefined);
+  const parentId = 'gs-impl';
+  const parentCtx = gsSessionCtx(g.sessions, g.root, parentId, { kind: 'sub', depth: 1, name: 'implementer', id: parentId });
+  const parent = host.session(parentCtx);
+  const parentEvent = { parentToolCallId: callId, index: 0, status: 'started', agent: 'implementer', id: parentId,
+    sessionFile: parentCtx.sessionManager.getSessionFile() };
+  const published = main.publish(parentEvent);
+  await parent.start();
+  await published;
+  const dir = path.join(g.root, `.agents/orchestration/runtime/${g.workflow}-evidence`);
+  assert.equal(fs.existsSync(path.join(dir, 'core-parent-live.json')), true, 'managed parent start must be published');
+
+  fs.mkdirSync(path.join(g.root, '.agents/scripts'), { recursive: true });
+  fs.copyFileSync(path.join(REPO_ROOT, '.agents/scripts/validate_subagent_dispatch.py'),
+    path.join(g.root, '.agents/scripts/validate_subagent_dispatch.py'));
+  fs.appendFileSync(path.join(g.root, '.git/info/exclude'), '\n.agents/scripts/\n');
+  const state = g.read(g.stateRef);
+  const scopeRef = state.artifacts.implementation_plan;
+  const dispatchRef = `.agents/orchestration/runtime/${g.workflow}-evidence/gs-worker-dispatch.json`;
+  const change = { operation: 'create', allowed_paths: [GS_SCOPED], expected_change: 'add one module' };
+  g.write(dispatchRef, { workflow_id: g.workflow, workflow_name: state.workflow_name, current_state: state.current_state,
+    agent: 'worker', delegated_owner: 'implementer', execution_mode: 'delegated_production', artifacts: state.artifacts,
+    assignments: { requirement_ids: ['REQ-001'], task_ids: ['TASK-001'] }, worker_scope: change,
+    mutation_boundary: { ownership: 'approved_production', write_intent: 'production', baseline_required: true,
+      approved_scope_ref: scopeRef, workspace_baseline_ref: boundary.baseline.ref } });
+  const production = { ownership: 'approved_production', write_intent: 'production', baseline_required: true,
+    approved_scope_ref: scopeRef, workspace_baseline_ref: boundary.baseline.ref, ...change };
+  function item(name, role, mutation) {
+    const envelope = { protocol: 'nested-delegation/v1', delegation_id: name, parent: { id: parentId, role: 'implementer' },
+      child: { role }, source: { kind: 'workflow', reference: 'approved mechanical delta' },
+      context: { repository_root: g.root, requirements: ['REQ-001'], artifact_refs: [g.stateRef] },
+      mutation_boundary: mutation, handoff: { context_preflight: true, evidence_refs: true },
+      ...(mutation.write_intent === 'production' ? { worker_dispatch_ref: dispatchRef, runtime_state_ref: g.stateRef } : {}) };
+    return { envelope, item: { name, agent: role, solutionSpace: 'One bounded approved change',
+      task: ['Assignment', 'References', 'Scope and constraints', 'Completion and verification', 'Handoff',
+        ENVELOPE_BEGIN, JSON.stringify(envelope), ENVELOPE_END].join('\n') } };
+  }
+  // Task, spawn and child binding. A refusal is returned; `begin` is left to the caller.
+  async function spawn(name, role, mutation) {
+    const built = item(name, role, mutation), nestedCall = `gs-nested-${name}`, id = nestedChildId(parentId, name);
+    const before = await parent.dispatch('tool_call', { toolName: 'task', toolCallId: nestedCall,
+      input: { context: 'approved nested context', tasks: [built.item] } });
+    assert.notEqual(before?.block, true, `nested task must pass: ${before?.entry}: ${before?.reason}`);
+    const spawned = await parent.dispatch('before_subagent_spawn', { agent: role, invocationKind: 'task', spawnKey: id,
+      parentToolCallId: nestedCall, itemIndex: 0 });
+    if (spawned?.block) return { refused: `${spawned.entry}: ${spawned.reason}` };
+    const ctx = gsSessionCtx(g.sessions, g.root, id, { kind: 'sub', depth: 2, name: role, id, parentId });
+    const child = host.session(ctx);
+    const event = { parentToolCallId: nestedCall, index: 0, status: 'started', agent: role, id,
+      sessionFile: ctx.sessionManager.getSessionFile() };
+    return Object.assign(child, { event, envelope: built.envelope,
+      begin: () => { void parent.publish(event); return child.start(); },
+      prompt: () => child.dispatch('before_agent_start', { prompt: built.item.task }),
+      async finish() {
+        await child.dispatch('agent_end', {});
+        const terminal = parent.publish({ ...event, status: 'completed' });
+        return { terminal };
+      } });
+  }
+  const receipts = () => fs.readdirSync(dir).filter(name => name.startsWith('core-writer-terminal-'));
+  const reservations = () => fs.readdirSync(dir).filter(name => /^core-writer-[a-f0-9]{64}\.json$/.test(name));
+  const liveMarker = () => fs.existsSync(path.join(dir, 'core-delegated-writer-live.json'));
+  return { g, loaded, host, main, parent, parentId, parentRoot, parentEvent, dir, production, item, spawn,
+    receipts, reservations, liveMarker };
+}
+const gsRootMessage = messages => {
+  const found = messages.find(message => message.customType === 'omp-delegated-root');
+  assert.ok(found, 'no delegated writer root message at prompt start');
+  return /Delegated writer root: (.+?)\. Use/.exec(found.content)[1];
+};
+// A started production worker, or undefined after reporting the known pre-fix spawn refusal as not reached.
+async function gsLiveWriter(t, n) {
+  const worker = await n.spawn('worker1', 'worker', n.production);
+  if (!worker.refused) return worker;
+  assert.match(worker.refused, /core delegated writer/);
+  t.skip(`not reached: spawn refused (${worker.refused})`);
+}
+
+test('graph-state: VP-003 an approved nested worker spawns, inspects, edits and hands back once without the main gate seeing its frames', async t => {
+  const n = await gsNested(t), { g } = n;
+  const tip = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: g.root, encoding: 'utf8' });
+  const head = tip();
+  const worker = await n.spawn('worker1', 'worker', n.production);
+  assert.equal(worker.refused, undefined, `spawn refused, later steps not reached: ${worker.refused}`);
+  assert.equal(n.reservations().length, 1);
+  await worker.begin();
+  const workspace = gsRootMessage(await worker.prompt());
+  assert.ok(path.isAbsolute(workspace) && workspace !== g.root && workspace !== n.parentRoot, workspace);
+  await gsPasses(input => worker.call('bash', input), { command: `cd "${workspace}" && git status` })();
+  const target = path.join(workspace, GS_SCOPED);
+  // The nested guard needs an existing parent directory for a new file.
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const input = { path: target, content: 'value = 3\n' };
+  const edit = await worker.call('write', input);
+  assert.notEqual(edit?.block, true, `${edit?.entry}: ${edit?.reason}`);
+  assert.equal(fs.realpathSync.native(path.dirname(edit?.input?.path ?? target)), fs.realpathSync.native(path.dirname(target)));
+  fs.writeFileSync(edit?.input?.path ?? target, input.content);
+  await (await worker.finish()).terminal;
+  await n.parent.publish({ ...worker.event, status: 'completed' });
+  assert.equal(n.reservations().length, 1);
+  assert.equal(n.receipts().length, 1);
+  const receipt = g.read(`.agents/orchestration/runtime/${g.workflow}-evidence/${n.receipts()[0]}`);
+  assert.equal(receipt.status, 'completed');
+  assert.equal(receipt.handback.disposition, 'integrated');
+  assert.equal(fs.readFileSync(path.join(n.parentRoot, GS_SCOPED), 'utf8'), input.content);
+  assert.equal(fs.existsSync(path.join(g.root, GS_SCOPED)), false, 'checkout must stay unchanged');
+  assert.equal(tip(), head);
+  assert.equal(n.liveMarker(), false);
+});
+
+test('graph-state: VP-004 core and nested checks each confine the live nested writer', async t => {
+  const n = await gsNested(t), { g } = n;
+  const worker = await gsLiveWriter(t, n);
+  if (!worker) return;
+  await worker.begin();
+  const workspace = gsRootMessage(await worker.prompt());
+  fs.mkdirSync(path.join(workspace, 'src/refund'), { recursive: true });
+  fs.mkdirSync(path.join(workspace, 'src/other'), { recursive: true });
+  const tag = n.loaded[GS_GATE].tag;
+  const core = (await gsImport(gsCoreUrl, tag)).createCoreTaskGuard({});
+  const nested = await gsImport(gsEntryUrl(GS_NESTED), tag);
+  const byCore = (tool, input) => () => core.guardWrite({ toolName: tool, input, toolCallId: `gs-${++gsSeq}` }, worker.ctx);
+  const byNested = (tool, input) => () => {
+    const reason = nested.evaluateNestedWorkerTool(tool, input, worker.envelope.mutation_boundary, g.root,
+      worker.envelope, workspace);
+    return reason ? { block: true, reason } : undefined;
+  };
+  const chain = (tool, input) => () => worker.call(tool, input);
+  const inRoot = (root, command = 'git status') => ({ command: `cd "${root}" && ${command}` });
+  const write = name => ({ path: name, content: 'x\n' });
+  const shell = /run from the dispatched root/, narrow = /worker bash must be an approved narrow/;
+  const scope = /outside exact approved scope/, exact = /outside exact approved paths/;
+  const both = (label, tool, input, coreReason, nestedReason) => [
+    [`core ${label}`, gsRefuses(byCore(tool, input), coreReason)],
+    [`nested ${label}`, gsRefuses(byNested(tool, input), nestedReason)],
+    [`chain ${label}`, gsRefuses(chain(tool, input), coreReason)],
+  ];
+  const ambiguous = write(`${workspace}/src/other/../refund/new.py`);
+  await cgRows([
+    ...both('bare bash', 'bash', { command: 'git status' }, shell, narrow),
+    ...both('checkout bash', 'bash', inRoot(g.root), shell, narrow),
+    ...both('parent root bash', 'bash', inRoot(n.parentRoot), shell, narrow),
+    ...both('unapproved sibling', 'write', write(path.join(workspace, 'src/refund/other.py')), scope, exact),
+    ...both('escaping edit', 'write', write('../outside.py'), /ambiguous path/, exact),
+    ['core raw ambiguity', gsRefuses(byCore('write', ambiguous), /ambiguous path/)],
+    ['chain raw ambiguity', gsRefuses(chain('write', ambiguous), /ambiguous path/)],
+    ['nested normalizes the same spelling', () => assert.equal(byNested('write', ambiguous)(), undefined)],
+    ['nested unsafe shell', gsRefuses(byNested('bash', inRoot(workspace, 'rm -rf src')), narrow)],
+    ['static unsafe shell', gsRefuses(chain('bash', inRoot(workspace, 'rm -rf src')), /worker bash restricted/)],
+    ['nothing written', () => {
+      for (const file of [path.join(workspace, 'src/refund/other.py'), path.join(workspace, GS_SCOPED),
+        path.join(path.dirname(workspace), 'outside.py')]) assert.equal(fs.existsSync(file), false, file);
+    }],
+  ]);
+  await (await worker.finish()).terminal;
+});
+
+test('graph-state: VP-005 only the matching live identity uses or settles the nested writer', async t => {
+  const n = await gsNested(t);
+  const worker = await gsLiveWriter(t, n);
+  if (!worker) return;
+  const other = gsSessionCtx(n.g.sessions, n.g.root, 'gs-other', worker.ctx.agent);
+  const early = () => worker.call('bash', { command: 'git status' });
+  await gsRefuses(early, /no matching delegated writer/)();
+  for (const foreign of [{ parentToolCallId: 'foreign' }, { index: 1 }])
+    await n.parent.publish({ ...worker.event, ...foreign });
+  await gsRefuses(early, /no matching delegated writer/)();
+  await worker.begin();
+  const workspace = gsRootMessage(await worker.prompt());
+  const bash = context => () => worker.call('bash', { command: `cd "${workspace}" && git status` }, { context });
+  await cgRows([
+    ['matching identity', gsPasses(() => bash()(), {})],
+    ['swapped session', gsRefuses(bash(other), /no matching delegated writer/)],
+    ['swapped parent', gsRefuses(bash({ ...worker.ctx, agent: { ...worker.ctx.agent, parentId: 'foreign' } }),
+      /no matching delegated writer|parent/)],
+    ['foreign terminals do not settle', async () => {
+      for (const foreign of [{ parentToolCallId: 'foreign' }, { index: 1 },
+        { sessionFile: other.sessionManager.getSessionFile() }])
+        await n.parent.publish({ ...worker.event, ...foreign, status: 'completed' });
+      assert.equal(n.receipts().length, 0);
+      await gsPasses(() => bash()(), {})();
+    }],
+    ['refused while closing and after', async () => {
+      const { terminal } = await worker.finish();
+      await gsRefuses(bash(), /delegated|worker bash restricted|no verified/)();
+      await terminal;
+      await gsRefuses(bash(), /worker bash restricted|no verified|no matching/)();
+      assert.equal(n.receipts().length, 1);
+    }],
+    ['revived child gets nothing', async () => {
+      await worker.dispatch('before_agent_start', { reason: 'revive', prompt: 'continue' });
+      await gsRefuses(() => worker.call('write', { path: path.join(workspace, GS_SCOPED), content: 'x\n' }),
+        /no matching|no verified|no writer|assign writes/)();
+    }],
+  ]);
+});
+
+const gsReadOnly = { ownership: 'workspace_write', write_intent: 'none', baseline_required: false, allowed_paths: [] };
+// Both slots of one parent taken: a live production writer and a live explorer.
+async function gsFullParent(t) {
+  const n = await gsNested(t);
+  const worker = await n.spawn('worker1', 'worker', n.production);
+  assert.equal(worker.refused, undefined, worker.refused);
+  await worker.begin();
+  const workspace = gsRootMessage(await worker.prompt());
+  const explorer = await n.spawn('explorer1', 'explorer', gsReadOnly);
+  assert.equal(explorer.refused, undefined, explorer.refused);
+  await explorer.begin();
+  await explorer.prompt();
+  let probes = 0;
+  const probe = async () => (await n.spawn(`probe${++probes}`, 'explorer', gsReadOnly)).refused;
+  const full = async () => assert.match(await probe() ?? 'third child admitted', /two active\/reserved/);
+  const free = async () => assert.equal(await probe(), undefined);
+  return { n, worker, workspace, explorer, full, free };
+}
+
+test('graph-state: VP-005 a terminal with a wrong index, session or agent keeps the production slot; the true one frees it once', async t => {
+  const { n, worker, workspace, explorer, full, free } = await gsFullParent(t);
+  const foreign = { index: { index: 1 }, 'native session': { sessionFile: explorer.event.sessionFile },
+    agent: { agent: 'explorer' } };
+  await cgRows([
+    ['control: a third spawn is refused', full],
+    ...Object.entries(foreign).flatMap(([label, change]) => ['completed', 'failed', 'aborted'].map(status =>
+      [`wrong ${label}, ${status}`, async () => {
+        await n.parent.publish({ ...worker.event, ...change, status });
+        assert.equal(n.receipts().length, 0);
+        assert.equal(n.liveMarker(), true);
+        await full();
+      }])),
+    ['the writer keeps its access', gsPasses(input => worker.call('bash', input), { command: `cd "${workspace}" && git status` })],
+    ['the true terminal frees exactly one slot', async () => {
+      await (await worker.finish()).terminal;
+      assert.equal(n.receipts().length, 1);
+      await free();
+      await full();
+    }],
+    ['its replay frees none', async () => {
+      await n.parent.publish({ ...worker.event, status: 'completed' });
+      await full();
+    }],
+  ]);
+});
+
+for (const [kind, breakHandback] of [
+  ['lost with its channel', async (_n, adapters) => gsLoseChannel(adapters.at(-1))],
+  ['refused by the host', async n => fs.writeFileSync(path.join(n.dir, 'core-delegated-writer-live.json'), '{}')],
+]) test(`graph-state: VP-005 a production handback ${kind} keeps the slot`, async t => {
+  const adapters = gsAdapters(t);
+  const { n, worker, full } = await gsFullParent(t);
+  const warn = t.mock.method(console, 'warn', () => {});
+  await full();
+  await breakHandback(n, adapters);
+  await (await worker.finish()).terminal;
+  assert.equal(n.receipts().length, 0);
+  assert.equal(n.liveMarker(), true);
+  if (kind === 'refused by the host')
+    assert.ok(warn.mock.calls.some(call => /core delegated writer retained/.test(call.arguments[0])), 'the host request must fail');
+  await full();
+  await n.parent.publish({ ...worker.event, status: 'completed' });
+  await full();
+});
+
+test('graph-state: VP-005 control: a lost reserve reply is never retried and a foreign parent terminal settles nothing', async t => {
+  const n = await gsNested(t);
+  const direct = await gsImport(gsCoreUrl, String(++gsSeq));
+  const guard = direct.createCoreTaskGuard({});
+  let sent = 0;
+  guard.attach({ cwd: n.g.root }, async () => { sent++; throw Error('lost reply'); });
+  t.after(() => guard.shutdown());
+  const { envelope } = n.item('worker1', 'worker', n.production);
+  const childId = nestedChildId(n.parentId, 'worker1');
+  const reserve = () => direct.reserveCoreWriter(n.g.root, n.parent.ctx.agent, n.parentEvent.sessionFile, envelope,
+    childId, 'gs-lost', 0);
+  await assert.rejects(reserve(), /lost reply/);
+  assert.equal(direct.delegatedWorkspace(n.g.root, childId), undefined);
+  await assert.rejects(reserve(), /duplicate or invalid delegated launch/);
+  assert.equal(sent, 1);
+  for (const foreign of [{ parentToolCallId: 'foreign' }, { index: 1 }, { agent: 'tester' }])
+    await n.main.publish({ ...n.parentEvent, ...foreign, status: 'completed' });
+  assert.equal(fs.existsSync(path.join(n.dir, 'core-parent-live.json')), true);
+  assert.equal(n.receipts().length, 0);
+});
+
+test('graph-state: VP-006 control: a session without its gate still enforces beside a gated runner on one shared bus', async t => {
+  const e = await gsExternal(t, { shared: true });
+  try {
+    const worker = await e.worker('gs-worker');
+    await worker.begin();
+    const gateless = [GS_EDGE, GS_NESTED];
+    const local = agent => e.host.session(gsSessionCtx(e.f.sessions, e.f.root, agent.id ?? 'gs-local-main', agent), gateless);
+    const main = local({ kind: 'main' }), twin = local(worker.ctx.agent);
+    const lone = local({ kind: 'sub', depth: 2, name: 'worker', id: 'gs-impl.lone', parentId: 'gs-impl' });
+    const parent = local({ kind: 'sub', depth: 1, name: 'implementer', id: 'gs-impl' });
+    for (const session of [main, twin, lone, parent]) await session.start();
+    const write = { path: 'src/a.py', content: 'x\n' };
+    await cgRows([
+      ['gateless main reads', gsPasses(input => main.call('read', input), { path: 'src/a.py' })],
+      ['gateless main cannot touch runtime', gsRefuses(() => main.call('write',
+        { path: '.agents/orchestration/runtime/wf-x.json', content: '{}' }), /may not mutate workflow runtime state/)],
+      ['gateless worker shell', gsRefuses(() => twin.call('bash', { command: 'rm -rf src' }), /worker bash restricted/)],
+      ['gateless twin borrows no pin', gsRefuses(() => twin.call('bash', { command: gsQuery }), /worker bash restricted/)],
+      ['gateless unverified nested write', gsRefuses(() => lone.call('write', write), /no verified dispatch envelope/)],
+      ['gateless unvalidated spawn', gsRefuses(() => parent.dispatch('before_subagent_spawn',
+        { agent: 'worker', invocationKind: 'task', spawnKey: 'gs-impl.none' }), /missing validated named task dispatch/)],
+    ]);
+  } finally { await e.close(); }
+});
+
+test('graph-state: VP-006 retired grants stay dead after a rebind, a revival, a replayed late gate and a hostless binding', async t => {
+  const e = await gsExternal(t);
+  try {
+    const worker = await e.worker('gs-worker');
+    await worker.begin();
+    const query = child => () => child.only(GS_GATE)('bash', { command: gsQuery });
+    const write = { path: 'src/a.py', content: 'x\n' };
+    await e.main.shutdown();
+    e.main.dispose();
+    const replacement = await e.attach();
+    const fresh = await e.worker('gs-fresh', replacement);
+    await fresh.begin();
+    const revived = e.host.session(worker.ctx);
+    await revived.start();
+    await revived.dispatch('before_agent_start', { reason: 'revive', prompt: 'continue' });
+    const late = e.host.session(worker.ctx, [GS_EDGE, GS_NESTED]);
+    await late.start();
+    const unsafe = { toolName: 'bash', input: { command: 'rm -rf src' }, toolCallId: 'gs-late' };
+    const standalone = await late.entry(GS_EDGE, 'tool_call', unsafe);
+    await late.add(GS_GATE);
+    const composed = await late.entry(GS_EDGE, 'tool_call', unsafe);
+    await replacement.publish(worker.event);
+    const hostless = gsHost(await gsLoad()).session(worker.ctx);
+    await hostless.start();
+    const gone = /no matching approved child start|declared targets revoked/;
+    await cgRows([
+      ['the sibling enforces before the late gate', () => assert.equal(standalone?.block, true)],
+      ['the replayed start proves the late gate', () => assert.equal(composed, undefined)],
+      ...[['retained child', worker], ['revived child', revived], ['late gate replay', late], ['hostless binding', hostless]]
+        .flatMap(([label, child]) => [
+          [`${label} query`, gsRefuses(query(child), gone)],
+          [`${label} write`, gsRefuses(() => child.call('write', write), gone)],
+        ]),
+      ['replacement pin queries', gsPasses(input => fresh.only(GS_GATE)('bash', input), { command: gsQuery })],
+      ['old callback revokes nothing', async () => {
+        await worker.end();
+        await query(fresh)().then(v => assert.notEqual(v?.block, true, v?.reason));
+        const edit = await fresh.call('write', write);
+        assert.notEqual(edit?.block, true, `${edit?.entry}: ${edit?.reason}`);
+      }],
+    ]);
+  } finally { await e.close(); }
+});
+
+// The replacement child repeats root, ID, role and native session path, so only the attachment differs.
+for (const role of CG_ROLES) test(`graph-state: VP-003 VP-006 a retired ${role} binding neither uses nor revokes its identical replacement's row`, async t => {
+  const e = await gsExternal(t);
+  try {
+    const file = CG_FILES[role] === 'src/b.py' ? 'src/a.py' : CG_FILES[role];
+    const old = await e.worker('gs-same', e.main, role, file);
+    await old.begin();
+    const calls = { 'bash query': ['bash', { command: gsQuery }], 'direct query': [CG, { query: 'x' }],
+      edit: ['edit', { path: file }], write: ['write', { path: file, content: 'x\n' }] };
+    const open = (child, [tool, input]) => async () => {
+      const verdict = await child.call(tool, input);
+      assert.equal(verdict?.block ?? false, false, `${verdict?.entry} blocked: ${verdict?.reason}`);
+    };
+    await cgRows(Object.entries(calls).map(([route, call]) => [`control: live ${route}`, open(old, call)]));
+    await e.main.shutdown();
+    e.main.dispose();
+    const fresh = await e.worker('gs-same', await e.attach(), role, file);
+    await fresh.begin();
+    assert.deepEqual([fresh.event.sessionFile, fresh.ctx.cwd, fresh.ctx.agent],
+      [old.event.sessionFile, old.ctx.cwd, old.ctx.agent]);
+    // A live workflow makes an implementer's or worker's revalidation fail, which revokes the row it reaches.
+    const underConflict = check => async () => {
+      const { ref } = scopeWorkflow(e.f, { id: 'wf-gs' });
+      try { await check(); } finally { fs.rmSync(path.join(e.f.root, ref)); }
+    };
+    await cgRows([
+      ...Object.entries(calls).flatMap(([route, call]) => [
+        // The direct tool is open to an unpinned implementer or worker; every other route needs the row.
+        [`old ${route}`, underConflict(route === 'direct query' && role !== 'planner' ? open(old, call) :
+          gsRefuses(() => old.call(...call), role === 'planner' ? /read-only agent/ :
+            /no matching approved child start|declared targets revoked/))],
+        [`replacement ${route} after it`, open(fresh, call)],
+      ]),
+      ['old read', underConflict(open(old, ['read', { path: file }]))],
+    ]);
+  } finally { await e.close(); }
+});
+
+// Host adapters the gate starts from now on. A queued `fault` script stands in for one adapter.
+function gsAdapters(t, faults = []) {
+  const spawn = cp.spawn, started = [];
+  t.mock.method(cp, 'spawn', (command, args, options) => {
+    if (!args?.includes('--host-server')) return spawn(command, args, options);
+    const fault = faults.shift();
+    const child = fault ? spawn(process.execPath, ['-e', fault], options) : spawn(command, args, options);
+    started.push(child);
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  return started;
+}
+// Kills the adapter without any session shutdown. The gate's own exit listener runs first.
+async function gsLoseChannel(child) {
+  child.ref();
+  const exited = new Promise(resolve => child.once('exit', resolve));
+  child.kill();
+  await exited;
+}
+
+test('graph-state: VP-006 a lost host channel revokes a live external worker for good', async t => {
+  const adapters = gsAdapters(t);
+  const e = await gsExternal(t);
+  try {
+    const worker = await e.worker('gs-worker');
+    await worker.begin();
+    const write = { path: 'src/a.py', content: 'x\n' };
+    const refused = label => [['query', { command: gsQuery }], ['shell', { command: 'git status' }]]
+      .map(([kind, input]) => [`${label} ${kind}`, gsRefuses(() => worker.call('bash', input), /no matching approved child start/)])
+      .concat([[`${label} write`, gsRefuses(() => worker.call('write', write),
+        /no matching approved child start|declared targets revoked/)]]);
+    await cgRows([
+      ['control: live query', gsPasses(input => worker.call('bash', input), { command: gsQuery })],
+      ['control: live write', async () => assert.notEqual((await worker.call('write', write))?.block, true)],
+    ]);
+    await gsLoseChannel(adapters.at(-1));
+    await cgRows(refused('after channel loss'));
+    const fresh = await e.worker('gs-fresh', await e.attach());
+    await fresh.begin();
+    await cgRows([
+      ['control: replacement pin queries', gsPasses(input => fresh.call('bash', input), { command: gsQuery })],
+      ...refused('after a later attachment'),
+    ]);
+  } finally { await e.close(); }
+});
+
+test('graph-state: VP-006 a lost host channel revokes a live nested writer for good', async t => {
+  const adapters = gsAdapters(t);
+  const n = await gsNested(t), { g } = n;
+  const worker = await n.spawn('worker1', 'worker', n.production);
+  assert.equal(worker.refused, undefined, worker.refused);
+  await worker.begin();
+  const workspace = gsRootMessage(await worker.prompt());
+  fs.mkdirSync(path.join(workspace, 'src/refund'), { recursive: true });
+  const shell = { command: `cd "${workspace}" && git status` };
+  const write = { path: path.join(workspace, GS_SCOPED), content: 'x\n' };
+  const refused = label => [['bash', shell], ['write', write]].map(([tool, input]) =>
+    [`${label} ${tool}`, gsRefuses(() => worker.call(tool, input), /no matching delegated writer/)]);
+  await cgRows([['control: live bash', gsPasses(input => worker.call('bash', input), shell)]]);
+  await gsLoseChannel(adapters.at(-1));
+  await cgRows(refused('after channel loss'));
+  const replacement = await loadG1Gate(g.root, g.ctx, null, null, () => n.host.session(g.ctx));
+  try { await cgRows(refused('after a later attachment')); }
+  finally { await replacement.shutdown(); }
+  assert.equal(fs.existsSync(write.path), false);
+  assert.equal(n.receipts().length, 0);
+});
+
+test('graph-state: VP-006 a failed or late handshake grants no attachment', async t => {
+  const faults = [], adapters = gsAdapters(t, faults);
+  const e = await gsExternal(t);
+  try {
+    await e.main.shutdown();
+    e.main.dispose();
+    const ready = pid => `console.log(JSON.stringify({ready:true,host:{pid:${pid},start_utc_ticks:'1'}}))`;
+    // Wrong host identity; then a valid reply that arrives only once shutdown has closed stdin.
+    for (const [late, fault] of [
+      [false, `process.stdin.once('data',()=>${ready(1)});process.stdin.on('end',()=>process.exit())`],
+      [true, `process.stdin.resume();process.stdin.on('end',()=>{${ready(process.pid)};setTimeout(()=>{},500)})`],
+    ]) {
+      const count = adapters.length;
+      faults.push(fault);
+      const main = e.host.session(e.ctx);
+      const failed = assert.rejects(main.start(), /Host identity unavailable/);
+      if (late) await main.shutdown();
+      await failed;
+      assert.equal(adapters.length, count + 1);
+      // A granted attachment would refuse this second one for the same checkout.
+      const replacement = await e.attach();
+      const fresh = await e.worker(`gs-fresh-${late}`, replacement);
+      await fresh.begin();
+      await gsPasses(input => fresh.call('bash', input), { command: gsQuery })();
+      await replacement.shutdown();
+      replacement.dispose();
+      if (!late) await main.shutdown();
+      main.dispose();
+    }
+  } finally { await e.close(); }
+});
+
+test('graph-state: VP-006 with all three entries in one session each policy acts once', async t => {
+  const n = await gsNested(t);
+  const worker = await n.spawn('worker1', 'worker', n.production);
+  assert.equal(worker.refused, undefined, worker.refused);
+  await worker.begin();
+  const roots = messages => messages.filter(message => message.customType === 'omp-delegated-root').length;
+  assert.equal(roots(await worker.prompt()), 1);
+  const unsafe = { toolName: 'bash', input: { command: 'rm -rf src' }, toolCallId: 'gs-once' };
+  assert.equal((await worker.entry(GS_GATE, 'tool_call', unsafe))?.block, true);
+  for (const name of [GS_EDGE, GS_NESTED]) {
+    assert.equal(await worker.entry(name, 'tool_call', unsafe), undefined, `${name} refused again`);
+    assert.deepEqual(await worker.entry(name, 'before_agent_start', { prompt: 'x' }), [], `${name} disclosed again`);
+  }
+  await (await worker.finish()).terminal;
+  assert.equal(n.reservations().length, 1);
+  assert.equal(n.receipts().length, 1);
+});
+
+const gsHostTools = ['create_workflow', 'put_evidence', 'inspect', 'submit', 'operation', 'tester_stage',
+  'native_event', 'delegated_writer', 'knowledge_dispatch_arm'];
+// Surface probe only: closures cannot be inspected, so this does not prove non-reachability.
+function gsExposed(value, seen = new Set(), at = 'value') {
+  if (value instanceof Map || value instanceof WeakMap) return [`${at} is a map`];
+  if (typeof value === 'string') return /^[0-9a-f]{64}$/.test(value) ? [`${at} is a 64-hex secret`] : [];
+  if (!value || typeof value !== 'object' || seen.has(value)) return [];
+  seen.add(value);
+  const entries = value instanceof Set ? [...value].map((item, i) => [i, item]) :
+    Reflect.ownKeys(value).map(name => [name, value[name]]);
+  return entries.flatMap(([name, item]) => typeof item === 'function' ? [`${at}.${String(name)} is callable`] :
+    gsExposed(item, seen, `${at}.${String(name)}`));
+}
+test('graph-state: VP-007 control: no shared global, export, bus payload or child tool exposes host authority', async t => {
+  const globals = new Set(Reflect.ownKeys(globalThis));
+  const e = await gsExternal(t);
+  const emitted = [e.host.emitted];
+  try {
+    const worker = await e.worker('gs-worker');
+    await worker.begin();
+    await cgRows(gsHostTools.map(tool => [`external child ${tool}`,
+      gsRefuses(() => worker.call(tool, {}), /request the main host operation/)]));
+  } finally { await e.close(); }
+  const n = await gsNested(t);
+  emitted.push(n.host.emitted);
+  const state = fs.readFileSync(path.join(n.g.root, n.g.stateRef));
+  await cgRows([
+    ...gsHostTools.map(tool => [`managed child ${tool}`,
+      gsRefuses(() => n.parent.call(tool, { workflow_id: n.g.workflow }), /request the main host operation/)]),
+    ['host state unchanged', () => assert.deepEqual(fs.readFileSync(path.join(n.g.root, n.g.stateRef)), state)],
+    ['child tool list', () => assert.deepEqual([...n.parent.tools.keys()].filter(name => !gsHostTools.includes(name)), [])],
+    ['no new global', () => assert.deepEqual(Reflect.ownKeys(globalThis).filter(name => !globals.has(name)), [])],
+    ['entry exports', () => assert.deepEqual(GS_ENTRIES.flatMap(name => Object.entries(n.loaded[name].exports)
+      .flatMap(([key, value]) => typeof value === 'function' ? [] : gsExposed(value, new Set(), `${name}.${key}`))), [])],
+    ['bus payloads', () => assert.deepEqual(emitted.flat().flatMap(({ topic, payload }) =>
+      typeof payload === 'function' ? [`${topic} is callable`] : gsExposed(payload, new Set(), topic)), [])],
+  ]);
+});
+
+test('graph-state: VP-008 control: read-only nested worker and explorer inspect and finish without a writer', async t => {
+  const n = await gsNested(t);
+  for (const [name, role, mutation] of [
+    ['reader1', 'worker', { ownership: 'read_only', write_intent: 'none', baseline_required: false, allowed_paths: [] }],
+    ['reader2', 'explorer', { ownership: 'workspace_write', write_intent: 'none', baseline_required: false, allowed_paths: [] }],
+  ]) {
+    const child = await n.spawn(name, role, mutation);
+    assert.equal(child.refused, undefined, child.refused);
+    await child.begin();
+    await child.prompt();
+    await cgRows([
+      [`${role} git status`, gsPasses(input => child.call('bash', input), { command: 'git status' })],
+      [`${role} direct explore`, gsPasses(input => child.call(CG, input), { query: 'x' })],
+      [`${role} write`, gsRefuses(() => child.call('write', { path: GS_SCOPED, content: 'x\n' }),
+        role === 'worker' ? /no matching delegated writer/ : /wrong support path kind/)],
+      [`${role} unsafe shell`, gsRefuses(() => child.call('bash', { command: 'rm -rf src' }),
+        role === 'worker' ? /worker bash restricted/ : /limited to safe inspection/)],
+    ]);
+    await (await child.finish()).terminal;
+    assert.equal(n.reservations().length, 0);
+    assert.equal(n.liveMarker(), false);
+  }
+});
