@@ -2879,10 +2879,11 @@ for (const [name, refs, writable, late, refused, seed = []] of [
     for (const ref of writable) for (const tool of ['write', 'edit'])
       p2v016Open(p2v016Write(guard, impl, ref, tool), `${tool} ${ref}`);
     f.write(late, 'export {};\n');
-    for (const ref of [late, ...refused])
-      expectScopeBlock(p2v016Write(guard, impl, ref), null, `undeclared or late ${ref}`);
+    for (const ref of [late, ...refused]) for (const tool of ['write', 'edit'])
+      expectScopeBlock(p2v016Write(guard, impl, ref, tool), null, `${tool} undeclared or late ${ref}`);
     const wrongRole = scopeChildCtx(f, 'tester', 'p2v016-bracket', impl.sessionFile);
-    expectScopeBlock(p2v016Write(guard, { ctx: wrongRole }, writable[0]), null, 'bound bracket file under another role');
+    for (const tool of ['write', 'edit'])
+      expectScopeBlock(p2v016Write(guard, { ctx: wrongRole }, writable[0], tool), null, `${tool} bound file under another role`);
   });
 }
 
