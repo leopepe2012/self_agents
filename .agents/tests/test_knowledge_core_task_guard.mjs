@@ -2646,6 +2646,16 @@ const p2v016Files = () => ({
   ...scopeDefaultFiles(),
   '.agents/tests/test_a.py': 'import unittest\n',
   '.agents/plans/demo/spec.md': '# demo spec\n',
+  // Next.js routes: brackets are ordinary characters; `i` and `d` are what a character class would hit.
+  'src/app/[id]/page.tsx': 'export {};\n',
+  'src/app/[id]/page-view.tsx': 'export {};\n',
+  'src/app/[...slug]/page.tsx': 'export {};\n',
+  'src/app/[[...slug]]/page.tsx': 'export {};\n',
+  'src/app/i/page.tsx': 'export {};\n',
+  'src/pages/[id].tsx': 'export {};\n',
+  'src/pages/[id].view.tsx': 'export {};\n',
+  'src/pages/i.tsx': 'export {};\n',
+  'src/pages/d.view.tsx': 'export {};\n',
 });
 function p2v016Root(t, { workflow = false } = {}) {
   const f = scopeRoot(t, { files: p2v016Files() });
@@ -2811,6 +2821,33 @@ test('p2-v016: a TARGETS glob binds the files that exist at dispatch, not later 
   expectScopeBlock(p2v016Write(guard, impl, 'src/b.py'), null, 'non-matching file');
 });
 
+for (const [name, refs, writable, late, refused] of [
+  ['exact bracket routes, one not yet created, bind only the named files',
+    ['src/app/[id]/page.tsx', 'src/app/[...slug]/page.tsx', 'src/app/[[...slug]]/page.tsx', 'src/app/[id]/layout.tsx'],
+    ['src/app/[id]/page.tsx', 'src/app/[...slug]/page.tsx', 'src/app/[[...slug]]/page.tsx', 'src/app/[id]/layout.tsx'],
+    'src/app/[id]/loading.tsx', ['src/app/i/page.tsx', 'src/app/d/page.tsx', 'src/app/[id]/page-view.tsx']],
+  ['a glob in a literal bracket directory binds only the dispatch-time matches', ['src/app/[id]/page*.tsx'],
+    ['src/app/[id]/page.tsx', 'src/app/[id]/page-view.tsx'],
+    'src/app/[id]/page-late.tsx', ['src/app/i/page.tsx', 'src/app/[...slug]/page.tsx']],
+  ['brackets beside the one * in the final component are literal', ['src/pages/[id]*.tsx'],
+    ['src/pages/[id].tsx', 'src/pages/[id].view.tsx'],
+    'src/pages/[id].late.tsx', ['src/pages/i.tsx', 'src/pages/d.view.tsx', 'src/app/i/page.tsx']],
+]) {
+  test(`p2-v016: ${name}`, async t => {
+    const f = p2v016Root(t);
+    const guard = f.guard();
+    const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line(...refs))]);
+    p2v016Admitted(d, name);
+    const impl = await p2v016Start(f, guard, d, 0, 'p2v016-bracket');
+    for (const ref of writable) p2v016Open(p2v016Write(guard, impl, ref), ref);
+    f.write(late, 'export {};\n');
+    for (const ref of [late, ...refused])
+      expectScopeBlock(p2v016Write(guard, impl, ref), null, `undeclared or late ${ref}`);
+    const wrongRole = scopeChildCtx(f, 'tester', 'p2v016-bracket', impl.sessionFile);
+    expectScopeBlock(p2v016Write(guard, { ctx: wrongRole }, writable[0]), null, 'bound bracket file under another role');
+  });
+}
+
 test('p2-v016: the binding is main\'s declaration from tool_call; later task text and a child redeclaration change nothing', async t => {
   const f = p2v016Root(t);
   const guard = f.guard();
@@ -2897,6 +2934,18 @@ const p2v016Errors = [
   ['an implementer targeting a test file', () => p2v016Task('implementer', p2v016Line('.agents/tests/test_a.py')),
     /role|test|production|path kind|wrong/i],
   ['a planner targeting production src/a.py', () => p2v016Task('planner', p2v016Line('src/a.py')), /role|plan|path kind|wrong/i],
+  // Until brackets are literal, the guard refuses any bracket ref as an unsupported glob.
+  ['a tester targeting a production bracket route', () => p2v016Task('tester', p2v016Line('src/app/[id]/page.tsx')),
+    /role|path kind|unsupported glob/i],
+  // Each pair is the same malformed ref without and with brackets, so a bracket refusal cannot stand in for the rule.
+  ...[
+    ['a star in a directory part', 'src/*/i/page.tsx', 'src/*/[id]/page.tsx', /glob|pattern|unsupported/i],
+    ['two stars', 'src/app/i/p*g*.tsx', 'src/app/[id]/p*g*.tsx', /glob|pattern|unsupported/i],
+    ['a question mark', 'src/app/i/pag?.tsx', 'src/app/[id]/pag?.tsx', /glob|pattern|unsupported|ambiguous/i],
+    ['traversal', 'src/app/i/../i/page.tsx', 'src/app/[id]/../i/page.tsx', /traversal|\.\./i],
+    ['a glob without a match', 'src/app/i/none*.tsx', 'src/app/[id]/none*.tsx', /match|glob/i],
+  ].flatMap(([name, plain, bracket, reason]) => [plain, bracket].map(ref =>
+    [`${name}: ${ref}`, () => p2v016Task('implementer', p2v016Line(ref)), reason])),
 ];
 for (const [name, build, reason] of p2v016Errors) {
   test(`p2-v016: the whole batch is refused for ${name}`, async t => {

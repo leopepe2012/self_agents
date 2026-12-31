@@ -309,17 +309,30 @@ class SnapshotIntegrationTests(unittest.TestCase):
         module = self.require_snapshot_module()
         root, target_ref, base_oid = self.repository()
         self.write(root, ".omp/config.yml", b"base config\n")
-        self.git(root, "add", ".omp/config.yml")
+        # A bracket route is a literal name; the `i` sibling is what a pathspec character class would also hit.
+        route, sibling = "src/app/[id]/page.tsx", "src/app/i/page.tsx"
+        self.write(root, route, b"route base\n")
+        self.write(root, sibling, b"sibling base\n")
+        self.git(root, "add", ".omp/config.yml", "src/app")
         self.git(root, "commit", "-qm", "config")
         base_oid = self.git(root, "rev-parse", "HEAD")
         self.write(root, ".omp/config.yml", b"dirty local config\n")
         unchanged = self.staged_outside(root)
         workspace = module.provision(root, "attempt-unrelated-dirt", target_ref, base_oid,
-                                     allowed_paths=["src/x.py"])["workspace"]
+                                     allowed_paths=["src/x.py", route])["workspace"]
         workspace_path = Path(workspace["path"])
+        self.assertEqual((workspace_path / route).read_bytes(), b"route base\n")
+        self.write(workspace_path, route, b"route v1\n")
         snapshot = self.frozen(module, root, workspace, workspace_path)
-        integrated = module.integrate(root, snapshot, self.scope(), "implementer", base_oid)
+        approved = self.scope(allowed=("src/x.py", route),
+                              kinds={"src/x.py": "production", route: "production"})
+        integrated = module.integrate(root, snapshot, approved, "implementer", base_oid)
         self.assertEqual(integrated["disposition"], "integrated")
+        self.assertEqual(integrated["oid"], snapshot["oid"])
+        self.assertEqual(self.git(root, "diff", "--name-only", base_oid, integrated["oid"]).splitlines(),
+                         [route, "src/x.py"])
+        self.assertEqual((root / route).read_bytes(), b"route v1\n")
+        self.assertEqual((root / sibling).read_bytes(), b"sibling base\n")
         self.assertEqual((root / "src/x.py").read_bytes(), b"v1\n")
         self.assertEqual((root / ".omp/config.yml").read_bytes(), b"dirty local config\n")
         unchanged(integrated["oid"])
