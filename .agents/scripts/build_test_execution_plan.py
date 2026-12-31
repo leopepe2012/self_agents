@@ -23,8 +23,8 @@ triggers, budget, tier, and every unresolved case, and the tester still
 resolves executable identifiers. Every selected case is marked ``execute``.
 
 The output has no clock input: identical inputs give byte-identical output.
-Globs use ``fnmatch.fnmatchcase`` on the POSIX path, so ``*`` also matches
-``/``.
+Globs use ``fnmatch.fnmatchcase`` on the POSIX path, so ``*`` and ``?`` also
+match ``/``. ``[`` and ``]`` are literal characters, never a character class.
 
 Exit codes: 0 draft produced (including drafts with unresolved cases or gaps);
 1 invalid content (projection without ``source`` or ``cases``, duplicate case
@@ -184,7 +184,7 @@ def bind_profile(
     path = check_path(case, mapping)
     matches = [
         profile for profile in profiles
-        if path and any(fnmatchcase(path, glob) for glob in profile["test_globs"])
+        if path and any(fnmatchcase(path, glob.replace("[", "[[]")) for glob in profile["test_globs"])
     ]
     if len(matches) == 1:
         return matches[0], None
@@ -205,7 +205,8 @@ def classify(
         if not isinstance(globs,list) or not globs or any(not isinstance(g,str) or not g.strip() for g in globs):
             return "unresolved", "impact_paths_missing"
         for glob in globs:
-            hit = next((path for path in changed_paths if fnmatchcase(path, glob)), None)
+            literal = glob.replace("[", "[[]")
+            hit = next((path for path in changed_paths if fnmatchcase(path, literal)), None)
             if hit is not None:
                 return "impacted_regression", f"impact_paths glob {glob} matches changed path {hit}"
         # Excluding needs positive evidence that the compared path set is the whole delta.

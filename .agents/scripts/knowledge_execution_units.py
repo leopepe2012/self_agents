@@ -86,7 +86,7 @@ def projection(raw, planned_paths):
                 change_owners[key]=uid
             paths = sorted(flow_values(row["paths"]))
             for path in paths:
-                if (not relative_posix(path) or re.search(r"[?*\[\]]", path)
+                if (not relative_posix(path) or re.search(r"[?*]", path)
                         or path not in approved):
                     raise ValueError("Unit path is not an exact checked delivery path: " + path)
                 key = path.casefold()
@@ -125,7 +125,7 @@ def projection(raw, planned_paths):
                 if len({p.casefold() for p in reused}) != len(reused):
                     raise ValueError("Duplicate reuse-only path in unit " + uid)
                 for path in reused:
-                    if not relative_posix(path) or re.search(r"[?*\[\]]", path):
+                    if not relative_posix(path) or re.search(r"[?*]", path):
                         raise ValueError("Reuse-only path must be an exact relative file path: " + path)
                     key = path.casefold()
                     if key in read_only and read_only[key] != path:
@@ -1169,7 +1169,7 @@ PRE_UNIT_OPTIONAL = frozenset({"inputs"})
 PRE_OBSERVATION_CONTRACT = "knowledge-pre-unit-observation/v1"
 # Control and Git metadata never belong to a unit's observable inputs.
 PRE_EXCLUDED = frozenset({".git", ".agents/orchestration/runtime"})
-_GLOB = re.compile(r"[*?\[]")
+_GLOB = re.compile(r"[*?]")
 
 
 def _pre_path(value):
@@ -1300,8 +1300,9 @@ def pre_inputs_sha256(root, scope, inputs, *, overrides=None):
             if base not in listings:
                 listings[base] = _pre_workspace(root, base)
             prefix = pattern.rstrip("/") + "/"
+            literal = pattern.replace("[", "[[]")  # brackets are file names here, not fnmatch classes
             matched = [rel for rel in listings[base]
-                       if fnmatch.fnmatchcase(rel, pattern) or rel.startswith(prefix)]
+                       if fnmatch.fnmatchcase(rel, literal) or rel.startswith(prefix)]
         else:
             matched = [pattern]
         patterns[pattern] = {rel: _pre_entry(root, rel, overrides) for rel in matched} or {"": "no_match"}

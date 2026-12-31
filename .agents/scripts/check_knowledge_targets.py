@@ -1377,7 +1377,7 @@ def strict_scope_paths(root: Path, values: list[str]) -> set[str]:
     if len(paths) != len(values) or len({p.casefold() for p in paths}) != len(paths):
         scope_error("Duplicate or case-alias approved paths")
     for path in paths:
-        if (re.search(r"[?*\[\]]", path) or path.casefold().split("/")[0] == ".git"
+        if (re.search(r"[?*]", path) or path.casefold().split("/")[0] == ".git"
                 or path.casefold().startswith(RUNTIME_PREFIX)):
             scope_error("Expected exact non-runtime delivery path", path)
         # Existing files and ancestors must not redirect the approved identity.

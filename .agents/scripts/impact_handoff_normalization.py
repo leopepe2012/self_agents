@@ -23,7 +23,7 @@ def path_identity(root, value, field="impact_handoff.changed_files", index=0):
                 raise ImpactError(f"{field}[{index}]: control character U+{ord(char):04X}")
     if (not isinstance(value,str) or not value or not relative_posix(value)
             or PurePosixPath(value).is_absolute()
-            or any(c in value for c in ("*", "?", "[", "]"))
+            or any(c in value for c in ("*", "?"))
             or value.split("/")[0].casefold()==".git"):
         raise ImpactError(f"Unsafe or malformed impact path: {value!r}")
     try:

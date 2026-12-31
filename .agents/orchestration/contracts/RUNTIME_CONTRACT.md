@@ -407,7 +407,7 @@ TARGETS: src/refund.py, src/handlers/refund*.py
 - Every line starting with `TARGETS` counts, so a repeated or malformed line refuses. A `taskFile` hides the line and refuses. No marker, role name or tool list is a declaration.
 - Entries are checkout-relative with forward slashes only. Absolute or drive paths, backslashes, `.` or `..`, runtime paths, case aliases and a file already declared by an earlier item of the batch refuse.
 - `tester` names test files, `implementer` and `worker` production files, and `planner` files under `.agents/plans/`.
-- One `*` is allowed, in the final path component only. It expands once at dispatch over existing files and must match at least one. A later file needs its exact path.
+- One `*` is allowed, in the final path component only. It expands once at dispatch over existing files and must match at least one. A later file needs its exact path. `?` refuses. `[` and `]` are literal, so `src/app/[id]/page.tsx` names exactly that file.
 
 The first spawn of a batch validates every item before any child starts. One bad item refuses the whole batch with its index, cause and a correction hint. Later spawns of that batch also fail. Correct the task text and dispatch a new batch.
 
@@ -542,7 +542,7 @@ These rules apply when the approved verification plan declares PRE units, even j
 
 **Declaration**
 
-- The plan pins an ordered list. Each unit has `unit_id` (it also identifies the work), vector or check IDs, a selector, `inputs` (optional: files, directories and globs it reads, shared helpers included), `test_write_scope` (exact paths, may be empty) and `required` or `optional`. Approval publication refuses a vector that is in more than one unit.
+- The plan pins an ordered list. Each unit has `unit_id` (it also identifies the work), vector or check IDs, a selector, `inputs` (optional: files, directories and globs it reads, shared helpers included; only `*` and `?` are wildcards, `[` and `]` are literal), `test_write_scope` (exact paths, may be empty) and `required` or `optional`. Approval publication refuses a vector that is in more than one unit.
 - The planner reuses existing tests by selector and adds tests only for new behavior or named edge cases. Keep a unit to about 8 vectors or 3 files.
 
 **Dispatch**

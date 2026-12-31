@@ -69,7 +69,7 @@ PHASE_ROLES = {"PREPARE_CODEBASE":"implementer", "IMPLEMENTATION":"implementer",
 def exact_paths(row):
     paths = row.get("paths")
     if (not isinstance(paths,list) or any(not isinstance(p,str) or not relative_posix(p)
-            or re.search(r"[?*\[\]]",p) or p.casefold().split("/")[0]==".git"
+            or re.search(r"[?*]",p) or p.casefold().split("/")[0]==".git"
             or p.casefold().startswith(".agents/orchestration/runtime/") for p in paths)
             or len({p.casefold() for p in paths})!=len(paths)):
         reject(row["id"]+": expected distinct exact writable paths")

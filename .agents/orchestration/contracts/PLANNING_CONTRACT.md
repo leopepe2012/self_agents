@@ -109,7 +109,7 @@ no_knowledge_rationale:
 - Resolve capability identity in normal analysis and reuse existing IDs; never invent one because a file is unmapped.
 - Capture durable new business/system or technical/operational behavior, never by legacy deferral or no-capability. For legacy-only work capture verified evidence at hand or explicitly defer; never explore solely for legacy docs or backfill. Never defer a contradiction the change introduces. Planner classifies, orchestrator/reviewer challenge; the checker verifies consistency, not truth.
 
-Use one fenced YAML block starting with `knowledge_bootstrap`, flat fields and inline flow lists (quote scalars when needed), placed as in v1 for quick update:
+Use one fenced YAML block starting with `knowledge_bootstrap`, flat fields and inline flow lists (quote scalars when needed; in every planning flow list double-quote a path that contains `[` or `]`, e.g. `paths: ["src/app/[id]/page.tsx"]`), placed as in v1 for quick update:
 
 ```yaml
 knowledge_bootstrap: true

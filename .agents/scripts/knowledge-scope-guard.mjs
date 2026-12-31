@@ -74,7 +74,7 @@ function writerWindow(root,writers,ctx) {
 }
 
 function exactPath(root,ref,checked) {
-  requireScope(typeof ref==='string' && ref.trim()===ref && !/[?*\[\]]/.test(ref) &&
+  requireScope(typeof ref==='string' && ref.trim()===ref && !/[?*]/.test(ref) &&
     !/(^|\/)\.agents\/orchestration\/runtime(?:\/|$)/i.test(ref),'protected or ambiguous target');
   const file=checked(root,ref);
   let dir=root;
@@ -100,7 +100,7 @@ function declaration(text) {
 // One `*` in the final component, expanded once over the files that exist now.
 function declaredGlob(root,ref,checked) {
   const slash=ref.lastIndexOf('/'), dir=ref.slice(0,Math.max(slash,0)), name=ref.slice(slash+1);
-  requireScope(!/[*?\[\]]/.test(dir) && !/[?\[\]]/.test(name) && name.split('*').length===2,
+  requireScope(!/[*?]/.test(dir) && !name.includes('?') && name.split('*').length===2,
     `unsupported glob pattern ${ref}; use one * in the final path component`);
   const [prefix,suffix]=name.split('*');
   const parent=dir?path.dirname(checked(root,dir+'/.glob')):root;
@@ -118,7 +118,7 @@ function declaredFiles(root,role,ref,checked,isRuntime) {
   requireScope(!ref.includes('\\'),`${ref} uses a backslash; use forward slashes only`);
   requireScope(!ref.split('/').some(part=>part==='..' || part==='.'),`${ref} uses traversal that escapes the checkout`);
   requireScope(!runtimeRef.test(ref),`${ref} is a runtime path`);
-  const files=ref.includes('*') || /[?\[\]]/.test(ref) ? declaredGlob(root,ref,checked) : [ref];
+  const files=/[*?]/.test(ref) ? declaredGlob(root,ref,checked) : [ref];
   const kind=declaredKinds[role];
   for(const file of files) {
     requireScope(pathKind(file)===kind,`${role} may target only ${kind} files, but ${file} is a ${pathKind(file)} path (wrong path kind for the role)`);

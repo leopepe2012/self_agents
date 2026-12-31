@@ -494,7 +494,7 @@ def pre_micro_reasons(root: Path, state: dict[str, Any], plan: dict[str, Any], e
     if not isinstance(scope, list) or not 1 <= len(scope) <= 2:
         reasons.append("approved_scope_size")
     if isinstance(scope, list) and any(
-        not is_workspace_path(entry) or any(char in entry for char in "*?[") or (root / entry).is_dir()
+        not is_workspace_path(entry) or any(char in entry for char in "*?") or (root / entry).is_dir()
         for entry in scope
     ):
         reasons.append("approved_scope_not_file")
