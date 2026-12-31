@@ -1052,6 +1052,27 @@ class MicroTierReasonsTests(unittest.TestCase):
                 actual = reasons(current_state, current_plan, current_projection)
                 self.assertCountEqual(actual, ["knowledge_scope_unverified", reason])
 
+        # Brackets are file-name characters; directories and * or ? entries are still not files.
+        routes = ("src/app/[id]/page.tsx", "src/app/[...slug]/page.tsx", "src/app/[[...slug]]/page.tsx")
+        for route in routes:
+            (root / route).parent.mkdir(parents=True)
+            (root / route).write_text("route\n", encoding="utf-8")
+
+        def entry_reasons(entry):
+            current_state = copy.deepcopy(state)
+            current_state["approval"]["approved_scope"] = [entry]
+            return reasons(current_state, plan, projection)
+
+        control = entry_reasons("src/a.py")
+        self.assertEqual(control, ["knowledge_scope_unverified"])
+        for entry in routes:
+            with self.subTest(file=entry):
+                self.assertEqual(entry_reasons(entry), control)
+        for entry in ("src/app", "src/app/[id]", "src/app/[...slug]", "src/app/[[...slug]]",
+                      "src/*.py", "src/a?.py", "src/app/[id]/*.tsx", "src/app/[id]/page?.tsx"):
+            with self.subTest(not_a_file=entry):
+                self.assertCountEqual(entry_reasons(entry), [*control, "approved_scope_not_file"])
+
 
 @unittest.skipUnless(default_live_enabled(), "Active v6 ownership gate")
 class ActiveV6OwnershipTests(StageFixture):
@@ -1976,6 +1997,19 @@ class PreInputsResolverTests(unittest.TestCase):
         for name, moves in (("tests/test_a.py", False), ("tests/test_[ab].py", True)):
             with self.subTest(name):
                 self.assert_digest(None, self.root / name, moves, scope=["tests/test_[ab].py"])
+
+    def test_s4_a2e_brackets_in_inputs_are_literal(self):
+        routes = ("src/app/[id]/page.tsx", "src/app/[...slug]/page.tsx", "src/app/[[...slug]]/page.tsx")
+        sibling, nested, nested_sibling = "src/app/i/page.tsx", "src/app/x/[id].tsx", "src/app/x/i.tsx"
+        for name in (*routes, sibling, nested, nested_sibling):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text("v1\n", encoding="utf-8")
+        for pattern, matched, other in (*((route, route, sibling) for route in routes),
+                                        ("src/app/[id]/page*.tsx", routes[0], sibling),
+                                        ("src/app/*/[id].tsx", nested, nested_sibling)):
+            for name, moves in ((matched, True), (other, False)):
+                with self.subTest(pattern=pattern, edited=name):
+                    self.assert_digest([pattern], self.root / name, moves)
 
 
 # CR-002 tester-stage reconciliation gate vectors.

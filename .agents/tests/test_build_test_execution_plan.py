@@ -5,6 +5,7 @@ live in fixtures/testing_efficiency/ and the projection's source sha256 is compu
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -20,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / ".agents/scripts/build_test_execution_plan.py"
 FIXTURES = Path(__file__).resolve().parent / "fixtures/testing_efficiency"
 ALL_CASES = ["FX-A1", "FX-A2", "FX-I1", "FX-I2", "FX-T1"]
+BRACKET_ROUTES = ["src/app/[id]/page.tsx", "src/app/[...slug]/page.tsx", "src/app/[[...slug]]/page.tsx"]
+ROUTE_SIBLING = "src/app/i/page.tsx"
 TOP_LEVEL_KEYS = {"draft", "source_change_ref", "verification_plan_ref", "testing_source_state",
                   "selected_cases", "decisions", "excluded_cases", "unresolved_cases",
                   "runner_profile_gaps", "snapshot", "builder"}
@@ -81,6 +84,32 @@ class BuilderTests(unittest.TestCase):
     def parsed(self, result, code=0):
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return json.loads(result.stdout)
+
+    @contextlib.contextmanager
+    def only_delta(self, path):
+        """Make ``path`` the whole real Git delta against the fixture baseline."""
+        (self.root / "src/pay/callback.py").write_text("before\n", encoding="utf-8")
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("route\n", encoding="utf-8")
+        try:
+            yield
+        finally:
+            target.unlink()
+
+    def route_draft(self, changed, pattern, *, policy="impact_based", check=None, **handoff):
+        """One case and one profile that both use ``pattern``; ``changed`` is delta, handoff and CLI path."""
+        self.write_projection({"cases": [{"id": "FX-R", "selection_policy": policy, "impact_paths": [pattern],
+                                          "existing_check": f"{check or changed}::item"}],
+                               "verification_mapping": []})
+        (self.root / "route-handoff.json").write_text(json.dumps(
+            {"changed_files": [changed], "structural_completeness": "complete", **handoff}), encoding="utf-8")
+        (self.root / "route-profiles.json").write_text(json.dumps({"version": 1, "profiles": [
+            {"id": "route", "runner": "route-runner", "evidence": "scoped", "test_globs": [pattern]},
+            {"id": "other", "runner": "other-runner", "evidence": "scoped", "test_globs": ["tests/**"]}]}),
+            encoding="utf-8")
+        return self.run_builder("--changed-file", changed, "--impact-handoff", "route-handoff.json",
+                                "--profiles", "route-profiles.json")
 
     def assert_each_case_once(self, draft):
         listed = (draft["selected_cases"]["direct"] + draft["selected_cases"]["impacted_regression"]
@@ -234,6 +263,39 @@ class BuilderTests(unittest.TestCase):
         (self.root / "handoff.json").write_text(json.dumps(handoff))
         self.assertEqual(self.parsed(self.vp009())["builder"]["inputs"]["changed_paths"], [path])
 
+        # Brackets never relax the exact-path refusals; the same spellings without brackets are the control.
+        for directory in ("src/[id]", "src/id"):
+            for value in (f"{directory}/../x.ts", f"{directory}/*.ts", f"{directory}/x?.ts"):
+                handoff["changed_files"] = [value]
+                (self.root / "handoff.json").write_text(json.dumps(handoff))
+                for origin, args in (("handoff", ("--impact-handoff", "handoff.json")),
+                                     ("cli", ("--changed-file", value))):
+                    with self.subTest(refused=value, origin=origin):
+                        result = self.run_builder(*args)
+                        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                        self.assertIn("unsafe", result.stdout.lower())
+
+        # Identity of a not yet created route, outside the delta: a gap, not a refusal.
+        handoff["changed_files"] = [path]
+        for route in BRACKET_ROUTES:
+            with self.subTest(absent=route):
+                (self.root / "handoff.json").write_text(
+                    json.dumps({**handoff, "verified_consumer_paths": [route]}))
+                impact = self.parsed(self.vp009())["builder"]["inputs"]["impact"]
+                self.assertIn({"code": "UNVERIFIED_CONSUMER_PATH", "value": route},
+                              impact["verification_relevant_gaps"])
+
+        for pattern, changed in (*((route, route) for route in BRACKET_ROUTES),
+                                 ("src/app/[id]/*", "src/app/[id]/page.tsx"),
+                                 ("src/app/[id]/*", "src/app/[id]/nested/a.tsx"),
+                                 ("src/app/[id]/page?.tsx", "src/app/[id]/page1.tsx")):
+            with self.subTest(pattern=pattern, changed=changed), self.only_delta(changed):
+                draft = self.parsed(self.route_draft(changed, pattern))
+                self.assertEqual(draft["builder"]["inputs"]["changed_paths"], [changed])
+                self.assertEqual(draft["selected_cases"]["impacted_regression"], ["FX-R"])
+                self.assertEqual(draft["runner_profile_gaps"], [])
+                self.assertEqual(self.decision(draft, "FX-R")["runner_profile"], "route")
+
     def test_b4_legacy_without_baseline_cannot_exclude(self):
         result=self.run_builder("--plan","projection.json","--source-change-ref","plans/report.md",
             "--testing-source-state","IMPLEMENTATION","--impact-handoff","handoff.json",base=False)
@@ -352,6 +414,24 @@ class BuilderTests(unittest.TestCase):
                 self.assertEqual(draft["selected_cases"]["direct"], ["FX-A1", "FX-A2"])
                 self.assert_each_case_once(draft)
 
+        # A literal bracket pattern misses its character-class sibling; only complete evidence excludes.
+        for pattern, changed in (("src/app/x/page.tsx", ROUTE_SIBLING),
+                                 ("src/app/[id]/page.tsx", ROUTE_SIBLING),
+                                 ("src/app/[id]/*", ROUTE_SIBLING),
+                                 ("src/app/[id]/page?.tsx", "src/app/[id]/page.tsx")):
+            for name, extra, reason in (("complete", {}, None),
+                                        ("partial", {"structural_completeness": "partial"},
+                                         "structural_completeness_not_complete"),
+                                        ("gaps", {"unknowns": ["dynamic dispatch"]},
+                                         "structural_completeness_not_complete")):
+                with self.subTest(pattern=pattern, evidence=name), self.only_delta(changed):
+                    draft = self.parsed(self.route_draft(changed, pattern, **extra))
+                    self.assertEqual(draft["selected_cases"]["impacted_regression"], [])
+                    self.assertEqual([item["case_id"] for item in draft["excluded_cases"]],
+                                     [] if reason else ["FX-R"])
+                    self.assertEqual([(item["case_id"], item["reason"]) for item in draft["unresolved_cases"]],
+                                     [("FX-R", reason)] if reason else [])
+
     def test_vp010_missing_or_unrecognized_selection_policy_is_selected_conservatively(self):
         # CR-004: a case with no selection_policy and one with an unrecognized policy are selected as direct
         # through the fallback and are never excluded.
@@ -419,6 +499,20 @@ class BuilderTests(unittest.TestCase):
         draft = self.parsed(self.vp009())
         self.assertEqual([(item["case_id"], item["reason"]) for item in draft["runner_profile_gaps"]],
                          [("FX-A1", "profile_unknown")])
+
+        # Binding reads only the check path, so the delta stays the ordinary fixture file.
+        changed = "src/pay/callback.py"
+        for pattern, check, bound in (*((route, route, True) for route in BRACKET_ROUTES),
+                                      ("src/app/[id]/*", "src/app/[id]/nested/a.tsx", True),
+                                      ("src/app/[id]/page?.tsx", "src/app/[id]/page1.tsx", True),
+                                      ("src/app/[id]/page?.tsx", "src/app/[id]/page.tsx", False),
+                                      ("src/app/[id]/page.tsx", ROUTE_SIBLING, False),
+                                      ("src/app/[id]/*", ROUTE_SIBLING, False)):
+            with self.subTest(pattern=pattern, check=check):
+                draft = self.parsed(self.route_draft(changed, pattern, policy="always", check=check))
+                self.assertEqual([(item["case_id"], item["reason"]) for item in draft["runner_profile_gaps"]],
+                                 [] if bound else [("FX-R", "profile_unbound")])
+                self.assertEqual(self.decision(draft, "FX-R").get("runner_profile"), "route" if bound else None)
 
     def test_builder_source_names_no_runner_or_build_tool(self):
         source = SCRIPT.read_text(encoding="utf-8")
