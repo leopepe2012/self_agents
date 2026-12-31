@@ -1,4 +1,4 @@
-"""Spec-first baseline for the read-only test scope shadow analyzer (`.agents/scripts/test_scope_shadow.py`).
+"""Spec-first baseline for the read-only test scope shadow analyzer (`.agents/scripts/shadow_test_scope.py`).
 
 Expectations come only from the approved verification plan (VP-001..VP-005). Tests drive the public surface
 (`analyze(root, workflow_ids)`, the command, `classify`) over disposable retained evidence and assert only the output
@@ -21,8 +21,8 @@ from unittest import mock
 
 WORKSPACE = Path(__file__).resolve().parents[2]
 SCRIPTS = WORKSPACE / ".agents" / "scripts"
-ANALYZER = SCRIPTS / "test_scope_shadow.py"
-ANALYZER_REF = ".agents/scripts/test_scope_shadow.py"
+ANALYZER = SCRIPTS / "shadow_test_scope.py"
+ANALYZER_REF = ".agents/scripts/shadow_test_scope.py"
 sys.path.insert(0, str(SCRIPTS))
 from check_knowledge_targets import digest_bytes  # noqa: E402
 from knowledge_bootstrap import canonical_bytes  # noqa: E402
@@ -43,7 +43,7 @@ ABSENT_HEAD = "0" * 39 + "1"
 def load_analyzer():
     if not ANALYZER.is_file():
         raise AssertionError(f"planned_missing_contract: {ANALYZER_REF} does not exist yet")
-    spec = importlib.util.spec_from_file_location("test_scope_shadow_under_test", ANALYZER)
+    spec = importlib.util.spec_from_file_location("shadow_test_scope_under_test", ANALYZER)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -1067,7 +1067,7 @@ class ShadowTests(unittest.TestCase):
     # VP-008 -----------------------------------------------------------------------------------------------
     def test_main_guard_allows_command(self):
         """The real main-agent guard lets both analyzer commands through and still refuses the runtime path."""
-        commands = ["python .agents/scripts/test_scope_shadow.py", "python .agents/scripts/test_scope_shadow.py wf-x",
+        commands = ["python .agents/scripts/shadow_test_scope.py", "python .agents/scripts/shadow_test_scope.py wf-x",
                     "cat .agents/orchestration/runtime/wf-x.json"]
         program = ("import {createCoreTaskGuard} from './.agents/scripts/knowledge-core-task-guard.mjs';"
                    "const guard=createCoreTaskGuard({});"

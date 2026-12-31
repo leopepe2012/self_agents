@@ -5,7 +5,7 @@
 The analyzer replays delivered final `TESTING` cycles and shows which reruns narrower rules would have reused,
 and which real failures that reuse would have hidden. Run it on demand:
 
-`python .agents/scripts/test_scope_shadow.py [WORKFLOW_ID ...]`
+`python .agents/scripts/shadow_test_scope.py [WORKFLOW_ID ...]`
 
 Without IDs it reads every retained workflow. It prints one JSON object. It does not select tests, accept a
 report or decide anything for a workflow.
@@ -94,10 +94,10 @@ would be expensive, and one defect would discard valid neighboring cycles.
 
 ## Entry points
 
-- `.agents/scripts/test_scope_shadow.py`: `read_workflow` (delivery order and links), `read_cycle` (evidence
+- `.agents/scripts/shadow_test_scope.py`: `read_workflow` (delivery order and links), `read_cycle` (evidence
   checks), `classify` (whole-file runs), `identities`, `scoped_passed`, `inputs_changed` and `decide`
   (predictions), `measure` and `score` (results).
-- `.agents/tests/test_test_scope_shadow.py`: evidence fixtures and expected decisions.
+- `.agents/tests/test_shadow_test_scope.py`: evidence fixtures and expected decisions.
 
 ## Not yet surveyed
 

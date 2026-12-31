@@ -50,7 +50,7 @@ Expansion signals: shared/core utility behavior, public contracts or schema, sec
 
 `test_execution_plan.decisions` (shape in `TESTING_CONTRACT.md`) is canonical: `case_id`, `mode: execute`, `selection_source`, `assessment_ref`, `reason`. Active sources are `deterministic`, `risk_override` and `fallback_conservative`. Link resolver provenance only through `selection_source` and `assessment_ref`; never copy the final decision into a semantic assessment or treat provenance as execution authority.
 
-The offline analyzer `python .agents/scripts/test_scope_shadow.py` is advisory and selects nothing. It reads only the exact ref and digest a delivered cycle recorded: a missing or since overwritten source makes that cycle `not_evaluable`, never a pass, and no comparison bridges the gap.
+The offline analyzer `python .agents/scripts/shadow_test_scope.py` is advisory and selects nothing. It reads only the exact ref and digest a delivered cycle recorded: a missing or since overwritten source makes that cycle `not_evaluable`, never a pass, and no comparison bridges the gap.
 
 `python .agents/scripts/build_test_execution_plan.py`, fed from the approved verification plan, may draft `always` cases, `impact_paths` glob matches and evaluated triggers. It lists every other case in `unresolved_cases` and never excludes one. The draft is not dispatchable until the orchestrator resolves it here. It cannot authorize risk expansion or semantic narrowing, or reconstruct a mutation receipt.
 

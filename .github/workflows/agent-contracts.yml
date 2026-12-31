@@ -175,7 +175,7 @@ jobs:
       - name: Test scoped test execution
         run: python -m unittest discover -s .agents/tests -p "test_scoped*.py" -v
       - name: Test read-only test scope shadow analyzer
-        run: python -m unittest discover -s .agents/tests -p "test_test_scope_shadow.py" -v
+        run: python -m unittest discover -s .agents/tests -p "test_shadow_test_scope.py" -v
       - name: Test runtime compatibility audit
         run: python -m unittest discover -s .agents/tests -p "test_runtime_compatibility_audit.py" -v
       - name: Test tester stage open/close/summary script
