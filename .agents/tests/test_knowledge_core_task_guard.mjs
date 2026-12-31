@@ -2934,16 +2934,15 @@ const p2v016Errors = [
   ['an implementer targeting a test file', () => p2v016Task('implementer', p2v016Line('.agents/tests/test_a.py')),
     /role|test|production|path kind|wrong/i],
   ['a planner targeting production src/a.py', () => p2v016Task('planner', p2v016Line('src/a.py')), /role|plan|path kind|wrong/i],
-  // Until brackets are literal, the guard refuses any bracket ref as an unsupported glob.
   ['a tester targeting a production bracket route', () => p2v016Task('tester', p2v016Line('src/app/[id]/page.tsx')),
-    /role|path kind|unsupported glob/i],
+    /wrong path kind/i],
   // Each pair is the same malformed ref without and with brackets, so a bracket refusal cannot stand in for the rule.
   ...[
     ['a star in a directory part', 'src/*/i/page.tsx', 'src/*/[id]/page.tsx', /glob|pattern|unsupported/i],
     ['two stars', 'src/app/i/p*g*.tsx', 'src/app/[id]/p*g*.tsx', /glob|pattern|unsupported/i],
     ['a question mark', 'src/app/i/pag?.tsx', 'src/app/[id]/pag?.tsx', /glob|pattern|unsupported|ambiguous/i],
-    ['traversal', 'src/app/i/../i/page.tsx', 'src/app/[id]/../i/page.tsx', /traversal|\.\./i],
-    ['a glob without a match', 'src/app/i/none*.tsx', 'src/app/[id]/none*.tsx', /match|glob/i],
+    ['traversal', 'src/app/i/../i/page.tsx', 'src/app/[id]/../i/page.tsx', /traversal/i],
+    ['a glob without a match', 'src/app/i/none*.tsx', 'src/app/[id]/none*.tsx', /matches no existing file/i],
   ].flatMap(([name, plain, bracket, reason]) => [plain, bracket].map(ref =>
     [`${name}: ${ref}`, () => p2v016Task('implementer', p2v016Line(ref)), reason])),
 ];
