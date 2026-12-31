@@ -89,6 +89,22 @@ class ScopeEvidenceTests(unittest.TestCase):
             self.check(paths=["src/**"])
         with self.assertRaises(CheckError):
             self.check(paths=[self.source, self.source.upper()])
+        # Bracket-free and bracket spellings, so one refusal cannot hide the other.
+        for path in ("src/x/../x.ts", "src/*.ts", "src/x?.ts", ".git/config", RUNTIME + "x.ts",
+                     "src/[id]/../x.ts", "src/[id]/*.ts", "src/[id]/x?.ts"):
+            with self.subTest(path=path), self.assertRaises(CheckError):
+                self.check(paths=[path])
+        # Literal Next.js routes survive the receipt, before and after the file exists.
+        for route in ("src/app/[id]/page.tsx", "src/app/[...slug]/page.tsx",
+                      "src/app/[[...slug]]/page.tsx"):
+            for created in (False, True):
+                if created:
+                    self.ws.write(route, "export default 1\n")
+                with self.subTest(route=route, created=created):
+                    checked = self.kgf_accept(route, self.check, paths=[route])
+                    self.assertEqual(checked["planned_paths"], [route])
+                    ref, digest = self.pin(checked)
+                    self.assertEqual(read_scope_check(self.root, self.workflow, ref, digest), checked)
 
     def test_w05d_protected_planning_refs_are_not_delivery_scope(self):
         # Real temporary Git. A verification-plan reference in a planning

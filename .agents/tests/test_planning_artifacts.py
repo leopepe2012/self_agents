@@ -169,7 +169,35 @@ class PlanningArtifactValidationTests(unittest.TestCase):
             with self.subTest(label=label),self.assertRaises(CheckError):
                 projection(encode(invalid))
             self.assertTrue(module.validate({slot:raw.decode() for slot,raw in encode(invalid).items()}))
+        def delivering(*paths):
+            value=deepcopy(docs)
+            value["implementation_plan"]["change_map"][0]["paths"]=list(paths)
+            value["tasks"]["tasks"][0]["paths"]=list(paths)
+            return encode(value)
+        # Bracket-free and bracket spellings, so one refusal cannot hide the other.
+        for paths in (("src/x/../a.py",),("src/*.py",),("src/a?.py",),(".git/config",),
+                      (".agents/orchestration/runtime/a.py",),("src/a.py","SRC/a.py"),
+                      ("src/[id]/../x.ts",),("src/[id]/*.ts",),("src/[id]/x?.ts",)):
+            with self.subTest(paths=paths),self.assertRaisesRegex(CheckError,"expected distinct exact writable paths"):
+                projection(delivering(*paths))
         from knowledge_plan_trace import verify_context,verify_dispatch,verify_tester_selection,verify_preparation_trace
+        for route in ("src/app/[id]/page.tsx","src/app/[...slug]/page.tsx","src/app/[[...slug]]/page.tsx"):
+            with self.subTest(route=route):
+                encoded=delivering(route)
+                try:
+                    graph=projection(encoded)
+                except CheckError as exc:
+                    self.fail(f"{route} was refused: {exc}")
+                self.assertEqual(graph["changes"]["CHG-001"]["paths"],[route])
+                self.assertEqual(graph["tasks"]["TASK-001"]["paths"],[route])
+                self.assertEqual(module.validate({slot:raw.decode() for slot,raw in encoded.items()}),[])
+                routed={"planning_trace":{"sources":{slot:{"original":{"ref":"plans/"+slot+".md"}} for slot in docs}},
+                        "planned_paths":[route,"tests/a.py"],
+                        "execution_unit_projection":{"units":[{"unit_id":"TASK-001","change_ids":["CHG-001"],
+                                                                 "paths":[route],"required":True}]}}
+                verify_context(graph,routed,approval={"approved_scope":[route],
+                                                      "approved_verification_scope":["tests/a.py"]})
+                verify_dispatch(graph,routed,"IMPLEMENTATION","implementer",[route],unit_id="TASK-001")
         graph=projection(encode(docs))
         sources={slot:{"original":{"ref":"plans/"+slot+".md"}} for slot in docs}
         plan={"planning_trace":{"sources":sources},"planned_paths":["src/a.py","tests/a.py"],

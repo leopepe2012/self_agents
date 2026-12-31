@@ -601,6 +601,15 @@ execution_units:
         self.assertEqual(value["units"][1]["dependencies"], ["TASK-001"])
         self.assertEqual(value["units"][1]["paths"], ["src/B.java"])
         self.assertIsNone(projection(b"# Legacy plan\nNo structured declaration.", paths))
+        for route in ("src/app/[id]/page.tsx", "src/app/[...slug]/page.tsx",
+                      "src/app/[[...slug]]/page.tsx"):
+            with self.subTest(route=route):
+                declared = self.declaration().replace("paths: [src/A.java]", f'paths: ["{route}"]')
+                try:
+                    routed = projection(declared.encode(), [route, "src/B.java"])
+                except CheckError as exc:
+                    self.fail(f"{route} was refused: {exc}")
+                self.assertEqual(routed["units"][0]["paths"], [route])
 
     def test_w04a_invalid_declaration_fails_closed(self):
         from knowledge_execution_units import projection
@@ -630,6 +639,12 @@ execution_units:
             with self.subTest(raw=raw), self.assertRaises(CheckError) as failure:
                 projection(raw.encode(), paths)
             self.assertEqual(failure.exception.code, "execution_unit_projection_invalid")
+        # Approved as planned, so only the exact-name rule can refuse them.
+        for bad in ("src/x/../B.java", "src/*.java", "src/B?.java",
+                    "src/[id]/../x.ts", "src/[id]/*.ts", "src/[id]/x?.ts"):
+            raw = valid.replace("paths: [src/B.java]", f'paths: ["{bad}"]')
+            with self.subTest(bad=bad), self.assertRaisesRegex(CheckError, "not an exact checked delivery path"):
+                projection(raw.encode(), ["src/A.java", bad])
 
 
     def test_w04c_reuse_only_paths_are_global_read_only(self):
@@ -648,9 +663,33 @@ execution_units:
             raw.replace("test/Existing.java]", "test/*.java]"),
             raw.replace("test/Existing.java]", "test/../Existing.java]"),
             raw.replace("test/Existing.java]", "test/Existing.java, TEST/Existing.java]"),
+            raw.replace("test/Existing.java]", "test/Existing?.java]"),
+            raw.replace("test/Existing.java]", '"src/[id]/../x.ts"]'),
+            raw.replace("test/Existing.java]", '"src/[id]/*.ts"]'),
+            raw.replace("test/Existing.java]", '"src/[id]/x?.ts"]'),
         ):
             with self.subTest(candidate=candidate), self.assertRaises(CheckError):
                 projection(candidate.encode(), paths)
+        sibling = "src/app/i/page.tsx"
+        for route in ("src/app/[id]/page.tsx", "src/app/[...slug]/page.tsx",
+                      "src/app/[[...slug]]/page.tsx"):
+            with self.subTest(route=route):
+                declared = valid.replace("paths: [src/A.java]",
+                                         f'paths: [src/A.java]\n    reuse_only_paths: ["{route}"]')
+                try:
+                    routed = projection(declared.encode(), paths)
+                except CheckError as exc:
+                    self.fail(f"reuse-only {route} was refused: {exc}")
+                self.assertEqual(routed["units"][0]["reuse_only_paths"], [route])
+                protected = {"execution_unit_projection": routed}
+                verify_writable_paths(protected, [sibling])
+                with self.assertRaises(CheckError) as error:
+                    verify_writable_paths(protected, [route])
+                self.assertEqual(error.exception.code, "reuse_only_mutation_forbidden")
+                with self.assertRaises(CheckError) as error:
+                    dispatch_fields(Path("."), {"current_state": "IMPLEMENTATION"}, protected,
+                                    {"agent": "implementer"}, [route], [], "a"*64)
+                self.assertEqual(error.exception.code, "reuse_only_mutation_forbidden")
         for stage,role in (("PREPARE_CODEBASE","implementer"),("PRE_IMPLEMENT_TESTING","tester"),
                            ("IMPLEMENTATION","implementer"),("TESTING","tester"),
                            ("REMEDIATION","implementer")):
