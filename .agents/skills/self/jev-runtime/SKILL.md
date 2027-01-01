@@ -12,6 +12,14 @@ Jev supplies typed semantic signals, not facts about unseen sources, verificatio
 - Apply exact repository facts, deterministic checks, explicit rules, mandatory exploration and role/policy gates first. Skip trivial, resolved or low-value decisions. A difficult task alone is not a reason to call.
 - Ask whether a human-answerable judgment could change the next action, add information or save meaningful reasoning; weigh the consequence of error and framing/request/evaluation overhead. If valuable but decisive evidence, candidates or criteria are missing, develop them first. No value score, receipt or required call count.
 - Distinguish **availability** (actually exposed/discoverable here), **authorization** (this role, purpose, activation and entire outbound payload are permitted), and **readiness** (compatible configured transport; provider success not assumed). Visibility, read access and key presence are not permission. If any prerequisite is missing, use the ordinary permitted path; do not install or bypass a tool to make a call.
+- Default authorization in this repository: every role except `tester` may send the minimum relevant excerpts of tracked repository files, the current task's requirements and its own tool output, provided they contain no secrets, credentials, personal data or content from private external systems. Anything else needs explicit user permission. Specialized contracts (quick-update shadow pilot, PRE partition advisory, dormant POST selector, image tools) keep their own stricter conditions.
+
+Typical situations, once the facts are verified:
+
+- a request or failure whose classification signals conflict (Choice with an insufficient-evidence label);
+- several verified candidate files, causes or options to rank before deeper reading (Choice, or one Noul per candidate);
+- two verified designs to compare against an approved constraint (Choice + Noul);
+- whether a change or review finding is material, as a supplementary signal after the owner formed its own assessment (Noul or Score).
 
 ## Frame the judgment
 

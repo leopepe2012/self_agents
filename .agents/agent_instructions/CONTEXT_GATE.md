@@ -62,3 +62,7 @@ When spawning another agent:
 - require the child's handoff to include the preflight receipt above.
 
 A child agent must independently resolve its gate before acting.
+
+## Optional semantic decision support
+
+When the runtime exposes a Jev judgment tool (OMP: `jev_judge`, `jev_judge_batch`) and a bounded unresolved judgment could materially change the next action, prefer consulting the `jev-runtime` skill at `.agents/skills/self/jev-runtime/SKILL.md` for the default data authorization and typical uses. Reading the skill and calling Jev are both optional; Jev is advisory, never proof or permission, and `tester` does not call Jev.

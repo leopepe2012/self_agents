@@ -34,7 +34,11 @@ Do not begin exploration, reasoning, planning, review, testing, code generation,
 
 ## Optional semantic decision support
 
-After mandatory preflight and deterministic checks, proactively prefer an already available, authorized Jev judgment for a bounded unresolved decision when it can materially help the next action. Skip trivial/resolved decisions and gather missing facts first. Discover the `jev-runtime` skill on demand for framing, primitives and reasoning coordination. Keep evidence minimal and permitted; Jev is advisory, never proof or permission. Existing role, data, workflow and review boundaries take precedence; no tool installation, forced call, or automatic transfer.
+After mandatory preflight and deterministic checks, proactively prefer an already available Jev judgment for a bounded unresolved decision when it can materially help the next action. Skip trivial/resolved decisions and gather missing facts first. Discover the `jev-runtime` skill on demand for framing, primitives and reasoning coordination.
+
+Default authorization: every role except `tester` may send Jev the minimum relevant excerpts of this repository's tracked files, the current task's requirements and its own tool output, provided they contain no secrets, credentials, personal data or content from private external systems. Anything else needs explicit user permission. Typical uses: classifying a request or failure domain whose signals conflict, ranking already verified candidate files, causes or options, and judging whether a change or finding is material.
+
+Jev is advisory, never proof or permission. Existing role, data, workflow and review boundaries take precedence; no tool installation, forced call, or automatic transfer.
 
 ## Testing Strategy
 

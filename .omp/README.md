@@ -232,7 +232,7 @@ Jev is integrated as a project-local decision tool, not as an OMP `modelRole`.
 - Canonical upstream skill copy: `.agents/skills/community/typesafe-ai/`
 - OMP skill entrypoint: `.omp/skills/typesafe-ai/SKILL.md`
 - Runtime extension: `.omp/extensions/jev/index.ts`
-- SDK dependency: `@typesafe-ai/sdk@0.6.0`
+- SDK dependency: `@typesafe-ai/sdk@0.7.0`
 - Runtime credential: `TYPESAFE_API_KEY`
 
 Install the extension dependency once per checkout:
@@ -241,7 +241,7 @@ Install the extension dependency once per checkout:
 npm install --prefix .omp/extensions/jev
 ```
 
-Then export `TYPESAFE_API_KEY` before starting OMP. The extension registers `jev_judge`, which exposes TypeSafe's `choice`, `noul`, and `score` primitives through one OMP tool.
+Then export `TYPESAFE_API_KEY` before starting OMP. The extension registers `jev_judge`, `jev_judge_batch`, `browser_decide` and the experimental `jev_image_judge` / `jev_image_judge_batch`; the text tools expose TypeSafe's `choice`, `noul`, and `score` primitives.
 
 Keep semantic judgment in Jev and workflow/execution policy in code or the orchestrating agent. Prefer narrow questions and review thresholds/questions as repository-owned constants when a use case becomes stable.
 
