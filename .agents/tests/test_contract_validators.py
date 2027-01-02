@@ -40,6 +40,7 @@ FIXTURE_PATHS = (
     ".agents/skills",
     ".agents/maintenance",
     ".omp/AGENTS.md",
+    ".omp/README.md",
     ".omp/config.yml",
 )
 
