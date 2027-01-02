@@ -62,3 +62,9 @@ Three rounds. None found a Critical or High defect or a lost command. The third 
 - In cycle 1 the full core suite ran once, in attempt `rb-test-1`, and was not repeated by its replacement. Cycles 2 and 3 each ran it again with the user's approval.
 
 `.omp/config.yml` is the user's own change and is not part of this work.
+
+## Follow-up 2027-01-02: full reaches runtime state
+
+At the user's order, a pinned external writer at `full` under a valid policy may now read, change and delete `.agents/orchestration/runtime/**` through `bash`. This replaces the earlier refusal in this plan folder. Under fallback `tester` keeps the refusal. The host bridge and opaque MCP shell wrappers stay refused at every level. The change ran in `DIRECT` mode, without a workflow.
+
+Verification: 84 related guard tests passed on the final code. After a stricter assertion the `role-bash:` group passed again, 26 of 26. The full core suite was not repeated. One independent review found one High and one Medium defect, both fixed; the fixes were not reviewed again.

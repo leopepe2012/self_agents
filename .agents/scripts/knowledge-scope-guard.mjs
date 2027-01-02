@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { digest, physical } from './advisor-session.mjs';
-import { bashLevel, bashRefusal, requireInspectFields, requireInspectView } from './omp-bash-policy.mjs';
+import { bashLevel, bashRefusal, policyWarning, requireInspectFields, requireInspectView } from './omp-bash-policy.mjs';
 
 const inventoryScript=fileURLToPath(new URL('./knowledge_inventory.py',import.meta.url));
 const adapterRoot=fileURLToPath(new URL('../../.omp/agents/',import.meta.url));
@@ -297,7 +297,8 @@ export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRu
     // any other call, a failed query included, is judged by its level below.
     if(role!=='tester') try { return literalQuery(role,root,input); } catch {}
     if(level==='inspect') inspectBash(role,input,root,cwd,checked,shellRuntime);
-    else shellRuntime(role,input,cwd,root);
+    // A configured `full` also reaches runtime state; the fallback `full` of a tester does not.
+    else shellRuntime(role,input,cwd,root,!policyWarning);
   }
   // All items are judged before any reservation exists, so one bad item
   // starts nothing. Readers need no line; writers need exactly one.
@@ -438,8 +439,8 @@ export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRu
     // A message changes no file, so it needs the live pin but no inventory refresh.
     if(plainMessage(event)) return true;
     // The host bridge was already denied before this check; edit/write stay pinned to the
-    // declared files below. Bash at level full gets main's literal runtime classifier only:
-    // writes to other non-runtime paths stay cooperative, not exact-target enforcement.
+    // declared files below. Bash at level full is not confined to them: under a valid policy
+    // it also reaches runtime state, and only under fallback gets the literal runtime scan.
     if(tool==='bash') {
       // A restricted call the policy refuses must not revoke the pin.
       const full=bashLevel(item.role)==='full';

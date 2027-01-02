@@ -321,6 +321,8 @@ test("p2-v015: main hook refuses explicit runtime paths in bash and keeps ordina
   const f = p2v015Root(t);
   const linkedFile = path.join(f.linkedRuntime, "wf-linked.json").replaceAll("\\", "/");
   for (const command of [
+    `cat ${P2V015_RUNTIME}/wf-x.json`,
+    `mcp__codegraph_explore '${P2V015_RUNTIME}/wf-x.json'`,
     `printf x > ${P2V015_RUNTIME}/wf-x.json`,
     `rm -f ${P2V015_RUNTIME}/wf-x.json`,
     `cp src/a.py ${P2V015_RUNTIME}/new/copy.json`,
@@ -440,12 +442,14 @@ test("p2-v016: host operation tools stay closed to every writer and reader role"
   }
 });
 
-test("p2-v017: a tester runs bounded test commands through bash and keeps the bridge and path-kind limits", async () => {
+test("p2-v017: a tester at configured full runs test and runtime commands but keeps bridge and path-kind limits", async () => {
   const hook = p2v016Hook();
   const tester = p2v016Child("tester");
   const commands = ["node --test tests/test_probe.mjs",
     "python -m unittest discover -s .agents/tests -p test_knowledge_recovery.py -k p1_v007 -v",
-    "mvn test", "npm test"];
+    "mvn test", "npm test", "cat .agents/orchestration/runtime/x.json",
+    "printf x > .agents/orchestration/runtime/x.json", "rm -f .agents/orchestration/runtime/x.json",
+    "mcp__codegraph_explore '.agents/orchestration/runtime/x.json'"];
   for (const command of commands) {
     assert.equal(evaluateToolCall("tester", "bash", { command }), null, `${command} must not need a verify grant`);
     assert.equal(await hook({ toolName: "bash", input: { command }, toolCallId: "p2v017-bash" }, tester), undefined,
@@ -459,6 +463,10 @@ test("p2-v017: a tester runs bounded test commands through bash and keeps the br
     assert.equal((await hook({ toolName: "bash", input: { command }, toolCallId: "p2v017-bridge" }, tester))?.block, true);
   }
   // Out-of-kind writes stay denied without routing; a test target stays allowed.
+  for (const toolName of ["edit", "write"]) {
+    const input = { path: ".agents/orchestration/runtime/x.json", content: "x", oldText: "{}", newText: "x" };
+    assert.equal(typeof evaluateToolCall("tester", toolName, input), "string");
+  }
   assert.equal(typeof evaluateToolCall("tester", "write", { path: "src/a.py", content: "x" }), "string");
   assert.equal(evaluateToolCall("tester", "write", { path: "tests/test_probe.mjs", content: "x" }), null);
 });

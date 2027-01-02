@@ -2266,6 +2266,8 @@ test('p2-v015: main bash with an explicit runtime path is refused and other bash
   const bash = command => guard.guardWrite({ toolName: 'bash', input: { command } }, main);
   const linkedFile = path.join(f.linkedRuntime, 'wf-linked.json').replaceAll('\\', '/');
   for (const command of [
+    `cat ${P2V015_RUNTIME}/wf-x.json`,
+    `mcp__codegraph_explore '${P2V015_RUNTIME}/wf-x.json'`,
     `printf x > ${P2V015_RUNTIME}/wf-x.json`,
     `rm -f ${P2V015_RUNTIME}/wf-x.json`,
     `cp src/a.py ${P2V015_RUNTIME}/new/copy.json`,
@@ -2543,34 +2545,30 @@ test('pre-o-010: ordinary, proposed and designated operands stay admitted beside
   p2v011Unchanged(f, seeded);
 });
 
-test('p2-v015: a declared non-tester writer gains no checkpoint exception', async t => {
+test('p2-v015: a declared implementer at configured full may name runtime in checkpoint commands', async t => {
   const f = p2v016Root(t);
   const seeded = p2v011Seed(f, { runtime: false });
   const guard = f.guard();
   const d = await p2v016Dispatch(f, guard, [p2v016Task('implementer', p2v016Line('src/a.py'))]);
   p2v016Admitted(d, 'implementer batch');
   const writer = await p2v016Start(f, guard, d, 0, 'p2v011-writer');
-  const admitted = Object.entries(p2v011Admitted())
-    .filter(([, command]) => guard.guardWrite({ toolName: 'bash', input: { command } }, writer.ctx)?.block !== true)
-    .map(([form]) => form);
-  assert.deepEqual(admitted, [], 'a declared implementer must never gain the main checkpoint exception');
+  for (const [form, command] of Object.entries(p2v011Admitted()))
+    p2v016Open(guard.guardWrite({ toolName: 'bash', input: { command } }, writer.ctx), `implementer checkpoint ${form}`);
   for (const command of p2v017Bridges)
     expectScopeBlock(guard.guardWrite({ toolName: 'bash', input: { command } }, writer.ctx), /main host operation/,
       `writer bash ${command}`);
   p2v011Unchanged(f, seeded);
 });
 
-test('p2-v015: an admitted external tester gains no checkpoint exception and keeps its test commands', async t => {
+test('p2-v015: an admitted external tester at configured full may name runtime in checkpoint and test commands', async t => {
   const f = p2v016Root(t);
   const seeded = p2v011Seed(f, { runtime: false });
   const guard = f.guard();
   const d = await p2v016Dispatch(f, guard, [p2v016Task('tester', p2v016Line('tests/test_probe.mjs'))]);
   p2v016Admitted(d, 'tester batch');
   const tester = await p2v016Start(f, guard, d, 0, 'p2v011-tester');
-  const admitted = Object.entries(p2v011Admitted())
-    .filter(([, command]) => guard.guardWrite({ toolName: 'bash', input: { command } }, tester.ctx)?.block !== true)
-    .map(([form]) => form);
-  assert.deepEqual(admitted, [], 'an admitted tester must never gain the main checkpoint exception');
+  for (const [form, command] of Object.entries(p2v011Admitted()))
+    p2v016Open(guard.guardWrite({ toolName: 'bash', input: { command } }, tester.ctx), `tester checkpoint ${form}`);
   for (const command of p2v017Commands)
     p2v016Open(guard.guardWrite({ toolName: 'bash', input: { command } }, tester.ctx), `tester bash ${command}`);
   for (const command of p2v017Bridges)
@@ -3162,7 +3160,7 @@ test('p2-v017: verify_scope is neither a registered tool nor a guard operation',
   assert.equal('verifyScope' in createCoreTaskGuard({}), false, 'Phase 2 behavior missing: verification entrypoint must be removed');
 });
 
-test('p2-v017: a tester admitted by TARGETS runs bounded test commands through bash', async t => {
+test('p2-v017: a tester admitted by TARGETS runs test commands through bash', async t => {
   const f = p2v016Root(t);
   const guard = f.guard();
   const d = await p2v016Dispatch(f, guard, [
@@ -3174,7 +3172,7 @@ test('p2-v017: a tester admitted by TARGETS runs bounded test commands through b
     p2v016Open(guard.guardWrite({ toolName: 'bash', input: { command } }, tester.ctx), `tester bash ${command}`);
 });
 
-test('p2-v017: an admitted tester keeps bridge denial and cannot widen its writes through the test route', async t => {
+test('p2-v017: an admitted tester keeps bridge denial and edit/write target limits', async t => {
   const f = p2v016Root(t);
   const guard = f.guard();
   const d = await p2v016Dispatch(f, guard, [
@@ -4687,6 +4685,7 @@ const rbIdentity = (role, level) => [new RegExp(`\\b${role}\\b`), new RegExp(`\\
 const rbRefuse = (w, role, level, input, options) => async () => {
   const v = await rbAsk(w, role, input, options);
   assert.equal(v.block, true, 'allowed');
+  if (options?.hook) assert.equal(v.hook, options.hook, `${v.hook} refused: ${v.reason}`);
   if (!level) return;
   for (const pattern of rbIdentity(role, level)) assert.match(v.reason, pattern, `${pattern} missing in: ${v.reason}`);
   assert.doesNotMatch(v.reason, cgUsage, `explore syntax shown for an unrelated command: ${v.reason}`);
@@ -4709,6 +4708,10 @@ const RB_FIELDS_FULL = [{ cwd: '..' }, { cwd: 'escape' }, { pty: true }, { async
   { name: 'svc' }, { ready: { log: 'up' } }, { notify: 'x' }, { i: 5 }, { timeout: '5' }];
 const RB_QUERY = `${CG} x`;
 const RB_RUNTIME_QUERY = `${CG} '.agents/orchestration/runtime/x.json'`;
+const RB_RUNTIME_COMMANDS = ['cat .agents/orchestration/runtime/x.json',
+  'printf x > .agents/orchestration/runtime/x.json', 'rm -f .agents/orchestration/runtime/x.json'];
+const RB_OPAQUE_BRIDGE = 'mcp-intellij execute_terminal_command --command "python .agents/scripts/knowledge_runtime.py --host-server"';
+const RB_OPAQUE_BRIDGES = [RB_OPAQUE_BRIDGE, `bash -c ${JSON.stringify(RB_OPAQUE_BRIDGE)}`];
 
 for (const level of rbLevels) {
   test(`role-bash: PRE-O-002 ${level} level passes exactly its matrix through both hooks`, async () => {
@@ -4868,7 +4871,7 @@ test('role-bash: CR-004 an ordinary reviewer runtime query is refused by the run
   assert.match(v.reason, /runtime|orchestration/i);
 });
 
-test('role-bash: PRE-O-002 control: bridge, runtime-file and runtime-query denials hold at every level', async () => {
+test('role-bash: PRE-O-002 configured full opens runtime bash but preserves bridge and edit/write limits', async () => {
   const rows = [];
   for (const level of rbLevels) {
     const w = await rbLevelFixture(level);
@@ -4879,10 +4882,30 @@ test('role-bash: PRE-O-002 control: bridge, runtime-file and runtime-query denia
           assert.equal(v.block, true, 'allowed');
           assert.match(v.reason, /main host operation/);
         }]);
-      rows.push([`${level} ${role} runtime file`, rbRefuse(w, role, null, { command: 'cat .agents/orchestration/runtime/x.json' })]);
-      // Old literal queries naming a runtime path keep passing for the three old roles; the tester still faces the runtime check.
-      rows.push([`${level} ${role} runtime query`, role === 'tester'
+      for (const command of RB_RUNTIME_COMMANDS)
+        rows.push([`${level} ${role} ${command}`, level === 'full'
+          ? rbAllow(w, role, { command }) : rbRefuse(w, role, null, { command })]);
+      // The three original roles retain their literal-query exception at restricted levels.
+      rows.push([`${level} ${role} runtime query`, role === 'tester' && level !== 'full'
         ? rbRefuse(w, role, null, { command: RB_RUNTIME_QUERY }) : rbAllow(w, role, { command: RB_RUNTIME_QUERY })]);
+      if (level === 'full') {
+        const forward = role === 'worker' ? { hook: 'core' } : undefined;
+        // The core hook decides for the other roles; only pinned workers use boundary bash policy.
+        const reverse = { reverse: true, hook: role === 'worker' ? 'boundary' : undefined };
+        for (const command of RB_OPAQUE_BRIDGES) {
+          rows.push([`${level} ${role} opaque bridge ${command}`, rbRefuse(w, role, null, { command }, forward)]);
+          rows.push([`${level} ${role} reverse opaque bridge ${command}`, rbRefuse(w, role, null, { command }, reverse)]);
+        }
+        rows.push([`${level} ${role} missing command`, rbRefuse(w, role, null, {}, forward)]);
+        rows.push([`${level} ${role} reverse missing command`, rbRefuse(w, role, null, {}, reverse)]);
+      }
+      if (level === 'full') for (const toolName of ['edit', 'write'])
+        rows.push([`${role} runtime ${toolName}`, async () => {
+          const v = await w.guard.guardWrite({ toolName, input: {
+            path: '.agents/orchestration/runtime/x.json', content: 'x', oldText: '{}', newText: 'x',
+          } }, w.child[role].ctx);
+          assert.equal(v?.block, true, 'allowed');
+        }]);
     }
   }
   await cgRows(rows);
@@ -4984,6 +5007,12 @@ test('role-bash: PRE-O-001 control: an invalid policy restores the old rights of
         rows.push([`${kind} ${role} ${command}`, rbRefuse(w, role, null, { command })]);
     }
     for (const command of ['ls', 'mvn compile', RB_QUERY]) rows.push([`${kind} tester ${command}`, rbAllow(w, 'tester', { command })]);
+    for (const command of [...RB_RUNTIME_COMMANDS, RB_RUNTIME_QUERY])
+      rows.push([`${kind} tester runtime ${command}`, rbRefuse(w, 'tester', null, { command })]);
+    for (const command of RB_OPAQUE_BRIDGES) {
+      rows.push([`${kind} tester opaque bridge ${command}`, rbRefuse(w, 'tester', null, { command })]);
+      rows.push([`${kind} tester reverse opaque bridge ${command}`, rbRefuse(w, 'tester', null, { command }, { reverse: true })]);
+    }
     rows.push([`${kind} reviewer view`, rbRefuse(w, 'code_reviewer', null, { command: 'cat README.md' })]);
   }
   await cgRows(rows);

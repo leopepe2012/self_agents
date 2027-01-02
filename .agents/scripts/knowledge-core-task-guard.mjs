@@ -512,7 +512,8 @@ function checkpointCommand(input,root) {
   } catch { return false; }
   return given.size===0;
 }
-/** The literal shell policy shared by main, pinned external writers and the reviewer:
+/** The literal shell policy shared by main, the reviewer and pinned external writers,
+ * except a writer whose level is `full` under a valid bash policy:
  * refuse a command naming runtime state of any worktree, or a mutating command
  * whose working directory (ctx.cwd plus the call's cwd) is runtime state.
  * `effect` is mainEffect's `{shell,cwd}`. Throws the refusal. */
@@ -525,10 +526,12 @@ function shellRuntime(who,effect,cwd,root) {
   if(runtimeHit(dirs,base,false) && shellMutates(effect.shell))
     throw Error(`${who} may not run a mutating command from workflow runtime state; the whole command is refused`);
 }
-function childShellRuntime(role,input,cwd,root) {
+/** `runtimeAllowed` drops only the runtime-path refusals; opaque MCP wrappers stay refused. */
+function childShellRuntime(role,input,cwd,root,runtimeAllowed=false) {
   const effect=mainEffect('bash',input);
   if(!effect) throw Error(`${role} bash needs a literal command`);
-  shellRuntime(role,effect,cwd,root);
+  if(runtimeAllowed) shellPaths(effect.shell,[cwd],[]);
+  else shellRuntime(role,effect,cwd,root);
 }
 /** One `inspect` call of a depth-one reviewer, which has no pin. Throws the refusal. */
 export function inspectReviewerBash(input,ctx) {

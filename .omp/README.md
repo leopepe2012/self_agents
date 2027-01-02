@@ -151,13 +151,14 @@ The project OMP worker uses `@worker` → `commandcode/deepseek/deepseek-v4.1-fl
 | --- | --- |
 | `codegraph` | One literal `mcp__codegraph_explore` call |
 | `inspect` | Also one read-only Git inspection, `cat`, `head`, `tail`, `ls`, `wc`, `grep`, `rg` or `pwd` command, without pipes, redirection, expansion or options that run programs or write files. Paths outside the checkout are allowed. |
-| `full` | Ordinary `bash` |
+| `full` | Ordinary `bash`, which also reaches workflow runtime state |
 
-Shipped levels: `planner`, `worker` and `code_reviewer` `inspect`; `implementer` and `tester` `full`. Name exactly these five roles; `code_reviewer` accepts only `inspect`. At every level the host bridge stays closed. Apart from a literal CodeGraph query by a planner, implementer or worker, a command that names workflow runtime state refuses. The exact rules are in [OMP scoped admission](../.agents/orchestration/contracts/RUNTIME_CONTRACT.md#omp-scoped-admission).
+Shipped levels: `planner`, `worker` and `code_reviewer` `inspect`; `implementer` and `tester` `full`. Name exactly these five roles; `code_reviewer` accepts only `inspect`. At every level the host bridge stays closed. Below `full`, a command that names workflow runtime state refuses, apart from a literal CodeGraph query by a planner, implementer or worker. The exact rules are in [OMP scoped admission](../.agents/orchestration/contracts/RUNTIME_CONTRACT.md#omp-scoped-admission).
 
 - OMP reads the file once per process. **Restart OMP after an edit.**
-- If the file is missing or invalid, main shows a warning at startup and every role gets its fallback: `tester` `full`; `planner`, `implementer` and `worker` `codegraph`; `code_reviewer` only Git inspection and `pwd`.
+- If the file is missing or invalid, main shows a warning at startup and every role gets its fallback: `tester` `full`; `planner`, `implementer` and `worker` `codegraph`; `code_reviewer` only Git inspection and `pwd`. The fallback `full` still refuses a command that names workflow runtime state.
 - `full` does not confine files. Such a role can change this file, which takes effect at the next start.
+- `full` can read, change and delete the workflow runtime state of any worktree. Git ignores those files and cannot restore them. A `planner` may run beside a live workflow, so `full` for it lets it change that workflow's state.
 - Known gap: for `code_reviewer` the older Git check comes first, so `git diff --output=x` and `git grep -O` still pass. `inspect` refuses both for the other roles.
 
 ## Playwright CLI + Skills (general-purpose browser automation)

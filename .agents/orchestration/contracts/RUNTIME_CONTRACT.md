@@ -420,8 +420,8 @@ Writers get only declared edits, `bash` at their configured level, the two excep
 - `codegraph`: only the `bash` form of the query below.
 - `inspect`: also one `git`, `cat`, `head`, `tail`, `ls`, `wc`, `grep`, `rg` or `pwd` command of plain or quoted words. `$`, backticks, `!` and backslashes need single quotes. Composition, redirection, braces and control characters refuse; for Git also quoted `;`, `&`, `|`, `<` and `>`. Only string `i`, a finite `timeout`, `pty: false`, `async: false`, a `cwd` inside the checkout and null fields are allowed.
 - `inspect` refuses these options, also when quoted or abbreviated: Git `-C`, `--git-dir`, `--work-tree` and `--paginate` before the subcommand, `--help` directly after it, `--output`, `--ext-diff`, `--textconv`, and `-O`/`--open-files-in-pager` of `git grep`; for `git log` and `git show` also `--show-signature`, a `%G` placeholder in `--format`/`--pretty`, and `--remerge-diff` or `--diff-merges=remerge`, which run merge drivers; for `rg` `--pre`, `--hostname-bin`, `-z` and `--search-zip`. For Git and `rg` an unquoted `*` in a word that starts with `-` or `*` needs a preceding `--` that is certainly not the value of an option.
-- `full`: ordinary `bash`. It is not confined to the declared files.
-- `inspect`, `full` and every tester level refuse a command that names runtime state. A literal query by a planner, implementer or worker is exempt, because its text is no path.
+- `full`: ordinary `bash`. It is not confined to the declared files and under a valid policy also reaches the runtime state of any worktree. Git ignores those files and cannot restore them.
+- `inspect`, a tester at `codegraph` and the fallback `full` refuse a command that names runtime state. A literal query by a planner, implementer or worker is exempt, because its text is no path.
 
 A `code_reviewer` started by main has no pin. It keeps `pwd` and its older Git inspection check, which ignores the tool fields and the option list above, and under a valid policy gets `inspect` for everything else.
 
@@ -449,7 +449,7 @@ Main declares nothing for its own effects. Its edits and commands outside runtim
 
 #### Main checkpoint commands
 
-Main `bash` may run exactly one of these read-only commands per call, from the attached checkout root. Every other call that names runtime state is refused whole. Children and external testers gain nothing. The refusal of host-bridge access always comes first.
+Main `bash` may run exactly one of these read-only commands per call, from the attached checkout root. Every other call that names runtime state is refused whole. This list gives children and external writers nothing; a writer at [level `full`](#omp-scoped-admission) does not need it. The refusal of host-bridge access always comes first.
 
 - `python .agents/scripts/knowledge_runtime.py --root . --state <canonical-ref> --phase <phase>` with:
   - `scope-plan`: `--implementation-plan`, one or more `--planned-path`, optional repeated `--control-path` and optional `--verification-revision`
