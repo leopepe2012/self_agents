@@ -11,6 +11,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { announceSuite, attachedCoreRoot, createCoreTaskGuard, workflowIds } from '../../.agents/scripts/knowledge-core-task-guard.mjs';
+import { policyWarning } from '../../.agents/scripts/omp-bash-policy.mjs';
 import { boundaryToolCall } from './enforce-agent-boundaries.mjs';
 import { nestedDelegationHandlers } from './nested-delegation-guard.mjs';
 import { recordWarning, retryWarnings, recordQuestion, workflowInventory } from '../../.agents/scripts/advisor-session.mjs';
@@ -130,6 +131,7 @@ export default function advisorReconciliationGate(pi) {
     nested.session_start(event,ctx);
     if(ctx?.agent?.kind==='sub') core.keepAttachment(ctx);
     if(ctx?.agent?.kind!=='main') return;
+    if(policyWarning) visible(ctx,{reason:policyWarning});
     await main(ctx).ready;
     retryWarnings(ctx.cwd);
     for(const runtime of enrolled(ctx.cwd)) {

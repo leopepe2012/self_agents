@@ -39,7 +39,7 @@ Indexed codebase synchronization:
 - Before using an indexed code-intelligence database, such as CodeGraph, re-sync or reindex it with the project or tool's documented command so queries reflect the current workspace.
 - Re-sync again after every workspace mutation before the next indexed query used for implementation or verification.
 - If the index is unavailable or cannot be synchronized, use direct filesystem and Git inspection instead, and report that indexed-tool evidence may be stale or unavailable.
-- Exception: an external OMP implementer declared by a `TARGETS:` line has no sync command. Before and after edits it relies on the server's automatic refresh for its [permitted query](../orchestration/contracts/RUNTIME_CONTRACT.md#omp-scoped-admission), or asks main for current results. Managed implementers and other runtimes keep the rules above.
+- Exception: an external OMP implementer declared by a `TARGETS:` line has no sync command if its [bash level](../../.omp/README.md#bash-rights-by-role) is below `full`. Before and after edits it relies on the server's automatic refresh for its [permitted query](../orchestration/contracts/RUNTIME_CONTRACT.md#omp-scoped-admission), or asks main for current results. Managed implementers and other runtimes keep the rules above.
 
 Implementation standards:
 - Follow the approved plan and the repository's existing architecture, conventions, style, dependency choices, and error-handling patterns.

@@ -143,6 +143,23 @@ Child-to-child OMP spawning is enabled **only** for `planner → explorer`, `cod
 
 The project OMP worker uses `@worker` → `commandcode/deepseek/deepseek-v4.1-flash:max`, with retry fallback `openai-codex/gpt-6-luna:max`, no default advisor, and `spawns: []`. Verify live selector and effort availability with `omp models`; the local catalog does not guarantee provider availability.
 
+## Bash rights by role
+
+[`bash-policy.json`](./bash-policy.json) sets the `bash` level of external writers (items with a `TARGETS:` line) and of a `code_reviewer` started by main. Managed writers, nested agents and main keep their own rules.
+
+| Level | Permits |
+| --- | --- |
+| `codegraph` | One literal `mcp__codegraph_explore` call |
+| `inspect` | Also one read-only Git inspection, `cat`, `head`, `tail`, `ls`, `wc`, `grep`, `rg` or `pwd` command, without pipes, redirection, expansion or options that run programs or write files. Paths outside the checkout are allowed. |
+| `full` | Ordinary `bash` |
+
+Shipped levels: `planner`, `worker` and `code_reviewer` `inspect`; `implementer` and `tester` `full`. Name exactly these five roles; `code_reviewer` accepts only `inspect`. At every level the host bridge stays closed. Apart from a literal CodeGraph query by a planner, implementer or worker, a command that names workflow runtime state refuses. The exact rules are in [OMP scoped admission](../.agents/orchestration/contracts/RUNTIME_CONTRACT.md#omp-scoped-admission).
+
+- OMP reads the file once per process. **Restart OMP after an edit.**
+- If the file is missing or invalid, main shows a warning at startup and every role gets its fallback: `tester` `full`; `planner`, `implementer` and `worker` `codegraph`; `code_reviewer` only Git inspection and `pwd`.
+- `full` does not confine files. Such a role can change this file, which takes effect at the next start.
+- Known gap: for `code_reviewer` the older Git check comes first, so `git diff --output=x` and `git grep -O` still pass. `inspect` refuses both for the other roles.
+
 ## Playwright CLI + Skills (general-purpose browser automation)
 
 Use Microsoft's official `@playwright/cli` (terminal-based, **no Playwright MCP server**) for web exploration, repetitive browser actions, UI/UX inspections, responsive screenshots, frontend debugging, network/console analysis, tracing, and authorized E2E verification.
@@ -196,7 +213,7 @@ playwright-cli -s=omp-smoke close
 `browser_decide` (registered by `.omp/extensions/jev/index.ts`) evaluates sanitized DOM candidates with Choice + Noul and a deterministic probability gate. Outputs `READY` (revalidate DOM before acting), `NEED_ADVISOR` (reasoning recommends **new observations**, then one re-choice), or `ABSTAIN`. It cannot execute browser commands, grant authorization or narrow tester plans. Only use it for genuine low-risk ambiguity; deterministic locators remain fastest.
 
 Offline checks: `node --test .omp/extensions/jev/browser-decision-gate.test.mjs`. Requires Jev SDK + `TYPESAFE_API_KEY` for a live judgment; see [Jev extension](./extensions/jev/README.md). No additional model routing is introduced.
-Only OMP roles with an allowed terminal tool can execute browser commands. The existing runtime guard still restricts `code_reviewer`, `thinker`, `uiux_designer`, and `worker`, and the role contracts still reserve test artifacts/verdicts for `tester` and production mutations for `implementer`. Installing a Skill never widens agent permissions or workflow scope; no model routing or `.omp/config.yml` changes are required.
+Only OMP roles with an allowed terminal tool can execute browser commands. The existing runtime guard and the [bash levels](#bash-rights-by-role) still restrict `code_reviewer`, `thinker`, `uiux_designer`, `planner` and `worker`, and the role contracts still reserve test artifacts/verdicts for `tester` and production mutations for `implementer`. Installing a Skill never widens agent permissions or workflow scope; no model routing or `.omp/config.yml` changes are required.
 
 References: [Installation](https://playwright.dev/agent-cli/installation), [official Skills](https://playwright.dev/agent-cli/skills), [CLI source](https://github.com/microsoft/playwright-cli).
 ### Visible browser and automatic Playwright cleanup

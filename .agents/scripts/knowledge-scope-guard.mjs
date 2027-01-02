@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { digest, physical } from './advisor-session.mjs';
+import { bashLevel, bashRefusal, requireInspectFields, requireInspectView } from './omp-bash-policy.mjs';
 
 const inventoryScript=fileURLToPath(new URL('./knowledge_inventory.py',import.meta.url));
 const adapterRoot=fileURLToPath(new URL('../../.omp/agents/',import.meta.url));
@@ -22,7 +23,6 @@ const targetsKeyword=/^\s*TARGETS\b/;
 const declaredKinds={implementer:'production',worker:'production',tester:'test',planner:'plan'};
 const runtimeRef=/(^|\/)\.agents\/orchestration\/runtime(?:\/|$)/i;
 const EXPLORE='mcp__codegraph_explore';
-const queryRoles=new Set(['planner','implementer','worker']);
 const queryUsage=`only one literal ${EXPLORE} call is allowed in bash: -h, or 'query' or --query 'query' with optional --maxFiles N and --projectPath 'dir'; use --query instead of JSON, and no other flags, composition, expansion or tool fields`;
 // One whole shell word: single-quoted, double-quoted without expansion, or bare.
 const shellWord=/'([^'\x00-\x1f\x7f]*)'|"([^"$`\\!\x00-\x1f\x7f]*)"|([\w./:@,+-]+)/;
@@ -164,6 +164,11 @@ function exploreShell(input) {
   }
   return exploreFields(args);
 }
+const asksExplore=input=>typeof input?.command==='string' && input.command.startsWith(EXPLORE);
+function byPolicy(role,check) {
+  try { return check(); }
+  catch(error) { throw Error(bashRefusal(role,error.message)); }
+}
 // The server picks the nearest index, so an unsafe nearer one refuses instead of
 // being skipped, and the search stops at the pinned root.
 function requireIndex(root,dir,checked) {
@@ -224,15 +229,28 @@ function requireCurrent(child,ctx) {
   requireScope(ctx.agent.depth===1 && child.item.role===ctx.agent.name && child.session===identity(ctx),'wrong scoped child identity');
   child.requireLive();
 }
-/** Whether a live pinned planner, implementer or worker makes one valid CodeGraph
- * call. False without a pin or for another tool; an invalid call throws. Admission
- * is not rechecked here: only the core hook refreshes the inventory. */
-export function pinnedQuery(event,ctx) {
+/** Whether a live pinned writer may run this bash call. False without a pin; a refused
+ * call throws. Admission is not rechecked here: only the core hook refreshes the inventory. */
+export function pinnedBash(event,ctx) {
   const child=currentChild(ctx);
   return Boolean(child) && refusing(event.toolName,()=>writerNext(child,ctx),()=>{
     requireCurrent(child,ctx);
-    return child.query(event);
+    child.bash(event.input,ctx);
+    return true;
   });
+}
+/** One call at level `inspect`, for a pinned writer or the unpinned reviewer. Throws the refusal. */
+export function inspectBash(role,input,root,cwd,checked,shellRuntime) {
+  const query=byPolicy(role,()=>{
+    const explore=asksExplore(input);
+    // The field check below judges cwd and async, which the query form itself excludes.
+    const call=explore ? exploreShell({...input,cwd:null,async:null}) : undefined;
+    requireInspectFields(input,root,cwd);
+    if(!explore) requireInspectView(input.command);
+    return call;
+  });
+  if(query) requireIndex(root,query.projectPath,checked);
+  shellRuntime(role,input,cwd,root);
 }
 
 export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRuntime) {
@@ -260,11 +278,26 @@ export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRu
     try { writerWindow(row.root,[row],ctx); }
     catch(error) { finish(row); throw error; }
   }
-  function query(row,{toolName:tool,input}) {
-    if(!queryRoles.has(row.item.role) || tool!=='bash' && tool!==EXPLORE) return false;
-    const call=tool==='bash' ? exploreShell(input) : exploreFields(input);
-    if(call) requireIndex(row.root,call.projectPath,checked);
-    return true;
+  function literalQuery(role,root,input) {
+    const query=byPolicy(role,()=>{
+      if(!asksExplore(input)) throw Error('another command');
+      return exploreShell(input);
+    });
+    if(query) requireIndex(root,query.projectPath,checked);
+  }
+  /** The configured bash right of a pinned writer. Throws the refusal. */
+  function bash({root,item:{role}},input,ctx) {
+    const level=bashLevel(role), cwd=typeof ctx.cwd==='string' && path.isAbsolute(ctx.cwd) ? ctx.cwd : root;
+    if(level==='codegraph') {
+      literalQuery(role,root,input);
+      if(role==='tester') shellRuntime(role,input,cwd,root);
+      return;
+    }
+    // A literal query may mention a runtime path, so it passes before the runtime scan;
+    // any other call, a failed query included, is judged by its level below.
+    if(role!=='tester') try { return literalQuery(role,root,input); } catch {}
+    if(level==='inspect') inspectBash(role,input,root,cwd,checked,shellRuntime);
+    else shellRuntime(role,input,cwd,root);
   }
   // All items are judged before any reservation exists, so one bad item
   // starts nothing. Readers need no line; writers need exactly one.
@@ -288,7 +321,7 @@ export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRu
         const row={role,root,index,status:'reserved',item:{role,targets}};
         row.requireLive=()=>liveDeclared(row);
         row.validate=ctx=>validateDeclared(row,ctx);
-        row.query=event=>query(row,event);
+        row.bash=(input,ctx)=>bash(row,input,ctx);
         return row;
       } catch(error) {
         throw Error(`item ${index} (${role}): ${error.message}; correct it with exactly one line "TARGETS: <relative/path>, <dir/prefix*.ext>" naming ${kind} files`);
@@ -404,21 +437,23 @@ export function createScopeGuard(pi,getRoot,checked,mapTargets,isRuntime,shellRu
     if(readable(tool,input)) return true;
     // A message changes no file, so it needs the live pin but no inventory refresh.
     if(plainMessage(event)) return true;
-    if(child.query(event)) {
+    // The host bridge was already denied before this check; edit/write stay pinned to the
+    // declared files below. Bash at level full gets main's literal runtime classifier only:
+    // writes to other non-runtime paths stay cooperative, not exact-target enforcement.
+    if(tool==='bash') {
+      // A restricted call the policy refuses must not revoke the pin.
+      const full=bashLevel(item.role)==='full';
+      if(full) child.validate(ctx);
+      child.bash(input,ctx);
+      if(!full) child.validate(ctx);
+      return true;
+    }
+    if(tool===EXPLORE) {
+      requireScope(item.role!=='tester','testers run this query through bash');
+      requireIndex(root,exploreFields(input).projectPath,checked);
       child.validate(ctx);
       return true;
     }
-    // An admitted tester runs its test commands through ordinary bash while
-    // its declaration is live. The host bridge was already denied before
-    // this check; edit/write stay pinned to the declared test files below.
-    // Bash gets main's literal runtime classifier only: writes to other
-    // non-runtime paths stay cooperative, not exact-target enforcement.
-    if(tool==='bash' && item.role==='tester') {
-      child.validate(ctx);
-      shellRuntime(input,typeof ctx.cwd==='string' && path.isAbsolute(ctx.cwd) ? ctx.cwd : root,root);
-      return true;
-    }
-    requireScope(tool!==EXPLORE,'testers run this query through bash');
     requireScope(tool==='write' || tool==='edit','use only declared edits; no other shell or delegation');
     requireScope(!/^[a-z][\w+.-]+:\/\//i.test(input?.path),'the only device target is a write with exactly path "agent://Main", string content and optional string i');
     child.validate(ctx);

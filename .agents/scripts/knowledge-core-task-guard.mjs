@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { digest, physical } from './advisor-session.mjs';
-import { createScopeGuard } from './knowledge-scope-guard.mjs';
+import { createScopeGuard, inspectBash } from './knowledge-scope-guard.mjs';
 
 const ROOT = '.agents/orchestration/runtime/';
 const writers = new Set(['implementer','tester','worker']);
@@ -512,7 +512,7 @@ function checkpointCommand(input,root) {
   } catch { return false; }
   return given.size===0;
 }
-/** The literal shell policy shared by main and an admitted external tester:
+/** The literal shell policy shared by main, pinned external writers and the reviewer:
  * refuse a command naming runtime state of any worktree, or a mutating command
  * whose working directory (ctx.cwd plus the call's cwd) is runtime state.
  * `effect` is mainEffect's `{shell,cwd}`. Throws the refusal. */
@@ -524,6 +524,16 @@ function shellRuntime(who,effect,cwd,root) {
     throw Error(`${who} commands may not name workflow runtime state of any worktree; the whole command is refused`);
   if(runtimeHit(dirs,base,false) && shellMutates(effect.shell))
     throw Error(`${who} may not run a mutating command from workflow runtime state; the whole command is refused`);
+}
+function childShellRuntime(role,input,cwd,root) {
+  const effect=mainEffect('bash',input);
+  if(!effect) throw Error(`${role} bash needs a literal command`);
+  shellRuntime(role,effect,cwd,root);
+}
+/** One `inspect` call of a depth-one reviewer, which has no pin. Throws the refusal. */
+export function inspectReviewerBash(input,ctx) {
+  const root=attachedCoreRoot(ctx);
+  inspectBash('code_reviewer',input,root,root,checked,childShellRuntime);
 }
 // `>|` is one redirection, not a pipe that would start a new segment.
 const shellWords=command=>typeof command==='string' ? shellSegments(command.replace(/>\|/g,'>')) : [command.map(String)];
@@ -716,12 +726,7 @@ function commandAt(command,workspace) {
 export function createCoreTaskGuard(pi) {
   const claims=new Map(), calls=new Map();
   let root, owner, bound;
-  const scopes=createScopeGuard(pi,()=>root,checked,mapTargets,(base,file)=>runtimeHit(runtimeDirs(base),file,true),
-    (input,cwd,base)=>{
-      const effect=mainEffect('bash',input);
-      if(!effect) throw Error('tester bash needs a literal command');
-      shellRuntime('tester',effect,cwd,base);
-    });
+  const scopes=createScopeGuard(pi,()=>root,checked,mapTargets,(base,file)=>runtimeHit(runtimeDirs(base),file,true),childShellRuntime);
   /** Grant the checkout to an authenticated channel; returns the revocation of this grant alone. */
   function attach(ctx,request) {
     const base=attachedCoreRoot(ctx);

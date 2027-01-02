@@ -1,0 +1,7 @@
+{
+  "planner": "inspect",
+  "worker": "inspect",
+  "code_reviewer": "inspect",
+  "implementer": "full",
+  "tester": "full"
+}

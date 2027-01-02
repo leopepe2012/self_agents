@@ -6,12 +6,13 @@
  * role should never need at runtime.
  */
 
-import { bridgeDenied, classifyMainEffect, classifyMcpToolName, delegatedRoot, localSuite, mapTargets } from "../../.agents/scripts/knowledge-core-task-guard.mjs";
-import { pinnedQuery } from "../../.agents/scripts/knowledge-scope-guard.mjs";
+import { bridgeDenied, classifyMainEffect, classifyMcpToolName, delegatedRoot, inspectReviewerBash, localSuite, mapTargets } from "../../.agents/scripts/knowledge-core-task-guard.mjs";
+import { pinnedBash } from "../../.agents/scripts/knowledge-scope-guard.mjs";
+import { bashRefusal, isAllowedWorkerBash, isSafeInspectionBash, policyWarning } from "../../.agents/scripts/omp-bash-policy.mjs";
 
 // The MCP verb policy lives with main's effect classifier; this hook's role
 // checks and the nested guard consume the same classification.
-export { classifyMcpToolName };
+export { classifyMcpToolName, isAllowedWorkerBash, isSafeInspectionBash };
 
 export const CANONICAL_READ_ONLY_ROLES = new Set([
   "thinker",
@@ -36,18 +37,6 @@ const FILE_MUTATION_TOOLS = new Set([
   "notebook_edit",
 ]);
 
-const SAFE_GIT_SUBCOMMANDS = new Set([
-  "diff",
-  "grep",
-  "log",
-  "ls-files",
-  "merge-base",
-  "name-rev",
-  "rev-parse",
-  "show",
-  "status",
-]);
-
 function normalizeRole(ctx) {
   return String(ctx?.agent?.name ?? "").trim().toLowerCase();
 }
@@ -68,76 +57,6 @@ function classifyXdMcpCall(toolName, input) {
     device,
     classification: classifyMcpToolName(device),
   };
-}
-
-function shellWords(command) {
-  return String(command)
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-}
-
-export function isSafeInspectionBash(command) {
-  const raw = String(command ?? "").trim();
-  if (!raw) return false;
-
-  // Fail closed for composition, redirection, substitution, and multiline
-  // commands. Protected roles have read/grep/glob tools for composition.
-  if (/[\n\r;&|<>]/.test(raw) || /\$\(|`/.test(raw)) return false;
-
-  if (raw === "pwd") return true;
-
-  const words = shellWords(raw);
-  if (words[0] !== "git") return false;
-
-  // Permit common global git options before the subcommand, without trying to
-  // implement a full git parser. Options that require a following value are
-  // handled explicitly.
-  let index = 1;
-  while (index < words.length && words[index].startsWith("-")) {
-    const option = words[index];
-    if (option === "-C" || option === "--git-dir" || option === "--work-tree") {
-      index += 2;
-    } else if (
-      option.startsWith("--git-dir=") ||
-      option.startsWith("--work-tree=") ||
-      option === "--no-pager" ||
-      option === "--paginate" ||
-      option === "-P"
-    ) {
-      index += 1;
-    } else {
-      return false;
-    }
-  }
-
-  const subcommand = words[index];
-  return SAFE_GIT_SUBCOMMANDS.has(subcommand);
-}
-
-export function isAllowedWorkerBash(command, workspace) {
-  let raw = String(command ?? "").trim();
-  // The live gate verifies the physical cwd. Inspect the remaining command
-  // independently; a cwd prefix cannot widen the compile/inspection allowlist.
-  if(workspace) {
-    const prefix=`cd "${workspace}" &&`;
-    if(!raw.startsWith(prefix) || /[$"`\r\n]/.test(workspace)) return false;
-    raw=raw.slice(prefix.length).trim();
-  }
-  if (!raw || /[\n\r;&|<>`]/.test(raw) || /\$\(/.test(raw)) return false;
-  if (/(?:--output(?:=|\s)|--ext-diff|--pre(?:=|\s)|--pre-glob|--exec-path)/.test(raw)) return false;
-  if (isSafeInspectionBash(raw)) return true;
-  const words = shellWords(raw);
-  if (["rg", "grep", "cat", "head", "tail", "ls", "wc", "pwd"].includes(words[0])) {
-    return !words.some((arg, index) => index > 0 && arg.startsWith("-") && !["-n", "-l", "--files", "--fixed-strings", "-F"].includes(arg));
-  }
-  // Bounded build commands can run project hooks; filesystem isolation is
-  // still a separate concern and the parent must review the actual delta.
-  if (["mvn", "./mvnw"].includes(words[0])) {
-    return words.includes("compile") && words.slice(1).every(arg => ["-q", "-DskipTests", "-DskipTests=true", "compile"].includes(arg));
-  }
-  if (words[0] === "node") return words.length === 3 && words[1] === "--check" && !words[2].startsWith("-");
-  return false;
 }
 
 function staticTarget(role, name, routed) {
@@ -258,14 +177,23 @@ export function boundaryToolCall(event, ctx) {
   const routed = ctx.agent?.kind === "sub" && (["implementer","tester","planner","worker"].includes(role) ||
     role==="explorer" && ctx.agent.depth===2);
   let workspace;
-  // Only a worker with a live pin is exempt from the worker allowlist, for one
-  // CodeGraph call; the role or `routed` alone is not enough. The core check
-  // already rechecked admission.
+  // Only a worker with a live pin gets its configured bash level instead of the worker
+  // allowlist; the role or `routed` alone is not enough. The core check already
+  // rechecked admission.
   if (role === "worker" && event?.toolName === "bash") {
     try {
       workspace = ctx.cwd ? delegatedRoot(ctx) : undefined;
-      if (!workspace && !bridgeDenied("bash", event.input) && pinnedQuery(event, ctx)) return undefined;
+      if (!workspace && !bridgeDenied("bash", event.input) && pinnedBash(event, ctx)) return undefined;
     } catch (error) { return { block: true, reason: error.message }; }
+  }
+  // The Git and pwd accepts of evaluateToolCall come first and ignore tool fields.
+  if (role === "code_reviewer" && event?.toolName === "bash" && ctx.agent?.kind === "sub" && ctx.agent.depth === 1 &&
+    !bridgeDenied("bash", event.input) && !isSafeInspectionBash(event.input?.command)) {
+    try {
+      if (policyWarning) throw Error(bashRefusal(role));
+      inspectReviewerBash(event.input, ctx);
+      return undefined;
+    } catch (error) { return { block: true, reason: `bash: ${error.message}; use read or grep, or ask main` }; }
   }
   const reason = evaluateToolCall(role, event?.toolName, event?.input, routed, workspace);
   if (reason) return { block: true, reason };

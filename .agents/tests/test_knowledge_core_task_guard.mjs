@@ -7,8 +7,9 @@ import crypto from 'node:crypto';
 import cp from 'node:child_process';
 import readline from 'node:readline';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
 import { createCoreTaskGuard, coreNestedReason, reserveCoreWriter, releaseCoreWriter, bridgeDenied } from '../scripts/knowledge-core-task-guard.mjs';
 import * as advisorSession from '../scripts/advisor-session.mjs';
 import nestedDelegationGuard, { ENVELOPE_BEGIN, ENVELOPE_END, evaluateNestedWorkerTool, nestedChildId } from '../../.omp/extensions/nested-delegation-guard.mjs';
@@ -3259,6 +3260,7 @@ function cgRefusals(title, arrange) {
     assert.equal(verdict.block, true, 'allowed');
     assert.equal(verdict.hook, row.hook);
     assert.match(verdict.reason, row.anchor, `${row.anchor} missing in: ${verdict.reason}`);
+    if (row.absent) assert.doesNotMatch(verdict.reason, row.absent, `${row.absent} present in: ${verdict.reason}`);
   }));
   test(`cg-access: ${title} - reason names the tool and a usable next step`, t => run(t, (verdict, row) => {
     assert.equal(verdict.block, true, 'allowed');
@@ -3298,7 +3300,7 @@ test('cg-access: PRE-O-001 live planner, implementer and worker run one literal 
 cgRefusals('PRE-O-002 nonliteral or unsupported bash', async t => {
   const { f, guard, child } = await cgWriters(t, ['worker', 'planner']);
   const root = f.root.replaceAll('\\', '/');
-  const commands = ['mcp__codegraph_search x', 'ls', `/usr/bin/${CG} x`, 'codegraph sync', `A=1 ${CG} x`,
+  const commands = ['mcp__codegraph_search x', `/usr/bin/${CG} x`, 'codegraph sync', `A=1 ${CG} x`,
     `env ${CG} x`, `command ${CG} x`, `cd . && ${CG} x`, `${CG} x ; ${CG} y`, `${CG} x && ls`, `${CG} x || ls`,
     `${CG} x | cat`, `${CG} x &`, `${CG} x\nls`, `(${CG} x)`, `${CG} x > out`, `${CG} x >> out`, `${CG} x >| out`,
     `${CG} x 2>&1`, `${CG} x < in`, `${CG} x <<EOF\ny\nEOF`, `${CG} x <<< y`, `${CG} <(ls)`,
@@ -3312,13 +3314,18 @@ cgRefusals('PRE-O-002 nonliteral or unsupported bash', async t => {
       `x --projectPath '${root}' --projectPath '${root}'`, 'x --verbose', '--q x', '--query=x', 'x --maxFiles=5',
       '-h x', '--help --maxFiles 5', '--help -h'].map(args => `${CG} ${args}`.trim())];
   const json = [`${CG} -j '{"query":"x"}'`, `${CG} --json '{"query":"x"}'`, `${CG} x --json`];
-  const fields = [{ name: 'svc' }, { ready: { log: 'up' } }, { notify: 'x' }, { cwd: '.' }, { extra: 1 },
+  // `ls` and a query with cwd '.' are inspect positives now; their codegraph refusals live in role-bash:.
+  const fields = [{ name: 'svc' }, { ready: { log: 'up' } }, { notify: 'x' }, { extra: 1 },
     { pty: true }, { timeout: '5' }, { timeout: Infinity }, { i: 5 }];
   const says = [/\bbash\b/, /mcp__codegraph_explore|agent:\/\/Main|--query/];
   // A count without a query is well-formed shell; the field rule refuses it.
-  const row = (role, label, input, extra = []) => ({ label, hook: 'core', says: [...says, ...extra],
-    anchor: input.command === `${CG} --maxFiles 5` ? cgDirectUsage : cgUsage,
-    call: () => cgCall(guard, child[role].ctx, 'bash', input) });
+  // Only input starting with the explore tool gets its syntax; anything else gets the policy reason alone.
+  const row = (role, label, input, extra = []) => input.command.startsWith(CG)
+    ? { label, hook: 'core', says: [...says, ...extra],
+      anchor: input.command === `${CG} --maxFiles 5` ? cgDirectUsage : cgUsage,
+      call: () => cgCall(guard, child[role].ctx, 'bash', input) }
+    : { label, hook: 'core', says: [/\bbash\b/, /\.omp\/bash-policy\.json/], anchor: /\.omp\/bash-policy\.json/, absent: cgUsage,
+      call: () => cgCall(guard, child[role].ctx, 'bash', input) };
   const pipe = { command: `${CG} x | cat` };
   return [
     ...commands.map(command => row('worker', JSON.stringify(command), { command })),
@@ -3367,7 +3374,7 @@ const cgOmitted = [['flag omitted', 'bash', { command: `${CG} x` }], ['direct om
   ['direct null', CG, { query: 'x', projectPath: null }]];
 // Every directory that must be refused has its own index where possible, so only its location can refuse it.
 async function cgPaths(t) {
-  const { f, guard, child } = await cgWriters(t, ['implementer']);
+  const { f, guard, child } = await cgWriters(t, ['worker']);
   const at = (...parts) => path.join(f.root, ...parts);
   const outside = path.join(f.base, 'outside'), sibling = path.join(f.base, 'repo-other');
   for (const dir of [f.base, outside, sibling, at('nearer'), at('.git'), at('.agents/orchestration/runtime/probe')])
@@ -3378,7 +3385,7 @@ async function cgPaths(t) {
   cgIndex(path.join(outside, 'child'));
   fs.mkdirSync(at('linked'));
   fs.symlinkSync(path.join(outside, '.codegraph'), at('linked/.codegraph'), 'junction');
-  const ctx = child.implementer.ctx;
+  const ctx = child.worker.ctx;
   return { f, guard, ctx, at, outside, sibling };
 }
 
@@ -3423,7 +3430,7 @@ cgRefusals('PRE-O-004 unsafe projectPath', async t => {
 cgRefusals('PRE-O-004 missing or unsafe root index', async t => {
   const fixtures = {};
   for (const kind of ['only above root', 'index is a directory', 'index is a junction', 'index is a file link']) {
-    const { f, guard, child } = await cgWriters(t, ['implementer'], { index: false });
+    const { f, guard, child } = await cgWriters(t, ['worker'], { index: false });
     const at = (...parts) => path.join(f.root, ...parts);
     const outside = path.join(f.base, 'outside');
     cgIndex(f.base);
@@ -3438,7 +3445,7 @@ cgRefusals('PRE-O-004 missing or unsafe root index', async t => {
         continue;
       }
     }
-    fixtures[kind] = { guard, ctx: child.implementer.ctx, root: f.root };
+    fixtures[kind] = { guard, ctx: child.worker.ctx, root: f.root };
   }
   return Object.entries(fixtures).flatMap(([kind, { guard, ctx, root }]) =>
     [...cgOmitted, ...Object.entries(cgTransports).map(([name, call]) => [`${name} explicit root`, ...call(root)])]
@@ -3478,10 +3485,10 @@ test('cg-access: PRE-O-004 no lookup passes through a junction in projectPath', 
 });
 
 test('cg-access: PRE-O-004 control: path and index anchors are absent from usage errors', async t => {
-  const { guard, child } = await cgWriters(t, ['implementer']);
+  const { guard, child } = await cgWriters(t, ['worker']);
   const texts = [];
-  for (const [tool, input] of [['bash', { command: 'ls' }], [CG, { query: ' ' }]])
-    texts.push((await cgCall(guard, child.implementer.ctx, tool, input)).reason);
+  for (const [tool, input] of [['bash', { command: `${CG} x | cat` }], [CG, { query: ' ' }]])
+    texts.push((await cgCall(guard, child.worker.ctx, tool, input)).reason);
   assert.match(texts[0], cgUsage);
   assert.match(texts[1], cgDirectUsage);
   for (const text of texts) assert.doesNotMatch(text, /needs a safe \.codegraph\/codegraph\.db index/);
@@ -3497,7 +3504,7 @@ test('cg-access: PRE-O-004 a directory or junction that differs only in case is 
       unavailable = String(error.stdout ?? '').trim() || String(error.stderr ?? '').trim() || error.message;
     }
   };
-  const { f, guard, child } = await cgWriters(t, ['implementer'], { prepare });
+  const { f, guard, child } = await cgWriters(t, ['worker'], { prepare });
   if (!enabled) return t.skip(`cg-access gap: no case-sensitive directory (${unavailable}), case aliases not covered`);
   const sibling = path.join(f.base, 'REPO'), alias = path.join(f.base, 'Repo'), own = path.join(f.root, 'sub');
   assert.equal(fs.existsSync(sibling), false, `${f.base} is not case-sensitive: REPO resolves to repo`);
@@ -3506,7 +3513,7 @@ test('cg-access: PRE-O-004 a directory or junction that differs only in case is 
   fs.mkdirSync(own);
   fs.symlinkSync(f.root, alias, 'junction');
   assert.deepEqual(fs.readdirSync(f.base).filter(name => name.toLowerCase() === 'repo').sort(), ['REPO', 'Repo', 'repo']);
-  const ctx = child.implementer.ctx, anchor = cgIndexRefusal('a link or a different directory');
+  const ctx = child.worker.ctx, anchor = cgIndexRefusal('a link or a different directory');
   const refused = (tool, input) => async () => {
     const verdict = await cgCall(guard, ctx, tool, input);
     assert.equal(verdict.block, true, 'allowed');
@@ -3537,9 +3544,9 @@ cgRefusals('PRE-O-005 readers and the direct tester query', async t => {
     ...Object.entries(readers).flatMap(([role, reader]) => [
       { label: `${role} direct`, hook: 'core', anchor: /read-only agent/, says: [/mcp__codegraph_explore/, next],
         call: () => cgCall(guard, reader.ctx, CG, { query: 'x' }) },
-      { label: `${role} bash`, hook: role === 'code_reviewer' ? 'boundary' : 'core',
-        anchor: role === 'code_reviewer' ? /code_reviewer bash/ : /read-only agent/,
-        says: [/\bbash\b/, next], call: () => cgCall(guard, reader.ctx, 'bash', { command: `${CG} x` }) }]),
+      // A depth-one code_reviewer may run the query under inspect: see the role-bash: reviewer tests.
+      ...(role === 'code_reviewer' ? [] : [{ label: `${role} bash`, hook: 'core', anchor: /read-only agent/,
+        says: [/\bbash\b/, next], call: () => cgCall(guard, reader.ctx, 'bash', { command: `${CG} x` }) }])]),
     { label: 'tester direct', hook: 'core', anchor: /testers run this query through bash/, says: [/mcp__codegraph_explore/, /\b(bash|main)\b/i],
       call: () => cgCall(guard, child.tester.ctx, CG, { query: 'x' }) },
   ];
@@ -4590,3 +4597,506 @@ test('graph-state: VP-008 control: read-only nested worker and explorer inspect 
     assert.equal(n.liveMarker(), false);
   }
 });
+
+// ---- role-bash: role-based OMP bash policy (PRE-001; red until the policy ships) ----
+// Each policy is one temporary copy of the hook trees with its own .omp/bash-policy.json, so the
+// loaded hooks read that file. Fixtures are built once per policy and shared by the rows. Verdicts
+// only: no submitted command is ever executed.
+const RB_POLICY = '.omp/bash-policy.json';
+const rbCleanups = [];
+const rbT = { after: fn => rbCleanups.push(fn) };
+after(async () => { for (const fn of rbCleanups.splice(0).reverse()) await fn(); });
+const rbPolicy = level => ({ planner: level, worker: level, implementer: level, tester: level, code_reviewer: 'inspect' });
+const rbInvalid = {
+  absent: null, 'malformed JSON': '{"planner":',
+  incomplete: (({ tester, ...rest }) => rest)(rbPolicy('inspect')),
+  'extra role': { ...rbPolicy('inspect'), thinker: 'inspect' },
+  'unknown level': { ...rbPolicy('inspect'), planner: 'root' },
+  'reviewer full': { ...rbPolicy('inspect'), code_reviewer: 'full' },
+  'reviewer codegraph': { ...rbPolicy('inspect'), code_reviewer: 'codegraph' },
+};
+// `policy`: object or raw text to write, null for an absent file.
+function rbTree(policy) {
+  const dir = tempDir('role-bash-');
+  rbT.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const ref of ['.agents/scripts', '.omp/extensions'])
+    fs.cpSync(path.join(REPO_ROOT, ref), path.join(dir, ref), { recursive: true });
+  const file = path.join(dir, RB_POLICY);
+  const put = value => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+  };
+  if (policy !== null) put(policy);
+  return { dir, file, put, url: ref => pathToFileURL(path.join(dir, ref)).href };
+}
+async function rbWriters(policy, { index = true, prepare } = {}) {
+  const tree = rbTree(policy);
+  const { createCoreTaskGuard } = await import(tree.url('.agents/scripts/knowledge-core-task-guard.mjs'));
+  const { default: edge } = await import(tree.url('.omp/extensions/enforce-agent-boundaries.mjs'));
+  const handlers = new Map();
+  edge({ on: (name, callback) => handlers.set(name, callback) });
+  const f = p2v016Root(rbT, { prepare });
+  if (index) f.write('.codegraph/codegraph.db', '');
+  const guard = createCoreTaskGuard({});
+  guard.attach(f.main(), () => { throw Error('unexpected host channel request'); });
+  rbT.after(() => guard.shutdown());
+  const roles = CG_WRITERS;
+  const d = await p2v016Dispatch(f, guard, roles.map(role => p2v016Task(role, p2v016Line(CG_FILES[role]))));
+  p2v016Admitted(d, 'role-bash writers');
+  const child = {};
+  for (const [i, role] of roles.entries()) child[role] = await p2v016Start(f, guard, d, i, `rb-${role}`);
+  const r = await p2v016Dispatch(f, guard, [{ agent: 'code_reviewer', task: 'write_intent: none' }]);
+  p2v016Admitted(r, 'role-bash reviewer');
+  child.code_reviewer = await p2v016Start(f, guard, r, 0, 'rb-code_reviewer');
+  const outside = path.join(f.base, 'outside');
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(f.root, 'escape'), 'junction');
+  return { tree, f, guard, child, outside, boundary: handlers.get('tool_call') };
+}
+const rbFixtures = new Map();
+const rbFixture = (key, policy, options) => {
+  if (!rbFixtures.has(key)) rbFixtures.set(key, rbWriters(policy, options));
+  return rbFixtures.get(key);
+};
+const rbLevels = ['codegraph', 'inspect', 'full'];
+const rbLevelFixture = level => rbFixture(level, rbPolicy(level));
+// The configured order is core then boundary; `reverse` runs the boundary first. Both get the original event.
+async function rbAsk(w, role, input, { reverse = false, ctx = w.child[role].ctx } = {}) {
+  const event = { toolName: 'bash', input, toolCallId: `rb-${++cgSeq}` };
+  const core = async () => {
+    const v = await w.guard.guardWrite(event, ctx);
+    return v?.block ? { block: true, hook: 'core', reason: v.reason } : null;
+  };
+  const edge = async () => {
+    const v = await w.boundary(event, ctx);
+    return v?.block ? { block: true, hook: 'boundary', reason: v.reason } : null;
+  };
+  for (const step of reverse ? [edge, core] : [core, edge]) {
+    const v = await step();
+    if (v) return v;
+  }
+  return { block: false };
+}
+const rbAllow = (w, role, input, options) => async () => {
+  const v = await rbAsk(w, role, input, options);
+  assert.equal(v.block, false, `${v.hook} refused: ${v.reason}`);
+};
+// A policy refusal names role, effective level, the file and a remedy, and shows no explore syntax.
+const rbIdentity = (role, level) => [new RegExp(`\\b${role}\\b`), new RegExp(`\\b${level}\\b`),
+  /\.omp\/bash-policy\.json/, /\b(restart|raise|edit|set)\b/i];
+const rbRefuse = (w, role, level, input, options) => async () => {
+  const v = await rbAsk(w, role, input, options);
+  assert.equal(v.block, true, 'allowed');
+  if (!level) return;
+  for (const pattern of rbIdentity(role, level)) assert.match(v.reason, pattern, `${pattern} missing in: ${v.reason}`);
+  assert.doesNotMatch(v.reason, cgUsage, `explore syntax shown for an unrelated command: ${v.reason}`);
+};
+const RB_VIEWS = ['git status', 'git diff -U0', 'git diff --no-index a b', 'cat README.md', 'ls -la', 'ls', 'head -20 f',
+  'rg -n -i x', 'tail f', 'wc f', 'grep x f', 'pwd', 'git diff HEAD~1', 'git show HEAD^',
+  "grep -rn --include='*.js' x .", 'git log --format="%h %s"', "rg -n 'a|b' src", 'rg -n "a|b" src', 'cat *.md'];
+const RB_FULL_ONLY = ['ls && pwd', 'ls | wc', 'ls > out', 'mvn compile', './mvnw compile', 'rg "--pre"=sh x',
+  'rg --hostname-bin=x x', 'rg -nz x', 'rg --search-zip x', 'cat $HOME/x', 'cat {a,b}', 'cat "$(pwd)"', "git grep 'a|b'",
+  'git diff --output=x', 'git diff --ext-diff', 'git grep -Osh x', 'git grep -nOsh x', 'git grep --op=sh x',
+  'git grep --open-files-in-pager=sh x', 'git -C . status', 'git --git-dir=x status', 'git --work-tree=x status',
+  'git --paginate status', 'git diff "--out"put=x', 'git diff "--output=x"'];
+// Unquoted `*` in an option-like word may expand into a refused Git/rg option after the check.
+const RB_STAR_ALLOW = ['rg x src/*.js', 'git diff -- *.js', 'rg x -- *.js', "git diff -- '*.js'", "rg -g '*.js' x",
+  'cat *.md', 'ls *.js', 'grep x *.js'];
+const RB_STAR_REFUSE = ['git diff --out*', 'rg x *', 'rg x *.js', 'git diff *.js', 'git grep -e -- -O*'];
+const RB_FIELDS_INSPECT = [{ async: false }, { pty: false }, { i: 'Reading' }, { timeout: 30 },
+  { name: null, ready: null, notify: null, cwd: null, pty: null, timeout: null }, { cwd: '.' }, { cwd: 'src' }];
+const RB_FIELDS_FULL = [{ cwd: '..' }, { cwd: 'escape' }, { pty: true }, { async: true }, { env: { A: '1' } },
+  { name: 'svc' }, { ready: { log: 'up' } }, { notify: 'x' }, { i: 5 }, { timeout: '5' }];
+const RB_QUERY = `${CG} x`;
+const RB_RUNTIME_QUERY = `${CG} '.agents/orchestration/runtime/x.json'`;
+
+for (const level of rbLevels) {
+  test(`role-bash: PRE-O-002 ${level} level passes exactly its matrix through both hooks`, async () => {
+    const w = await rbLevelFixture(level);
+    const view = level !== 'codegraph', full = level === 'full';
+    const rows = [];
+    const expect = (role, allowed, input) => rows.push([`${role} ${allowed ? 'allow' : 'refuse'} ${JSON.stringify(input)}`,
+      allowed ? rbAllow(w, role, input) : rbRefuse(w, role, level, input)]);
+    for (const role of CG_WRITERS) {
+      expect(role, true, { command: RB_QUERY });
+      expect(role, true, { command: `${CG} --help` });
+      for (const command of RB_VIEWS) expect(role, view, { command });
+      for (const command of RB_FULL_ONLY) expect(role, full, { command });
+      for (const field of RB_FIELDS_INSPECT) expect(role, view, { command: 'cat README.md', ...field });
+      for (const field of [...RB_FIELDS_FULL, { cwd: w.outside }]) expect(role, full, { command: 'cat README.md', ...field });
+      // An explore query with cwd '.' is an inspect envelope; the codegraph level keeps the old field rule.
+      rows.push([`${role} ${level} query with cwd`, view
+        ? rbAllow(w, role, { command: RB_QUERY, cwd: '.' }) : rbRefuse(w, role, null, { command: RB_QUERY, cwd: '.' })]);
+      expect(role, view, { command: `cat '${w.outside.replaceAll('\\', '/')}/x.txt'` });
+    }
+    for (const role of ['planner', 'worker']) {
+      for (const command of RB_STAR_ALLOW) expect(role, view, { command });
+      for (const command of RB_STAR_REFUSE) expect(role, full, { command });
+    }
+    await cgRows(rows);
+  });
+}
+
+test('role-bash: CR-001 inspect refuses a case-only sibling cwd but allows physical checkout aliases', async t => {
+  let enabled = false, unavailable;
+  const prepare = base => {
+    try {
+      execFileSync('fsutil', ['file', 'setCaseSensitiveInfo', base, 'enable'], { stdio: 'pipe' });
+      enabled = true;
+    } catch (error) {
+      unavailable = String(error.stdout ?? '').trim() || String(error.stderr ?? '').trim() || error.message;
+    }
+  };
+  const w = await rbWriters(rbPolicy('inspect'), { prepare });
+  if (!enabled) return t.skip(`CR-001: cannot enable case-sensitive fixture (${unavailable})`);
+  const sibling = path.join(w.f.base, 'REPO'), alias = path.join(w.f.base, 'Repo');
+  assert.equal(fs.existsSync(sibling), false, 'fixture must distinguish repo and REPO');
+  fs.mkdirSync(sibling);
+  fs.mkdirSync(path.join(sibling, 'src'));
+  fs.symlinkSync(w.f.root, alias, 'junction');
+  await cgRows(['planner', 'code_reviewer'].flatMap(role => [
+    ...[sibling, path.join(sibling, 'src')].map(cwd =>
+      [`${role} sibling`, rbRefuse(w, role, 'inspect', { command: 'cat README.md', cwd })]),
+    ...[w.f.root, path.join(w.f.root, 'src'), alias, path.join(alias, 'src')].map(cwd =>
+      [`${role} checkout`, rbAllow(w, role, { command: 'cat README.md', cwd })]),
+  ]));
+  const ordinary = await rbLevelFixture('inspect');
+  const otherSpelling = path.join(path.dirname(ordinary.f.root), 'REPO');
+  assert.equal(fs.realpathSync.native(otherSpelling), fs.realpathSync.native(ordinary.f.root));
+  await cgRows(['planner', 'code_reviewer'].map(role =>
+    [`${role} same directory spelling`, rbAllow(ordinary, role, { command: 'cat README.md', cwd: otherSpelling })]));
+});
+
+test('role-bash: CR-002 inspect blocks helper-starting Git options and preserves safe controls and reviewer legacy', async () => {
+  const w = await rbLevelFixture('inspect');
+  const refused = ['git grep --textconv x', 'git grep --textc x', 'git status --help',
+    'git log --show-signature', 'git log --format=%GG', 'git show --pretty="%h %G?"',
+    'git log --remerge-diff', 'git show --diff-merges=remerge', 'git log --diff-merges r',
+    'git diff --textconv', 'git show --textc', 'git log --format="%+G?"',
+    'git log --format="%-G?"', 'git log --format="% G?"'];
+  const allowed = ['git grep --no-textconv x', 'git log --no-show-signature', 'git status -h',
+    'git log --format="%h %s"', 'git log --format="%%G"', 'git log -p'];
+  await cgRows([
+    ...['planner', 'worker'].flatMap(role => [
+      ...refused.map(command => [`${role} refuse ${command}`, rbRefuse(w, role, 'inspect', { command })]),
+      ...allowed.map(command => [`${role} allow ${command}`, rbAllow(w, role, { command })]),
+    ]),
+    ...['git grep --textconv x', 'git status --help', 'git log --show-signature'].map(command =>
+      [`reviewer legacy ${command}`, rbAllow(w, 'code_reviewer', { command })]),
+  ]);
+});
+
+test('role-bash: CR-003 attached diff values keep the path separator without allowing grep option globs', async () => {
+  const w = await rbLevelFixture('inspect');
+  await cgRows(['planner', 'worker'].flatMap(role => [
+    ...['git diff -U0 -- *.js', 'git diff --stat -- *.js'].map(command =>
+      [`${role} ${command}`, rbAllow(w, role, { command })]),
+    [`${role} grep option glob`, rbRefuse(w, role, 'inspect', { command: 'git grep -e -- -O*' })],
+  ]));
+});
+
+for (const [finding, allowed, refused] of [
+  ['CR-005', ["git log --format='%%G'"], [
+    "git log --format='%\u2028%G?'", "git log --format='%\u2029%G?'", "git log --format='%%%G?'",
+  ]],
+  ['CR-006', ["git grep -F -e '--textconv'", "git grep -e '--output' x", "rg -e '--diff-merges' readme.md"], [
+    'git grep -f -e --textconv x', 'git grep -e x --textconv', "git grep -e '--textconv' -Osh",
+    "rg -e '--pre' --pre=sh", 'git grep -e --text* x', 'git grep -e * x', 'git grep -e -- -O*',
+  ]],
+  ['CR-007', ['git diff -Sfoo -- *.js', 'git --no-pager diff -Gfoo -- *.js', 'git log -Sfoo -- *.js'], [
+    'git diff -S -- *.js', 'git grep -Sfoo -- *.js',
+  ]],
+]) {
+  test(`role-bash: ${finding} inspect preserves pattern values and refuses unsafe options`, async () => {
+    const w = await rbLevelFixture('inspect');
+    await cgRows(['planner', 'worker'].flatMap(role => [
+      ...allowed.map(command => [`${role} allow ${command}`, rbAllow(w, role, { command })]),
+      ...refused.map(command => [`${role} refuse ${command}`, rbRefuse(w, role, 'inspect', { command })]),
+    ]));
+  });
+}
+
+test('role-bash: CR-004 a managed depth-one reviewer gains views and queries but not runtime queries', async t => {
+  const output = execFileSync(g1Python, ['-B', '-c', [
+    'import sys,json,unittest',
+    'sys.path.insert(0,sys.argv[1])',
+    'from test_runtime_state_publication import armed_operations_fixture',
+    'root,workflow,state=armed_operations_fixture(unittest.TestCase(), "armed_code_review")',
+    'print(json.dumps(dict(root=str(root),workflow=workflow,stateRef=state)))',
+  ].join('\n'), path.dirname(g1Driver)],
+  { cwd: REPO_ROOT, encoding: 'utf8', timeout: 900000, maxBuffer: 1 << 29 });
+  const source = JSON.parse(output.trim().split('\n').at(-1));
+  t.after(() => removeFixtureRoot(source.root));
+  const g = await g1ClaimedGate(t, source);
+  assert.equal(g.info.boundary.role, 'code_reviewer');
+  fs.mkdirSync(path.join(g.root, '.codegraph'), { recursive: true });
+  fs.writeFileSync(path.join(g.root, '.codegraph/codegraph.db'), '');
+  const toolCallId = 'rb-managed-review';
+  const task = { toolName: 'task', toolCallId, input: { tasks: [{
+    agent: 'code_reviewer',
+    task: `Assignment\nKNOWLEDGE_CORE_BOUNDARY ${g.info.boundary.dispatch_id} ${g.info.active.sha256}`,
+  }] } };
+  assert.notEqual((await g.hooks.get('tool_call')(task, g.ctx))?.block, true);
+  assert.equal(await g.hooks.get('before_subagent_spawn')({
+    parentToolCallId: toolCallId, itemIndex: 0, agent: 'code_reviewer', invocationKind: 'task',
+  }, g.ctx), undefined);
+  const sessionFile = path.join(g.sessions, 'rb-managed-review.jsonl');
+  fs.writeFileSync(sessionFile, '{"type":"session"}\n');
+  await g.events.get('task:subagent:lifecycle')({
+    parentToolCallId: toolCallId, index: 0, agent: 'code_reviewer',
+    id: 'rb-managed-review', sessionFile, status: 'started',
+  });
+  const ctx = { cwd: g.root, agent: { kind: 'sub', name: 'code_reviewer', depth: 1, id: 'rb-managed-review' },
+    sessionManager: { getSessionFile: () => sessionFile } };
+  await cgRows([
+    ...['cat README.md', RB_QUERY].map(command => [command, async () =>
+      assert.notEqual((await g.hooks.get('tool_call')({ toolName: 'bash', toolCallId: `rb-managed-${++cgSeq}`, input: { command } }, ctx))?.block, true)]),
+    ['runtime query', async () => {
+      const v = await g.hooks.get('tool_call')({
+        toolName: 'bash', toolCallId: `rb-managed-${++cgSeq}`, input: { command: RB_RUNTIME_QUERY },
+      }, ctx);
+      assert.equal(v?.block, true);
+      assert.match(v.reason, /runtime|orchestration/i);
+    }],
+  ]);
+});
+
+test('role-bash: CR-004 an ordinary reviewer runtime query is refused by the runtime check', async () => {
+  const w = await rbLevelFixture('inspect');
+  const v = await rbAsk(w, 'code_reviewer', { command: RB_RUNTIME_QUERY });
+  assert.equal(v.block, true);
+  assert.match(v.reason, /runtime|orchestration/i);
+});
+
+test('role-bash: PRE-O-002 control: bridge, runtime-file and runtime-query denials hold at every level', async () => {
+  const rows = [];
+  for (const level of rbLevels) {
+    const w = await rbLevelFixture(level);
+    for (const role of CG_WRITERS) {
+      for (const command of p2v017Bridges)
+        rows.push([`${level} ${role} ${command}`, async () => {
+          const v = await rbAsk(w, role, { command });
+          assert.equal(v.block, true, 'allowed');
+          assert.match(v.reason, /main host operation/);
+        }]);
+      rows.push([`${level} ${role} runtime file`, rbRefuse(w, role, null, { command: 'cat .agents/orchestration/runtime/x.json' })]);
+      // Old literal queries naming a runtime path keep passing for the three old roles; the tester still faces the runtime check.
+      rows.push([`${level} ${role} runtime query`, role === 'tester'
+        ? rbRefuse(w, role, null, { command: RB_RUNTIME_QUERY }) : rbAllow(w, role, { command: RB_RUNTIME_QUERY })]);
+    }
+  }
+  await cgRows(rows);
+});
+
+test('role-bash: PRE-O-002 both entry orders give the same verdict', async () => {
+  const w = await rbLevelFixture('inspect');
+  const rows = [];
+  for (const role of ['planner', 'worker', 'tester'])
+    for (const [command, allowed] of [['cat README.md', true], [RB_QUERY, true], ['rg x src/*.js', true],
+      ['ls && pwd', false], ['git diff --out*', false]])
+      rows.push([`${role} reverse ${command}`, allowed
+        ? rbAllow(w, role, { command }, { reverse: true }) : rbRefuse(w, role, 'inspect', { command }, { reverse: true })]);
+  await cgRows(rows);
+});
+
+test('role-bash: PRE-O-002 a missing index blocks queries except at full, and help never needs one', async () => {
+  const rows = [];
+  for (const level of ['inspect', 'full']) {
+    const w = await rbFixture(`bare-${level}`, rbPolicy(level), { index: false });
+    for (const role of CG_WRITERS) {
+      rows.push([`${level} ${role} help without index`, rbAllow(w, role, { command: `${CG} --help` })]);
+      rows.push([`${level} ${role} query without index`, level === 'full'
+        ? rbAllow(w, role, { command: RB_QUERY }) : rbRefuse(w, role, null, { command: RB_QUERY })]);
+    }
+  }
+  await cgRows(rows);
+});
+
+test('role-bash: PRE-O-002 control: after a writer ends even help fails', async () => {
+  const w = await rbFixture('ended', rbPolicy('inspect'));
+  for (const role of CG_WRITERS) await w.guard.lifecycle({ ...w.child[role].lifecycle, status: 'completed' });
+  await cgRows(CG_WRITERS.flatMap(role => [`${CG} --help`, 'cat README.md'].map(command =>
+    [`${role} ${command}`, rbRefuse(w, role, null, { command })])));
+});
+
+const rbReviewerLegacy = ['git status', 'pwd', 'git diff --output=x', 'git diff --ext-diff', 'git grep -Osh x', 'git diff --out*',
+  'git diff *.js', 'git grep -e -- -O*'];
+const rbReviewerViews = ['cat README.md', 'ls -la', 'rg -n x', 'cat *.md', RB_QUERY, `${CG} --help`];
+
+test('role-bash: PRE-O-003 a depth-one reviewer gains views and indexed queries under valid inspect', async () => {
+  const w = await rbLevelFixture('inspect');
+  await cgRows([
+    ...rbReviewerViews.map(command => [command, rbAllow(w, 'code_reviewer', { command })]),
+    ['query envelope', rbAllow(w, 'code_reviewer', { command: RB_QUERY, i: 'Querying index', timeout: 30, pty: false })],
+    ['view envelope', rbAllow(w, 'code_reviewer', { command: 'ls -la', async: false, pty: false, cwd: null })],
+  ]);
+});
+
+test('role-bash: PRE-O-003 control: legacy Git and pwd accepts pass with any fields, valid policy or not', async () => {
+  const rows = [];
+  for (const [kind, policy] of [['valid', rbPolicy('inspect')], ...Object.entries(rbInvalid)]) {
+    const w = await rbFixture(kind === 'valid' ? 'inspect' : `bad-${kind}`, policy);
+    for (const command of rbReviewerLegacy)
+      for (const field of [{}, { pty: true }, { env: { A: '1' }, cwd: '..', async: true }])
+        rows.push([`${kind} ${command} ${JSON.stringify(field)}`, rbAllow(w, 'code_reviewer', { command, ...field })]);
+  }
+  await cgRows(rows);
+});
+
+test('role-bash: PRE-O-003 control: a reviewer still refuses writes, composition, direct MCP and nested calls', async () => {
+  const w = await rbLevelFixture('inspect');
+  const ctx = w.child.code_reviewer.ctx;
+  const deep = { ...ctx, agent: { ...ctx.agent, depth: 2 } };
+  await cgRows([
+    ...['npm test', 'mvn compile', 'ls && pwd', 'ls > out', 'rg -nz x', 'git diff HEAD~1 | cat'].map(command =>
+      [command, rbRefuse(w, 'code_reviewer', null, { command })]),
+    ['direct explore', async () => {
+      const v = await cgCall(w.guard, ctx, CG, { query: 'x' });
+      assert.equal(v.block, true, 'allowed');
+    }],
+    ['write', async () => assert.equal((await cgCall(w.guard, ctx, 'write', { path: 'src/a.py', content: 'x' })).block, true)],
+    ...['cat README.md', RB_QUERY].map(command => [`depth two ${command}`,
+      rbRefuse(w, 'code_reviewer', null, { command }, { ctx: deep })]),
+  ]);
+});
+
+test('role-bash: PRE-O-003 an invalid policy gives a reviewer only the legacy accepts and says so', async () => {
+  const rows = [];
+  for (const [kind, policy] of Object.entries(rbInvalid)) {
+    const w = await rbFixture(`bad-${kind}`, policy);
+    for (const command of rbReviewerViews) rows.push([`${kind} ${command}`, async () => {
+      const v = await rbAsk(w, 'code_reviewer', { command });
+      assert.equal(v.block, true, 'allowed');
+      for (const pattern of [/code_reviewer/, /fallback/i, /\.omp\/bash-policy\.json/])
+        assert.match(v.reason, pattern, `${pattern} missing in: ${v.reason}`);
+    }]);
+  }
+  await cgRows(rows);
+});
+
+test('role-bash: PRE-O-001 control: an invalid policy restores the old rights of every role', async () => {
+  const rows = [];
+  for (const [kind, policy] of Object.entries(rbInvalid)) {
+    const w = await rbFixture(`bad-${kind}`, policy);
+    for (const role of CG_ROLES) {
+      rows.push([`${kind} ${role} query`, rbAllow(w, role, { command: RB_QUERY })]);
+      for (const command of ['ls', 'mvn compile', 'cat README.md'])
+        rows.push([`${kind} ${role} ${command}`, rbRefuse(w, role, null, { command })]);
+    }
+    for (const command of ['ls', 'mvn compile', RB_QUERY]) rows.push([`${kind} tester ${command}`, rbAllow(w, 'tester', { command })]);
+    rows.push([`${kind} reviewer view`, rbRefuse(w, 'code_reviewer', null, { command: 'cat README.md' })]);
+  }
+  await cgRows(rows);
+});
+
+test('role-bash: PRE-O-004 an invalid policy is named in every affected writer refusal', async () => {
+  const rows = [];
+  for (const [kind, policy] of Object.entries(rbInvalid)) {
+    const w = await rbFixture(`bad-${kind}`, policy);
+    for (const role of CG_ROLES) rows.push([`${kind} ${role} ls`, async () => {
+      const v = await rbAsk(w, role, { command: 'ls' });
+      assert.equal(v.block, true, 'allowed');
+      for (const pattern of [new RegExp(`\\b${role}\\b`), /fallback/i, /\.omp\/bash-policy\.json/, /\b(restart|edit|fix)\b/i])
+        assert.match(v.reason, pattern, `${pattern} missing in: ${v.reason}`);
+      assert.doesNotMatch(v.reason, cgUsage);
+    }]);
+  }
+  await cgRows(rows);
+});
+
+test('role-bash: PRE-O-004 refusals give role, level, file and remedy; explore syntax only for explore input', async () => {
+  const rows = [];
+  for (const level of ['codegraph', 'inspect']) {
+    const w = await rbLevelFixture(level);
+    for (const role of CG_WRITERS) {
+      for (const command of ['ls && pwd', 'mcp__codegraph_search x', 'mvn compile', level === 'codegraph' ? 'ls' : 'git diff --out*'])
+        rows.push([`${level} ${role} ${command}`, rbRefuse(w, role, level, { command })]);
+      rows.push([`${level} ${role} malformed explore`, async () => {
+        const v = await rbAsk(w, role, { command: `${RB_QUERY} | cat` });
+        assert.equal(v.block, true, 'allowed');
+        assert.match(v.reason, cgUsage);
+        assert.match(v.reason, /\bbash\b/);
+      }]);
+    }
+  }
+  const reviewer = await rbLevelFixture('inspect');
+  rows.push(['inspect code_reviewer malformed explore', async () => {
+    const v = await rbAsk(reviewer, 'code_reviewer', { command: `${RB_QUERY} | cat` });
+    assert.equal(v.block, true, 'allowed');
+    assert.match(v.reason, cgUsage);
+    assert.match(v.reason, /\bbash\b/);
+  }]);
+  await cgRows(rows);
+});
+
+test('role-bash: PRE-O-001 the shipped policy file assigns the five roles', () => {
+  const file = path.join(REPO_ROOT, RB_POLICY);
+  assert.ok(fs.existsSync(file), `${RB_POLICY} is not shipped`);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')),
+    { planner: 'inspect', worker: 'inspect', code_reviewer: 'inspect', implementer: 'full', tester: 'full' });
+});
+
+test('role-bash: PRE-O-001 main startup warns once for an invalid policy and never for a valid one', async t => {
+  const rows = [];
+  for (const [kind, policy] of [['valid', rbPolicy('inspect')], ...Object.entries(rbInvalid)]) {
+    rows.push([kind, async () => {
+      const tree = rbTree(policy);
+      const f = p2v016Root(t);
+      const { default: gate } = await import(tree.url('.omp/extensions/advisor-reconciliation-gate.mjs'));
+      const messages = [];
+      const ctx = f.main({ ui: { notify: text => messages.push(String(text)) } });
+      const mount = () => {
+        const hooks = new Map(), events = new Map(), tools = new Map();
+        gate({ zod: g1ZodStub(), registerTool: tool => tools.set(tool.name, tool),
+          on: (name, callback) => hooks.set(name, callback), events: { on: (name, callback) => events.set(name, callback) } });
+        return { hooks, events, tools };
+      };
+      const g = await loadG1Gate(f.root, ctx, null, null, mount);
+      try {
+        const about = messages.filter(text => /bash-policy/.test(text));
+        assert.equal(about.length, kind === 'valid' ? 0 : 1, `${about.length} policy warnings: ${JSON.stringify(messages)}`);
+      } finally { await g.shutdown(); }
+    }]);
+  }
+  await cgRows(rows);
+});
+
+// The probe is a depth-one reviewer's `cat README.md`: allowed under a valid inspect snapshot, refused
+// under the fallback. Every load below reads the same temporary tree.
+function rbProbe(tree) {
+  fs.writeFileSync(path.join(tree.dir, 'probe.mjs'), `import { boundaryToolCall } from './.omp/extensions/enforce-agent-boundaries.mjs';
+const verdict = boundaryToolCall({ toolName: 'bash', input: { command: 'cat README.md' }, toolCallId: 'rb-probe' },
+  { cwd: ${JSON.stringify(tree.dir)}, agent: { kind: 'sub', name: 'code_reviewer', depth: 1, id: 'rb-probe' } });
+export default verdict?.block === true ? 'refused' : 'allowed';
+`);
+  fs.writeFileSync(path.join(tree.dir, 'run.mjs'), `import verdict from './probe.mjs';
+import { parentPort } from 'node:worker_threads';
+if (parentPort) parentPort.postMessage(verdict); else console.log(verdict);
+`);
+  const copy = tag => gsImport(pathToFileURL(path.join(tree.dir, 'probe.mjs')), tag).then(m => m.default);
+  const worker = () => new Promise((resolve, reject) => {
+    const w = new Worker(pathToFileURL(path.join(tree.dir, 'run.mjs')));
+    w.once('message', resolve);
+    w.once('error', reject);
+  });
+  const fresh = () => cp.spawnSync(process.execPath, [path.join(tree.dir, 'run.mjs')], { encoding: 'utf8' }).stdout.trim();
+  return { copy, worker, fresh };
+}
+
+for (const [title, before, after, stale, fresh] of [
+  ['a valid policy edited to garbage', rbPolicy('inspect'), '{"planner":', 'allowed', 'refused'],
+  ['an absent policy that appears later', null, rbPolicy('inspect'), 'refused', 'allowed'],
+]) {
+  test(`role-bash: PRE-O-001 snapshot: ${title} changes nothing in this process, a fresh process sees it`, async () => {
+    const tree = rbTree(before);
+    const probe = rbProbe(tree);
+    const first = await probe.copy(`rb-${title}-1`);
+    tree.put(after);
+    await cgRows([
+      ['the first copy sees the file as shipped', () => assert.equal(first, stale)],
+      ['a second tagged copy keeps the first snapshot', async () => assert.equal(await probe.copy(`rb-${title}-2`), stale)],
+      ['a later worker keeps the first snapshot', async () => assert.equal(await probe.worker(), stale)],
+      ['a fresh process reads the edited file', () => assert.equal(probe.fresh(), fresh)],
+    ]);
+  });
+}

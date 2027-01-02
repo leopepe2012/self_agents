@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import extensionFactory, {
   classifyMcpToolName,
   evaluateToolCall,
@@ -473,6 +474,8 @@ test("cg-access: PRE-O-005 control: the loaded boundary grants no CodeGraph shel
   const failed = [];
   for (const [name, reason] of rows)
     for (const [command, depth] of [[`${cgExplore} x`, 1], [`${cgExplore} --help`, 1], [`${cgExplore} x`, 2]]) {
+      // A depth-one code_reviewer may query under inspect; its positives and fallback negatives are role-bash: rows.
+      if (name === "code_reviewer" && depth === 1) continue;
       const verdict = await cgLoaded(name, command, depth);
       if (verdict?.block !== true || !reason.test(verdict.reason))
         failed.push(`${name} depth ${depth} ${command}: ${JSON.stringify(verdict)}`);
@@ -482,10 +485,134 @@ test("cg-access: PRE-O-005 control: the loaded boundary grants no CodeGraph shel
 
 test("cg-access: PRE-O-005 loaded boundary refusals tell read-only agents what to do instead", async () => {
   const failed = [];
-  for (const name of ["thinker", "uiux_designer", "code_reviewer"]) {
+  for (const name of ["thinker", "uiux_designer"]) {
     const reason = (await cgLoaded(name, `${cgExplore} x`))?.reason ?? "allowed";
     if (!/\bbash\b/.test(reason) || !/\b(read|grep|main)\b/i.test(reason.replace(/read[ -]only/gi, "")))
       failed.push(`${name}: ${reason}`);
   }
   assert.deepEqual(failed, []);
+});
+
+// ---- role-bash: the standalone boundary hook for a depth-one code_reviewer (PRE-001; red until the policy ships) ----
+// One temporary copy of the script and extension trees per policy, each with its own .omp/bash-policy.json.
+const rbCleanups = [];
+after(() => { for (const fn of rbCleanups.splice(0)) fn(); });
+const RB_INVALID = {
+  absent: null, "malformed JSON": '{"planner":',
+  incomplete: { planner: "inspect", worker: "inspect", implementer: "full", code_reviewer: "inspect" },
+  "extra role": { planner: "inspect", worker: "inspect", implementer: "full", tester: "full", code_reviewer: "inspect", thinker: "inspect" },
+  "unknown level": { planner: "root", worker: "inspect", implementer: "full", tester: "full", code_reviewer: "inspect" },
+  "reviewer full": { planner: "inspect", worker: "inspect", implementer: "full", tester: "full", code_reviewer: "full" },
+  "reviewer codegraph": { planner: "inspect", worker: "inspect", implementer: "full", tester: "full", code_reviewer: "codegraph" },
+};
+const rbValid = { planner: "inspect", worker: "inspect", implementer: "full", tester: "full", code_reviewer: "inspect" };
+async function rbReviewer(policy) {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "role-bash-")));
+  rbCleanups.push(() => fs.rmSync(base, { recursive: true, force: true }));
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  const tree = path.join(base, "tree");
+  for (const ref of [".agents/scripts", ".omp/extensions"]) fs.cpSync(path.join(repo, ref), path.join(tree, ref), { recursive: true });
+  if (policy !== null) {
+    fs.mkdirSync(path.join(tree, ".omp"), { recursive: true });
+    fs.writeFileSync(path.join(tree, ".omp/bash-policy.json"), typeof policy === "string" ? policy : JSON.stringify(policy));
+  }
+  const cwd = path.join(base, "repo");
+  fs.mkdirSync(path.join(cwd, ".codegraph"), { recursive: true });
+  fs.mkdirSync(path.join(cwd, "src"));
+  fs.writeFileSync(path.join(cwd, ".codegraph/codegraph.db"), "");
+  const { default: factory } = await import(pathToFileURL(path.join(tree, ".omp/extensions/enforce-agent-boundaries.mjs")).href);
+  const handlers = new Map();
+  factory({ on: (name, callback) => handlers.set(name, callback) });
+  const hook = handlers.get("tool_call");
+  let seq = 0;
+  return (command, { depth = 1, fields = {}, tool = "bash", input } = {}) => hook({ toolName: tool,
+    input: input ?? { command, ...fields }, toolCallId: `rb-${++seq}` },
+  { cwd, agent: { kind: "sub", name: "code_reviewer", depth, id: "rb-reviewer" } });
+}
+const rbFixtures = new Map();
+const rbFixture = (key, policy) => {
+  if (!rbFixtures.has(key)) rbFixtures.set(key, rbReviewer(policy));
+  return rbFixtures.get(key);
+};
+const rbRows = async rows => {
+  const failed = [];
+  for (const [label, check] of rows) {
+    try { await check(); } catch (error) { failed.push(`${label} -> ${String(error.message).split("\n")[0]}`); }
+  }
+  assert.ok(rows.length && !failed.length, `${failed.length}/${rows.length} rows failed\n${failed.join("\n")}`);
+};
+const rbLegacy = ["git status", "pwd", "git diff --output=x", "git diff --ext-diff", "git grep -Osh x", "git diff --out*",
+  "git diff *.js", "git grep -e -- -O*", "git grep --textconv x", "git status --help", "git log --show-signature"];
+const rbViews = ["cat README.md", "ls -la", "rg -n x", "cat *.md", `${cgExplore} x`, `${cgExplore} --help`];
+
+test("role-bash: PRE-O-003 the loaded boundary lets a depth-one reviewer view and query under valid inspect", async () => {
+  const ask = await rbFixture("valid", rbValid);
+  await rbRows([
+    ...rbViews.map(command => [command, async () => assert.equal(await ask(command), undefined)]),
+    ["query envelope", async () => assert.equal(await ask(`${cgExplore} x`, { fields: { i: "Querying index", timeout: 30, pty: false } }), undefined)],
+    ["view envelope", async () => assert.equal(await ask("ls -la", { fields: { async: false, pty: false, cwd: null } }), undefined)],
+  ]);
+});
+
+test("role-bash: CR-004 standalone reviewer runtime queries are refused by the runtime check", async () => {
+  const ask = await rbFixture("valid", rbValid);
+  const verdict = await ask(`${cgExplore} '.agents/orchestration/runtime/x.json'`);
+  assert.equal(verdict?.block, true);
+  assert.match(verdict.reason, /runtime|orchestration/i);
+});
+
+test("role-bash: PRE-O-003 control: legacy Git and pwd accepts pass with any fields under valid and invalid policies", async () => {
+  const rows = [];
+  for (const [kind, policy] of [["valid", rbValid], ...Object.entries(RB_INVALID)]) {
+    const ask = await rbFixture(kind, policy);
+    for (const command of rbLegacy)
+      for (const fields of [{}, { pty: true }, { env: { A: "1" }, cwd: "..", async: true }])
+        rows.push([`${kind} ${command} ${JSON.stringify(fields)}`, async () => assert.equal(await ask(command, { fields }), undefined)]);
+  }
+  await rbRows(rows);
+});
+
+test("role-bash: PRE-O-003 control: composition, build commands, writes and depth-two calls stay refused", async () => {
+  const ask = await rbFixture("valid", rbValid);
+  await rbRows([
+    ...["npm test", "mvn compile", "ls && pwd", "ls > out", "rg -nz x", "git diff HEAD~1 | cat"].map(command =>
+      [command, async () => assert.equal((await ask(command))?.block, true)]),
+    ...["cat README.md", `${cgExplore} x`].map(command =>
+      [`depth two ${command}`, async () => assert.equal((await ask(command, { depth: 2 }))?.block, true)]),
+    ["write", async () => assert.equal((await ask(null, { tool: "write", input: { path: "src/a.py", content: "x" } }))?.block, true)],
+  ]);
+});
+
+test("role-bash: PRE-O-003 an invalid policy gives a reviewer no view or query and the refusal says fallback", async () => {
+  const rows = [];
+  for (const [kind, policy] of Object.entries(RB_INVALID)) {
+    const ask = await rbFixture(kind, policy);
+    for (const command of rbViews) rows.push([`${kind} ${command}`, async () => {
+      const verdict = await ask(command);
+      assert.equal(verdict?.block, true, "allowed");
+      for (const pattern of [/code_reviewer/, /fallback/i, /\.omp\/bash-policy\.json/])
+        assert.match(verdict.reason, pattern, `${pattern} missing in: ${verdict.reason}`);
+    }]);
+  }
+  await rbRows(rows);
+});
+
+test("role-bash: PRE-O-004 a valid-policy reviewer refusal names role, level, file and remedy; syntax only for explore input", async () => {
+  const ask = await rbFixture("valid", rbValid);
+  const usage = /only one literal mcp__codegraph_explore call is allowed in bash/;
+  await rbRows([
+    ...["npm test", "ls && pwd", "mcp__codegraph_search x"].map(command => [command, async () => {
+      const verdict = await ask(command);
+      assert.equal(verdict?.block, true, "allowed");
+      for (const pattern of [/code_reviewer/, /\binspect\b/, /\.omp\/bash-policy\.json/, /\b(restart|raise|edit|set)\b/i])
+        assert.match(verdict.reason, pattern, `${pattern} missing in: ${verdict.reason}`);
+      assert.doesNotMatch(verdict.reason, usage);
+    }]),
+    ["malformed explore", async () => {
+      const verdict = await ask(`${cgExplore} x | cat`);
+      assert.equal(verdict?.block, true, "allowed");
+      assert.match(verdict.reason, usage);
+      assert.match(verdict.reason, /\bbash\b/);
+    }],
+  ]);
 });
